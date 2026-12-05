@@ -66,7 +66,13 @@ internal static class StructuredDispatchPipeline
                 context.Params.Arguments);
         }
 
-        if (!UnknownArgumentDetector.IsRegistered(context, toolName))
+        var toolCollection = context.Services?
+            .GetService<IOptions<McpServerOptions>>()?
+            .Value
+            .ToolCollection;
+        if (toolCollection is { Count: > 0 } &&
+            context.MatchedPrimitive is not McpServerTool &&
+            !UnknownArgumentDetector.IsRegistered(context, toolName))
         {
             throw new McpProtocolException(
                 $"Unknown tool '{toolName}'.",
