@@ -1,0 +1,12 @@
+{
+  "discoverError": null,
+  "discoverHasResult": true,
+  "badProtocolCode": -32022,
+  "noMetaCode": -32602,
+  "toolCount": 171,
+  "unknownToolShape": [
+    "result",
+    "id",
+    "jsonrpc"
+  ]
+}

@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+/**
+ * MCP surface audit stdio harness — evidence only; linters ignore *.mjs.txt
+ */
+import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const reportsDir = path.resolve(__dirname, "..");
+const rawDir = path.join(reportsDir, "raw");
+const REPO = path.resolve(reportsDir, "../../..");
+const PROTO = "2026-07-28";
+const LEGACY = "2025-11-25";
+
+let nextId = 1;
+const pending = new Map();
+const stdoutLines = [];
+let buf = "";
+
+function meta(extra = {}) {
+  return {
+    _meta: {
+      "io.modelcontextprotocol/protocolVersion": PROTO,
+      "io.modelcontextprotocol/clientInfo": { name: "mcp-surface-audit-harness", version: "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": {},
+      ...extra,
+    },
+  };
+}
+
+function send(proc, method, params, id = nextId++) {
+  const msg = { jsonrpc: "2.0", id, method, params: { ...params, ...meta() } };
+  pending.set(id, { method, sent: msg });
+  proc.stdin.write(JSON.stringify(msg) + "\n");
+  return id;
+}
+
+function sendNotif(proc, method, params) {
+  const msg = { jsonrpc: "2.0", method, params };
+  proc.stdin.write(JSON.stringify(msg) + "\n");
+}
+
+function parseLines(chunk) {
+  buf += chunk;
+  const lines = buf.split("\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    stdoutLines.push(line);
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj.id !== undefined && pending.has(obj.id)) {
+      pending.get(obj.id).response = obj;
+    }
+  }
+}
+
+async function waitFor(id, ms = 120_000) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    const p = pending.get(id);
+    if (p?.response) return p;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timeout waiting for id ${id}`);
+}
+
+async function main() {
+  await mkdir(rawDir, { recursive: true });
+  const project = path.join(REPO, "src", "RoslynMcp.Host.Stdio", "RoslynMcp.Host.Stdio.csproj");
+  const proc = spawn(
+    "dotnet",
+    ["run", "--no-build", "-c", "Release", "--project", project],
+    {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        ROSLYNMCP_OBSERVABILITY_SINK: "disabled",
+        ROSLYNMCP_SANCTIONED_ROOTS: REPO,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    }
+  );
+  const stderrLog = createWriteStream(path.join(rawDir, "harness_stderr.log"));
+  proc.stderr.on("data", (d) => stderrLog.write(d));
+  proc.stdout.on("data", (d) => parseLines(d.toString()));
+
+  const captures = {};
+
+  try {
+    const discoverId = send(proc, "server/discover", {});
+    captures.discover = await waitFor(discoverId, 180_000);
+    await writeFile(path.join(rawDir, "001_discover.json"), JSON.stringify(captures.discover, null, 2));
+
+    const badMsg = {
+      jsonrpc: "2.0",
+      id: nextId,
+      method: "tools/list",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+          "io.modelcontextprotocol/clientInfo": { name: "harness", version: "1.0" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    };
+    const badId = badMsg.id;
+    nextId++;
+    pending.set(badId, { method: "tools/list-bad-ver", sent: badMsg });
+    proc.stdin.write(JSON.stringify(badMsg) + "\n");
+    captures.badProtocol = await waitFor(badId);
+    await writeFile(path.join(rawDir, "002_bad_protocol_version.json"), JSON.stringify(captures.badProtocol, null, 2));
+
+    const noMetaId = nextId++;
+    const noMetaMsg = { jsonrpc: "2.0", id: noMetaId, method: "tools/list", params: {} };
+    pending.set(noMetaId, { method: "tools/list-no-meta", sent: noMetaMsg });
+    proc.stdin.write(JSON.stringify(noMetaMsg) + "\n");
+    captures.noMeta = await waitFor(noMetaId);
+    await writeFile(path.join(rawDir, "003_tools_list_no_meta.json"), JSON.stringify(captures.noMeta, null, 2));
+
+    const toolsId = send(proc, "tools/list", {});
+    captures.toolsList = await waitFor(toolsId, 300_000);
+    await writeFile(path.join(rawDir, "004_tools_list.json"), JSON.stringify(captures.toolsList, null, 2));
+
+    const promptsId = send(proc, "prompts/list", {});
+    captures.promptsList = await waitFor(promptsId);
+    await writeFile(path.join(rawDir, "005_prompts_list.json"), JSON.stringify(captures.promptsList, null, 2));
+
+    const resourcesId = send(proc, "resources/list", {});
+    captures.resourcesList = await waitFor(resourcesId);
+    await writeFile(path.join(rawDir, "006_resources_list.json"), JSON.stringify(captures.resourcesList, null, 2));
+
+    const templatesId = send(proc, "resources/templates/list", {});
+    captures.templatesList = await waitFor(templatesId);
+    await writeFile(path.join(rawDir, "007_resource_templates_list.json"), JSON.stringify(captures.templatesList, null, 2));
+
+    const unknownToolId = send(proc, "tools/call", {
+      name: "definitely_not_a_roslyn_tool_xyz",
+      arguments: {},
+    });
+    captures.unknownTool = await waitFor(unknownToolId);
+    await writeFile(path.join(rawDir, "008_unknown_tool.json"), JSON.stringify(captures.unknownTool, null, 2));
+
+    const badCallId = send(proc, "tools/call", {
+      name: "workspace_load",
+      arguments: {},
+    });
+    captures.workspaceLoadMissing = await waitFor(badCallId);
+    await writeFile(path.join(rawDir, "009_workspace_load_missing_path.json"), JSON.stringify(captures.workspaceLoadMissing, null, 2));
+
+    const initId = nextId++;
+    const initMsg = {
+      jsonrpc: "2.0",
+      id: initId,
+      method: "initialize",
+      params: {
+        protocolVersion: LEGACY,
+        capabilities: {},
+        clientInfo: { name: "harness-legacy", version: "1.0" },
+      },
+    };
+    pending.set(initId, { method: "initialize", sent: initMsg });
+    proc.stdin.write(JSON.stringify(initMsg) + "\n");
+    captures.initialize = await waitFor(initId);
+    await writeFile(path.join(rawDir, "010_initialize_legacy.json"), JSON.stringify(captures.initialize, null, 2));
+
+    await writeFile(path.join(rawDir, "011_stdout_line_audit.json"), JSON.stringify({
+      lineCount: stdoutLines.length,
+      nonJsonLines: stdoutLines.filter((l) => {
+        try {
+          JSON.parse(l);
+          return false;
+        } catch {
+          return l.trim().length > 0;
+        }
+      }),
+    }, null, 2));
+
+    const summary = {
+      discoverError: captures.discover.response?.error ?? null,
+      discoverHasResult: !!captures.discover.response?.result,
+      badProtocolCode: captures.badProtocol.response?.error?.code ?? null,
+      noMetaCode: captures.noMeta.response?.error?.code ?? null,
+      toolCount: captures.toolsList.response?.result?.tools?.length ?? null,
+      unknownToolShape: captures.unknownTool.response ? Object.keys(captures.unknownTool.response) : null,
+    };
+    await writeFile(path.join(rawDir, "000_harness_summary.json"), JSON.stringify(summary, null, 2));
+    console.log(JSON.stringify(summary, null, 2));
+  } finally {
+    proc.stdin.end();
+    await new Promise((r) => setTimeout(r, 500));
+    proc.kill();
+    stderrLog.end();
+  }
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
