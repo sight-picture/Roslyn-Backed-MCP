@@ -1,3 +1,5 @@
+using System.Text;
+
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -160,6 +162,7 @@ public sealed class InstallLayerRefreshContractTests
     [TestMethod]
     [DataRow("""{"version":"manifest-parse-fixture-9351" trailing}""", "is not valid JSON", "manifest-parse-fixture-9351", DisplayName = "malformed JSON")]
     [DataRow("""{"version":"manifest-encoding-fixture-7651\uD800"}""", "is not valid JSON", "manifest-encoding-fixture-7651", DisplayName = "invalid string encoding")]
+    [DataRow("", "is not valid JSON", null, DisplayName = "empty manifest")]
     [DataRow("""{}""", "must have exactly one top-level 'version' property", null, DisplayName = "missing version")]
     [DataRow("""{"Version":"5.2.0"}""", "must have exactly one top-level 'version' property", null, DisplayName = "wrong version property case")]
     [DataRow("""{"version":"5.2.0","version":"5.2.0"}""", "must have exactly one top-level 'version' property", null, DisplayName = "duplicate version")]
@@ -170,6 +173,7 @@ public sealed class InstallLayerRefreshContractTests
     [DataRow("""{"version":["5.2.0"]}""", "version must be a nonblank string", null, DisplayName = "array version")]
     [DataRow("""[{"version":"5.2.0"}]""", "must contain a JSON object", null, DisplayName = "array root")]
     [DataRow("""{"version":"manifest-version-fixture-7139\r\nline"}""", "has an unverifiable version", "manifest-version-fixture-7139", DisplayName = "version with control characters")]
+    [DataRow("""{"version":"5.2.\u00AD0"}""", "has an unverifiable version", "5.2.\u00AD0", DisplayName = "symbol ignored by linguistic equality")]
     [DataRow("""{"version":"5.1.0\n"}""", "has an unverifiable version", "5.1.0", DisplayName = "numeric version with terminal newline")]
     public async Task VerifyInstallLayers_ReportsUnverifiableManifest(
         string manifest,
@@ -193,6 +197,65 @@ public sealed class InstallLayerRefreshContractTests
 
             AssertManifestFailure(result, manifestPath, expectedVersion, reason);
             Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task VerifyInstallLayers_RejectsUndecodableManifestBytes()
+    {
+        const string expectedVersion = "5.2.0";
+        const string sentinel = "manifest-byte-fixture-7621";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            File.WriteAllBytes(manifestPath,
+            [
+                .. "{\"description\":\""u8,
+                .. Encoding.UTF8.GetBytes(sentinel),
+                0xFF,
+                .. "\",\"version\":\"5.2.0\"}"u8,
+            ]);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            AssertManifestValueIsUndisclosed(result, sentinel);
+            AssertManifestFailure(result, manifestPath, expectedVersion, "is not valid JSON");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("utf-8", "EFBBBF", "5.2.0-preview.1", DisplayName = "UTF-8 BOM")]
+    [DataRow("utf-16", "FFFE", "5.2.0-preview.1", DisplayName = "UTF-16 LE BOM")]
+    [DataRow("utf-16BE", "FEFF", "5.2.0-preview.1", DisplayName = "UTF-16 BE BOM")]
+    [DataRow("utf-32", "FFFE0000", "5.2.0-preview.1", DisplayName = "UTF-32 LE BOM")]
+    [DataRow("utf-32BE", "0000FEFF", "5.2.0-preview.1", DisplayName = "UTF-32 BE BOM")]
+    [DataRow("utf-8", "", "5.2.0-PREVIEW.1", DisplayName = "prerelease manifest matches case-insensitively")]
+    public async Task VerifyInstallLayers_AcceptsValidManifestEncodingsAndPrereleaseCasing(
+        string encodingName,
+        string bomHex,
+        string manifestVersion)
+    {
+        const string expectedVersion = "5.2.0-preview.1";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            var manifest = Encoding.GetEncoding(encodingName).GetBytes($"{{\"version\":\"{manifestVersion}\"}}");
+            File.WriteAllBytes(manifestPath, [.. Convert.FromHexString(bomHex), .. manifest]);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            Assert.AreEqual(0, result.ExitCode, result.AllOutput);
+            StringAssert.Contains(result.AllOutput, $"Install layers current at {expectedVersion}:");
         }
         finally
         {
@@ -231,7 +294,7 @@ public sealed class InstallLayerRefreshContractTests
     {
         Assert.AreEqual(1, result.ExitCode, result.AllOutput);
         StringAssert.Contains(result.AllOutput, $"INSTALL LAYER DRIFT DETECTED (expected {expectedVersion})");
-        StringAssert.Contains(result.AllOutput, $"Layer 2 cached plugin.json at '{manifestPath}' {reason}");
+        StringAssert.Contains(result.AllOutput, $"Layer 2 cached plugin.json at '{manifestPath}' {reason}. Expected version {expectedVersion}.");
     }
 
     private static void AssertManifestValueIsUndisclosed(PwshScriptResult result, string value)

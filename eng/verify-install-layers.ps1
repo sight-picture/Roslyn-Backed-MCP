@@ -62,33 +62,50 @@ function Get-CachedManifestDrift {
     )
 
     $manifestLabel = "Layer 2 cached plugin.json at '$ManifestPath'"
-    $expectedDetail = "expected version $ExpectedVersion."
+    $expectedDetail = "Expected version $ExpectedVersion."
     try {
         $manifestItem = Get-Item -LiteralPath $ManifestPath -Force
     }
     catch [System.Management.Automation.ItemNotFoundException] {
-        return "$manifestLabel is missing; $expectedDetail"
+        return "$manifestLabel is missing. $expectedDetail"
     }
     catch {
-        return "$manifestLabel could not be inspected; $expectedDetail"
+        return "$manifestLabel could not be inspected. $expectedDetail"
     }
 
     if ($manifestItem -isnot [System.IO.FileInfo]) {
-        return "$manifestLabel is not a file; $expectedDetail"
+        return "$manifestLabel is not a file. $expectedDetail"
     }
 
     try {
-        $content = Get-Content -LiteralPath $ManifestPath -Raw
+        $bytes = Get-Content -LiteralPath $ManifestPath -AsByteStream -Raw
     }
     catch {
-        return "$manifestLabel could not be read; $expectedDetail"
+        return "$manifestLabel could not be read. $expectedDetail"
+    }
+
+    if ($null -eq $bytes -or $bytes.Length -eq 0) {
+        return "$manifestLabel is not valid JSON. $expectedDetail"
     }
 
     $document = $null
     try {
-        $document = [System.Text.Json.JsonDocument]::Parse([string] $content, [System.Text.Json.JsonDocumentOptions]::new())
+        # Use strict decoders for the file provider's supported Unicode BOMs.
+        # Test UTF-32 LE before the UTF-16 LE BOM it starts with.
+        $prefix = [Convert]::ToHexString($bytes, 0, [Math]::Min($bytes.Length, 4))
+        $encoding = switch -Wildcard ($prefix) {
+            '0000FEFF' { [System.Text.UTF32Encoding]::new($true, $true, $true); break }
+            'FFFE0000' { [System.Text.UTF32Encoding]::new($false, $true, $true); break }
+            'FEFF*'    { [System.Text.UnicodeEncoding]::new($true, $true, $true); break }
+            'FFFE*'    { [System.Text.UnicodeEncoding]::new($false, $true, $true); break }
+            'EFBBBF*'  { [System.Text.UTF8Encoding]::new($true, $true); break }
+            default    { [System.Text.UTF8Encoding]::new($false, $true) }
+        }
+        $bomLength = $encoding.GetPreamble().Length
+        $content = $encoding.GetString($bytes, $bomLength, $bytes.Length - $bomLength)
+        $document = [System.Text.Json.JsonDocument]::Parse($content, [System.Text.Json.JsonDocumentOptions]::new())
         if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
-            return "$manifestLabel must contain a JSON object; $expectedDetail"
+            return "$manifestLabel must contain a JSON object. $expectedDetail"
         }
 
         $versionProperties = @(
@@ -96,7 +113,7 @@ function Get-CachedManifestDrift {
                 Where-Object { $_.NameEquals('version') } |
                 Select-Object -First 2)
         if ($versionProperties.Count -ne 1) {
-            return "$manifestLabel must have exactly one top-level 'version' property; $expectedDetail"
+            return "$manifestLabel must have exactly one top-level 'version' property. $expectedDetail"
         }
 
         $versionElement = $versionProperties[0].Value
@@ -104,12 +121,12 @@ function Get-CachedManifestDrift {
             $versionElement.GetString()
         }
         if ([string]::IsNullOrWhiteSpace($manifestVersion)) {
-            return "$manifestLabel version must be a nonblank string; $expectedDetail"
+            return "$manifestLabel version must be a nonblank string. $expectedDetail"
         }
     }
-    catch [System.Text.Json.JsonException], [System.InvalidOperationException] {
+    catch [System.Text.DecoderFallbackException], [System.Text.Json.JsonException], [System.InvalidOperationException] {
         # Parsing and decoding can report text from the installed file.
-        return "$manifestLabel is not valid JSON; $expectedDetail"
+        return "$manifestLabel is not valid JSON. $expectedDetail"
     }
     finally {
         if ($null -ne $document) {
@@ -117,7 +134,7 @@ function Get-CachedManifestDrift {
         }
     }
 
-    if ($manifestVersion -eq $ExpectedVersion) {
+    if ([string]::Equals($manifestVersion, $ExpectedVersion, [System.StringComparison]::OrdinalIgnoreCase)) {
         return
     }
 
@@ -127,7 +144,7 @@ function Get-CachedManifestDrift {
         return "Layer 2 cached plugin.json reports $manifestVersion, expected $ExpectedVersion."
     }
 
-    return "$manifestLabel has an unverifiable version; $expectedDetail"
+    return "$manifestLabel has an unverifiable version. $expectedDetail"
 }
 
 $errors = @()
