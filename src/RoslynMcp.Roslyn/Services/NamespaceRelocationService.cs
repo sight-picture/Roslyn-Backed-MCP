@@ -379,7 +379,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         }
 
         // Build the new compilation unit for the moved type, wrapped in the destination namespace.
-        var (newFileRoot, _) = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace, newSolution.GetDocument(sourceDocument.Id) is null,
+        var newFileRoot = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace, newSolution.GetDocument(sourceDocument.Id) is null,
             ReceivingNamespaceFactory.RequireCSharpOptions(sourceDocument.Project.ParseOptions), semanticModel, ct);
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)!;
         var targetFileName = Path.GetFileName(destinationFilePath);
@@ -509,7 +509,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
     private static bool IsWhitespaceOrEndOfLine(SyntaxTrivia trivia) =>
         trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia);
 
-    private static (CompilationUnitSyntax Root, TextSpan TypeIdentifier) BuildMovedTypeCompilationUnit(
+    private static CompilationUnitSyntax BuildMovedTypeCompilationUnit(
         CompilationUnitSyntax sourceRoot,
         MemberDeclarationSyntax typeDecl,
         string toNamespace,
@@ -521,8 +521,16 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var destinationNs = MovedDeclarationFileWriter.FrameNamespace(
             ReceivingNamespaceFactory.Create(toNamespace, receivingOptions),
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed, SyntaxFactory.CarriageReturnLineFeed));
-        return MovedDeclarationFileWriter.CreateCompilationUnit(
-            sourceRoot, typeDecl, SyntaxFactory.List(sourceRoot.Usings.Where(import => transferGlobalUsings || import.GlobalKeyword.RawKind == 0)), destinationNs, semanticModel, ct);
+        var (root, _) = MovedDeclarationFileWriter.CreateCompilationUnit(
+            sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, ct);
+        if (transferGlobalUsings)
+            return root;
+
+        // Keep the complete directive pairs together through the writer's projection before
+        // removing duplicate globals. An adjacent ordinary using can own the closing trivia.
+        return root.RemoveNodes(root.Usings.Where(import => import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)),
+            SyntaxRemoveOptions.KeepExteriorTrivia | SyntaxRemoveOptions.KeepDirectives)
+            ?? throw InvalidOperationErrors.Internal("The projected destination syntax is unavailable.");
     }
 
     private sealed record ConsumerUpdateResult(Solution Solution, IReadOnlyList<string> FallbackKeptOldUsingFiles);
@@ -605,8 +613,12 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     if (bindings.IsSelected(TypeDenotedBy(node, symbol), projected: false) && CanQualify(node))
                     {
                         var aliasTarget = node is SimpleNameSyntax simple && model.GetAliasInfo(simple, ct)?.Target is ITypeSymbol;
-                        captured.References.Add(new Reference(Track(node), ExternQualifier(node, model, ct),
-                            IsShortReference(node), aliasTarget, IsExpressionName(node)));
+                        var shortReference = IsShortReference(node);
+                        var externAlias = ExternQualifier(node, model, ct);
+                        if (externAlias is null && shortReference && !aliasTarget)
+                            externAlias = bindings.FindExternImport(node, model, ct);
+                        captured.References.Add(new Reference(Track(node), externAlias,
+                            shortReference, aliasTarget, IsExpressionName(node)));
                         if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
                             trackedImports.Add(directive);
                     }
@@ -722,9 +734,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         removals.Add(import);
                     else
                     {
-                        var replacement = (item.ExternAlias is null ? ReceivingNamespaceFactory.CreateName(destinationNamespace)
-                            : CreateQualifiedDestination(item.ExternAlias))
-                            .WithTriviaFrom(import.NamespaceOrType);
+                        var replacement = WithQualifierTrivia(item.ExternAlias is null ? ReceivingNamespaceFactory.CreateName(destinationNamespace)
+                            : CreateQualifiedDestination(item.ExternAlias), import.NamespaceOrType);
                         aliases.Add(import, import.WithNamespaceOrType(replacement));
                     }
                 }
@@ -863,8 +874,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 if (badAliases.Count == 0)
                     continue;
                 var qualified = root.ReplaceNodes(badAliases.Keys, (original, rewritten) =>
-                    rewritten.WithNamespaceOrType(CreateQualifiedDestination(badAliases[original].ExternAlias)
-                        .WithTriviaFrom(rewritten.NamespaceOrType)));
+                    rewritten.WithNamespaceOrType(WithQualifierTrivia(CreateQualifiedDestination(badAliases[original].ExternAlias),
+                        rewritten.NamespaceOrType)));
                 solution = solution.WithDocumentSyntaxRoot(id, qualified);
             }
             return solution;
@@ -942,16 +953,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             if (rewrites.Count == 0)
                 return solution;
             root = root.ReplaceNodes(rewrites.Keys, (original, rewritten) =>
-            {
-                var rightmost = RightmostName(rewritten);
-                if (rewritten is SimpleNameSyntax)
-                    rightmost = rightmost.WithoutLeadingTrivia();
-                var qualifier = rewrites[original];
-                NameSyntax replacement = qualifier is IdentifierNameSyntax global
-                    ? SyntaxFactory.AliasQualifiedName(global, rightmost)
-                    : JoinName(qualifier, rightmost);
-                return rewritten.CopyAnnotationsTo(replacement.WithTriviaFrom(rewritten));
-            });
+                rewritten.CopyAnnotationsTo(QualifyName(rewritten, rewrites[original])));
             return solution.WithDocumentSyntaxRoot(destination, root);
         }
 
@@ -965,6 +967,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 .WithTrailingTrivia(endOfLine);
         }
 
+
         private SyntaxNode Qualify(SyntaxNode node, Reference reference)
         {
             var prefix = CreateQualifiedDestination(reference.ExternAlias);
@@ -973,24 +976,55 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 SimpleNameSyntax shortName when reference.ExpressionName => SyntaxFactory.MemberAccessExpression(
                     SyntaxKind.SimpleMemberAccessExpression, SyntaxFactory.ParseExpression(prefix.ToString()),
                     shortName.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
-                SimpleNameSyntax shortName => JoinName(prefix, shortName.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
-                QualifiedNameSyntax qualified => JoinName(prefix, qualified.Right),
-                AliasQualifiedNameSyntax alias => JoinName(prefix, alias.Name),
-                MemberAccessExpressionSyntax member => member.WithExpression(SyntaxFactory.ParseExpression(prefix.ToString())
-                    .WithTriviaFrom(member.Expression)),
-                AttributeSyntax attribute => attribute.WithName(JoinName(prefix, RightmostName(attribute.Name is SimpleNameSyntax ? attribute.Name.WithoutLeadingTrivia() : attribute.Name))
-                    .WithTriviaFrom(attribute.Name)),
-                TypeCrefSyntax cref when cref.Type is NameSyntax name => cref.WithType(JoinName(prefix, RightmostName(name is SimpleNameSyntax ? name.WithoutLeadingTrivia() : name))
-                    .WithTriviaFrom(name)),
-                QualifiedCrefSyntax cref => cref.WithContainer(prefix.WithTriviaFrom(cref.Container)),
+                NameSyntax name => QualifyName(name, prefix),
+                MemberAccessExpressionSyntax member => member.WithExpression(
+                    WithQualifierTrivia(SyntaxFactory.ParseExpression(prefix.ToString()), member.Expression)),
+                AttributeSyntax attribute => attribute.WithName(QualifyName(attribute.Name, prefix)),
+                TypeCrefSyntax cref when cref.Type is NameSyntax name => cref.WithType(QualifyName(name, prefix)),
+                QualifiedCrefSyntax cref => cref.WithContainer(WithQualifierTrivia(prefix, cref.Container)),
                 NameMemberCrefSyntax cref => SyntaxFactory.QualifiedCref(prefix, cref.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
                 _ => throw InvalidOperationErrors.Internal("The selected consumer reference cannot be qualified."),
             };
             return node.CopyAnnotationsTo(replacement.WithTriviaFrom(node).WithoutAnnotations(AnnotationKind));
         }
 
-        private static QualifiedNameSyntax JoinName(NameSyntax prefix, SimpleNameSyntax right) =>
-            SyntaxFactory.QualifiedName(prefix, right);
+        private static NameSyntax QualifyName(NameSyntax name, NameSyntax destinationPrefix)
+        {
+            var right = RightmostName(name);
+            var qualifier = destinationPrefix;
+            var separator = default(SyntaxToken);
+            switch (name)
+            {
+                case QualifiedNameSyntax qualified:
+                    qualifier = WithQualifierTrivia(qualifier, qualified.Left);
+                    separator = qualified.DotToken;
+                    break;
+                case AliasQualifiedNameSyntax alias:
+                    qualifier = WithQualifierTrivia(qualifier, alias.Alias);
+                    separator = alias.ColonColonToken;
+                    break;
+                case SimpleNameSyntax:
+                    right = right.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind);
+                    break;
+            }
+
+            if (destinationPrefix is IdentifierNameSyntax)
+            {
+                var colon = SyntaxFactory.Token(SyntaxKind.ColonColonToken).WithTriviaFrom(separator);
+                return SyntaxFactory.AliasQualifiedName((IdentifierNameSyntax)qualifier, colon, right).WithTriviaFrom(name);
+            }
+            var dot = SyntaxFactory.Token(SyntaxKind.DotToken).WithTriviaFrom(separator);
+            return SyntaxFactory.QualifiedName(qualifier, dot, right).WithTriviaFrom(name);
+        }
+
+        private static T WithQualifierTrivia<T>(T replacement, SyntaxNode original) where T : SyntaxNode
+        {
+            // Tokens that cease to exist can carry comments between namespace segments or
+            // around the alias operator. Keep that trivia in order before the original separator.
+            var inner = original.DescendantTrivia().Where(trivia => original.Span.Contains(trivia.Span));
+            return replacement.WithLeadingTrivia(original.GetLeadingTrivia())
+                .WithTrailingTrivia(SyntaxFactory.TriviaList(inner).AddRange(original.GetTrailingTrivia()));
+        }
 
         private static SimpleNameSyntax RightmostName(NameSyntax name) => name switch
         {
@@ -1172,30 +1206,60 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             _ => false,
         };
 
+
+        private string? FindExternImport(SyntaxNode node, SemanticModel model, CancellationToken ct)
+        {
+            foreach (var scope in model.GetImportScopes(node.SpanStart, ct))
+            {
+                foreach (var import in scope.Imports)
+                {
+                    if (import.NamespaceOrType is not INamespaceSymbol target || !IsOldNamespace(target) ||
+                        import.DeclaringSyntaxReference?.GetSyntax(ct).FirstAncestorOrSelf<UsingDirectiveSyntax>() is not { } directive)
+                    {
+                        continue;
+                    }
+                    var usingModel = model.Compilation.GetSemanticModel(directive.SyntaxTree);
+                    if (ExternQualifier(directive.NamespaceOrType, usingModel, ct) is { } qualifier)
+                        return qualifier;
+                }
+            }
+            return null;
+        }
+
         private static string? ExternQualifier(SyntaxNode node, SemanticModel model, CancellationToken ct)
         {
-            var left = node;
+            var seenAliases = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             while (true)
             {
-                left = left switch
+                var left = LeftmostName(node);
+                if (left is not IdentifierNameSyntax name ||
+                    model.GetAliasInfo(name, ct) is not { } alias || !seenAliases.Add(alias))
                 {
-                    QualifiedNameSyntax qualified => qualified.Left,
-                    MemberAccessExpressionSyntax member => member.Expression,
-                    AttributeSyntax attribute => attribute.Name,
-                    TypeCrefSyntax cref => cref.Type,
-                    QualifiedCrefSyntax cref => cref.Container,
-                    _ => left,
-                };
-                if (left is AliasQualifiedNameSyntax alias)
-                {
-                    var symbol = model.GetAliasInfo(alias.Alias, ct);
-                    return symbol?.DeclaringSyntaxReferences.Any(reference =>
-                        reference.GetSyntax(ct) is ExternAliasDirectiveSyntax) == true ? alias.Alias.Identifier.Text : null;
-                }
-                if (left is not (QualifiedNameSyntax or MemberAccessExpressionSyntax or AttributeSyntax or TypeCrefSyntax or QualifiedCrefSyntax))
                     return null;
+                }
+
+                var declaration = alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct);
+                if (declaration is ExternAliasDirectiveSyntax)
+                    return name.Identifier.Text;
+                if (declaration?.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not { } usingDirective)
+                    return null;
+
+                model = model.Compilation.GetSemanticModel(usingDirective.SyntaxTree);
+                node = usingDirective.NamespaceOrType;
             }
         }
+
+        private static SyntaxNode LeftmostName(SyntaxNode node) => node switch
+        {
+            QualifiedNameSyntax qualified => LeftmostName(qualified.Left),
+            MemberAccessExpressionSyntax member => LeftmostName(member.Expression),
+            AttributeSyntax attribute => LeftmostName(attribute.Name),
+            TypeCrefSyntax cref => LeftmostName(cref.Type),
+            NameMemberCrefSyntax cref => LeftmostName(cref.Name),
+            QualifiedCrefSyntax cref => LeftmostName(cref.Container),
+            AliasQualifiedNameSyntax alias => alias.Alias,
+            _ => node,
+        };
 
         private bool IsSelected(ITypeSymbol? symbol, bool projected)
         {

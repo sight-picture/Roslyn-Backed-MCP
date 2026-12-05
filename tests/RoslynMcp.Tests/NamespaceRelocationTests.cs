@@ -729,7 +729,7 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         projectFile.Root!.Element("PropertyGroup")!.Add(new XElement("GenerateDocumentationFile", "true"));
         projectFile.Save(projectPath);
         const string consumer = """
-            using static Old.Selected;
+            using static global /* static-root */ :: Old /* static-scope */ . /* static-type */ Selected;
             using W = Old.Selected;
             using A = Old;
             namespace Consumer;
@@ -740,13 +740,13 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
             /// </summary>
             public class Uses
             {
-                public Old.Selected? Qualified;
+                public Old /* type-scope */ . /* type-name */ Selected? Qualified;
                 public global::Old.Selected? Global;
                 public W? Aliased;
                 public A.Selected? Dotted;
                 public A::Selected? AliasQualified;
                 public A.Keep? Control;
-                public int Value = Old.Selected.Number;
+                public int Value = global /* receiver-root */ :: Old /* receiver-scope */ . /* receiver-name */ Selected.Number;
                 public int Called = Run(new W());
             }
             """;
@@ -777,6 +777,13 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
             AssertTypeBinding(((IFieldSymbol)type.GetMembers(name).Single()).Type, model, "New.Selected");
         AssertTypeBinding(((IFieldSymbol)type.GetMembers("Control").Single()).Type, model, "Old.Keep");
         var projectedRoot = await projected.SyntaxTree.GetRootAsync();
+        var actualComments = projectedRoot.DescendantTrivia().Where(trivia => trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
+            .Select(trivia => trivia.ToString()).ToArray();
+        CollectionAssert.AreEqual(new[]
+        {
+            "/* static-root */", "/* static-scope */", "/* static-type */", "/* type-scope */", "/* type-name */",
+            "/* receiver-root */", "/* receiver-scope */", "/* receiver-name */",
+        }, actualComments);
         var crefNodes = projectedRoot.DescendantNodes(descendIntoTrivia: true).OfType<XmlCrefAttributeSyntax>().Select(attribute => attribute.Cref).ToArray();
         Assert.HasCount(3, crefNodes);
         foreach (var cref in crefNodes.Take(2))
@@ -918,13 +925,86 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         }
     }
 
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasHasOneOwner(bool keepSource)
+    public async Task Preview_Preserves_Original_Consumer_Bindings_UsesAliasOnlyReference(bool namespaceAlias)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        var source = "global using W = global::Old.Selected;\nnamespace Old;\npublic class Selected { }\n" +
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        var selectedReferences = namespaceAlias
+            ? "public A.Selected? Value; public A::Selected? ColonValue; public int Number = A.Selected.Number;"
+            : "public Selected? Value;";
+        var consumer = $$"""
+            extern alias Dep;
+            using Dep::Old;
+            using A = Dep::Old;
+
+            public class Consumer
+            {
+                {{selectedReferences}}
+                public A.Keep? Control;
+            }
+            """;
+        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { public const int Number = 7; } public class Keep { }",
+            consumer, consumerProject: "SampleApp", relocate: false);
+        await VerifyAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), "Old.Selected");
+        var model = await VerifyAsync(modified, "New.Selected");
+        var root = await model.SyntaxTree.GetRootAsync();
+        var text = root.ToFullString();
+        StringAssert.Contains(text, "using Dep::Old;");
+        StringAssert.Contains(text, "using A = Dep::Old;");
+        StringAssert.Contains(text, "A.Keep");
+        StringAssert.Contains(text, "Dep::New");
+        var errors = await CompileErrorsInAsync(modified, model.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+
+        async Task<SemanticModel> VerifyAsync(Solution solution, string selectedMetadataName)
+        {
+            var semanticModel = await RelocationModelAsync(solution, "Consumer.cs", "SampleApp");
+            var compilation = semanticModel.Compilation;
+            var dependency = compilation.References.Single(reference => reference.Properties.Aliases.Contains("Dep"));
+            var aliasAssembly = (IAssemblySymbol)compilation.GetAssemblyOrModuleSymbol(dependency)!;
+            var owner = compilation.GetTypeByMetadataName("Consumer")!;
+            var selected = ((IFieldSymbol)owner.GetMembers("Value").Single()).Type;
+            var sibling = ((IFieldSymbol)owner.GetMembers("Control").Single()).Type;
+            var expected = aliasAssembly.GetTypeByMetadataName(selectedMetadataName);
+            Assert.IsNotNull(expected);
+            Assert.IsTrue(SymbolEqualityComparer.Default.Equals(expected, selected));
+            if (namespaceAlias)
+            {
+                var qualified = ((IFieldSymbol)owner.GetMembers("ColonValue").Single()).Type;
+                Assert.IsTrue(SymbolEqualityComparer.Default.Equals(expected, qualified));
+                var tokens = (await semanticModel.SyntaxTree.GetRootAsync()).DescendantNodes().OfType<MemberAccessExpressionSyntax>();
+                var staticMember = tokens.Single(access => access.Name.Identifier.ValueText == "Number");
+                Assert.IsTrue(SymbolEqualityComparer.Default.Equals(expected.GetMembers("Number").Single(),
+                    semanticModel.GetSymbolInfo(staticMember).Symbol));
+            }
+            Assert.IsTrue(SymbolEqualityComparer.Default.Equals(aliasAssembly.GetTypeByMetadataName("Old.Keep"), sibling));
+            return semanticModel;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasHasOneOwner(bool keepSource, bool conditional)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string alias = "global using W = global::Old.Selected;\n";
+        var aliasSource = conditional
+            ? "#if NET\n" + alias + (keepSource ? "#else\n// inactive global alias\n" : "") + "#endif\n"
+            : alias;
+        var source = aliasSource +
+            "using System.Text;\nnamespace Old;\npublic class Selected { public StringBuilder Builder = new(); }\n" +
             (keepSource ? "public class Retained { public W? Value; }\n" : "");
         var (modified, retained, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
             workspace, source, "public class Consumer { public W? Value; }");
@@ -939,6 +1019,19 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
                 .Select(_ => document.FilePath!));
         }
         CollectionAssert.AreEqual(new[] { keepSource ? sourcePath : destinationPath }, globalAliasPaths);
+        var destination = project.Documents.Single(document => document.FilePath == destinationPath);
+        var destinationRoot = (CompilationUnitSyntax)(await destination.GetSyntaxRootAsync())!;
+        Assert.IsTrue(destinationRoot.Usings.Any(directive => directive.Name?.ToString() == "System.Text"));
+        var parseErrors = destinationRoot.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+        Assert.IsEmpty(parseErrors, string.Join("\n", parseErrors.Select(diagnostic => diagnostic.ToString())));
+        if (conditional)
+        {
+            var directives = destinationRoot.DescendantTrivia().Select(trivia => trivia.GetStructure()).OfType<DirectiveTriviaSyntax>().ToArray();
+            var start = directives.OfType<IfDirectiveTriviaSyntax>().Single();
+            Assert.IsInstanceOfType<EndIfDirectiveTriviaSyntax>(start.GetRelatedDirectives().Last());
+            if (keepSource)
+                StringAssert.Contains(destinationRoot.ToFullString(), "// inactive global alias");
+        }
         var model = await RelocationModelAsync(modified, "Consumer.cs");
         var consumer = model.Compilation.GetTypeByMetadataName("Consumer")!;
         AssertTypeBinding(((IFieldSymbol)consumer.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
