@@ -16,8 +16,8 @@
   updates both and calls this script to prove it.
 
   Layer 1 is read from `dotnet tool list --global` unless -Layer1Version is supplied.
-  Layer 2 is read from the plugin cache directory, plus the cached plugin manifest when
-  it is present.
+  Layer 2 requires the plugin cache directory for ExpectedVersion and a readable
+  cached plugin manifest that reports the same version.
 
   Exit codes:
     0  Both layers report ExpectedVersion.
@@ -53,6 +53,81 @@ if (-not $ExpectedVersion) {
 
 if (-not $PluginCacheRoot) {
     $PluginCacheRoot = Join-Path $HOME '.claude/plugins/cache/roslyn-mcp-marketplace/roslyn-mcp'
+}
+
+function Get-CachedManifestDrift {
+    param(
+        [string] $ManifestPath,
+        [string] $ExpectedVersion
+    )
+
+    $manifestLabel = "Layer 2 cached plugin.json at '$ManifestPath'"
+    $expectedDetail = "expected version $ExpectedVersion."
+    try {
+        $manifestItem = Get-Item -LiteralPath $ManifestPath -Force
+    }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        return "$manifestLabel is missing; $expectedDetail"
+    }
+    catch {
+        return "$manifestLabel could not be inspected; $expectedDetail"
+    }
+
+    if ($manifestItem -isnot [System.IO.FileInfo]) {
+        return "$manifestLabel is not a file; $expectedDetail"
+    }
+
+    try {
+        $content = Get-Content -LiteralPath $ManifestPath -Raw
+    }
+    catch {
+        return "$manifestLabel could not be read; $expectedDetail"
+    }
+
+    $document = $null
+    try {
+        $document = [System.Text.Json.JsonDocument]::Parse([string] $content, [System.Text.Json.JsonDocumentOptions]::new())
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            return "$manifestLabel must contain a JSON object; $expectedDetail"
+        }
+
+        $versionProperties = @(
+            $document.RootElement.EnumerateObject() |
+                Where-Object { $_.NameEquals('version') } |
+                Select-Object -First 2)
+        if ($versionProperties.Count -ne 1) {
+            return "$manifestLabel must have exactly one top-level 'version' property; $expectedDetail"
+        }
+
+        $versionElement = $versionProperties[0].Value
+        $manifestVersion = if ($versionElement.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
+            $versionElement.GetString()
+        }
+        if ([string]::IsNullOrWhiteSpace($manifestVersion)) {
+            return "$manifestLabel version must be a nonblank string; $expectedDetail"
+        }
+    }
+    catch [System.Text.Json.JsonException], [System.InvalidOperationException] {
+        # Parsing and decoding can report text from the installed file.
+        return "$manifestLabel is not valid JSON; $expectedDetail"
+    }
+    finally {
+        if ($null -ne $document) {
+            $document.Dispose()
+        }
+    }
+
+    if ($manifestVersion -eq $ExpectedVersion) {
+        return
+    }
+
+    # Disclose only exact numeric release versions. Compare before applying this rule
+    # so an explicitly expected prerelease can still prove the cache version.
+    if ($manifestVersion -cmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+        return "Layer 2 cached plugin.json reports $manifestVersion, expected $ExpectedVersion."
+    }
+
+    return "$manifestLabel has an unverifiable version; $expectedDetail"
 }
 
 $errors = @()
@@ -125,11 +200,9 @@ else {
         }
 
         $cachedManifest = Join-Path $PluginCacheRoot $ExpectedVersion '.claude-plugin/plugin.json'
-        if (Test-Path -LiteralPath $cachedManifest) {
-            $manifestVersion = (Get-Content -LiteralPath $cachedManifest -Raw | ConvertFrom-Json).version
-            if ($manifestVersion -ne $ExpectedVersion) {
-                $errors += "Layer 2 cached plugin.json reports $manifestVersion, expected $ExpectedVersion."
-            }
+        $manifestDrift = Get-CachedManifestDrift -ManifestPath $cachedManifest -ExpectedVersion $ExpectedVersion
+        if ($manifestDrift) {
+            $errors += $manifestDrift
         }
     }
 }
