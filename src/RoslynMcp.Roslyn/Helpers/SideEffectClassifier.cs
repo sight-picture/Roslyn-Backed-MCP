@@ -28,41 +28,28 @@ public static class SideEffectClassifier
     }
 
     /// <summary>
-    /// Walks the method body and returns the highest-severity side-effect scope found, or
-    /// <see langword="null"/> if the method does not call any catalogued side-effect API.
+    /// Returns the highest-severity side-effect scope found in the supplied syntax, or
+    /// <see langword="null"/> if it does not call any catalogued side-effect API.
     /// Order: Database &gt; Network &gt; Process &gt; IO. (Database is highest because it
     /// crosses the most boundaries; IO is lowest among the catalogued effects.)
     /// </summary>
-    public static string? ClassifyMethodSideEffects(SyntaxNode methodNode, SemanticModel semanticModel, CancellationToken ct)
+    public static string? ClassifyMethodSideEffects(IEnumerable<SyntaxNode> syntax, SemanticModel semanticModel, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(methodNode);
+        ArgumentNullException.ThrowIfNull(syntax);
         ArgumentNullException.ThrowIfNull(semanticModel);
 
         string? best = null;
-        foreach (var invocation in methodNode.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        foreach (var node in syntax)
         {
             ct.ThrowIfCancellationRequested();
-            var symbolInfo = semanticModel.GetSymbolInfo(invocation, ct);
-            if (symbolInfo.Symbol is not IMethodSymbol method)
+            var scope = node switch
             {
-                continue;
-            }
-
-            var scope = ClassifyMethod(method);
-            best = HigherSeverity(best, scope);
-        }
-
-        // Also check object creations like `new FileStream(...)` or `new HttpClient(...)`.
-        foreach (var creation in methodNode.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
-        {
-            ct.ThrowIfCancellationRequested();
-            var typeInfo = semanticModel.GetTypeInfo(creation, ct);
-            if (typeInfo.Type is not INamedTypeSymbol type)
-            {
-                continue;
-            }
-
-            var scope = ClassifyTypeConstruction(type);
+                InvocationExpressionSyntax invocation when semanticModel.GetSymbolInfo(invocation, ct).Symbol is IMethodSymbol method
+                    => ClassifyMethod(method),
+                ObjectCreationExpressionSyntax creation when semanticModel.GetTypeInfo(creation, ct).Type is INamedTypeSymbol type
+                    => ClassifyTypeConstruction(type),
+                _ => null,
+            };
             best = HigherSeverity(best, scope);
         }
 

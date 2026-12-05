@@ -1,5 +1,7 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Helpers;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Tests;
 
@@ -161,8 +163,202 @@ public class CompoundMutationSample
 }
 """, CancellationToken.None);
 
+        await WriteReceiverFixturesAsync();
+
         var status = await WorkspaceManager.LoadAsync(CopiedSolutionPath, CancellationToken.None);
         WorkspaceId = status.WorkspaceId;
+    }
+
+    private static async Task WriteReceiverFixturesAsync()
+    {
+        var sampleLib = Path.Combine(CopiedRoot, "SampleLib");
+        await File.WriteAllTextAsync(Path.Combine(sampleLib, "DeclarationSlotSample.cs"), """
+namespace SampleLib;
+
+using System.Collections.Generic;
+
+public class DeclarationSlotSample
+{
+    private Dictionary<int, int>? _syntaxSlots;
+
+    public bool Matches(int input)
+    {
+        var pending = new Stack<int>();
+        pending.Push(input);
+        return pending.TryPop(out var item) && item == input;
+    }
+
+    private int GetDeclarationSlot() => (_syntaxSlots ??= new() { [0] = 1 })[0];
+}
+""", CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(sampleLib, "MutationReceiverSample.cs"), """
+namespace SampleLib;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+public class MutationReceiverBase
+{
+    protected int BaseValue;
+}
+
+public sealed partial class MutationReceiverSample : MutationReceiverBase
+{
+    private int _counter;
+    private int Value { get; set; }
+    private readonly int[] _array = new int[2];
+    private readonly IDictionary<int, int> _dictionary = new Dictionary<int, int>();
+    private readonly List<int>? _list = new();
+    private readonly Holder _holder = new();
+    private readonly Convertible _convertible = new();
+    private readonly Mutable _mutable;
+    private static readonly List<int> StaticItems = new();
+
+    private int this[int index]
+    {
+        get => _array[index];
+        set => _array[index] = value;
+    }
+
+    public partial int Recalculate();
+    public void WriteFields() => (_counter, Value) = (1, 2);
+    public void WritePeer(MutationReceiverSample peer) => peer.Value = 1;
+    public void IncrementBase() => base.BaseValue++;
+    public void WriteIndex() => this[0] = 1;
+    public void WriteArray() => _array[0]++;
+    public void WriteNested() => _holder.Items.Add(1);
+    public void WriteCast() => ((ICollection<int>)_list!).Add(1);
+    public void WriteConditional() => _list?.Add(1);
+    public bool WriteReduced() => _dictionary.TryAdd(1, 2);
+    public bool WriteAlias()
+    {
+        var alias = _dictionary;
+        var next = alias;
+        return next.TryAdd(1, 2);
+    }
+
+    private void DirectWithDeferredIO(string path)
+    {
+        _counter++;
+        Action deferred = () => File.WriteAllText(path, "");
+    }
+
+    private void DirectWithDirectIO(string path)
+    {
+        _counter++;
+        File.WriteAllText(path, "");
+    }
+
+    private Action DeferredWrite() => () => _counter = 1;
+    private Action DeferredIO(string path) => () => File.WriteAllText(path, "");
+    private void DeferredLocalFunction()
+    {
+        void Deferred() => _counter = 2;
+    }
+    private void OnlyIO(string path) => File.WriteAllText(path, "");
+    public Action PublicDeferredWrite() => () => _counter = 1;
+    public Action PublicDeferredIO(string path) => () => File.WriteAllText(path, "");
+    public void UpdateByName() { }
+
+    public int LocalShadow()
+    {
+        var _counter = 0;
+        _counter = 1;
+        return _counter;
+    }
+
+    public int ParameterShadow(int _counter) => _counter = 1;
+    public void WrongReceiver(Other peer) => peer._counter = 1;
+    public void WrongCast(object peer) => ((MutationReceiverSample)peer)._counter = 1;
+    public void WrongTemporary() => new MutationReceiverSample()._counter = 1;
+    public void WrongTemporaryLocal()
+    {
+        var peer = new MutationReceiverSample();
+        peer._counter = 1;
+    }
+    public MutationReceiverSample WrongObjectInitializer() => new() { Value = 1 };
+    public void WrongArray(int[] input) => input[0] = 1;
+    public bool WrongReduced(IDictionary<int, int> input) => input.TryAdd(1, 2);
+    public bool WrongStaticForm() => CollectionExtensions.TryAdd(_dictionary, 1, 2);
+    public void WrongStaticValue() => StaticItems.Add(1);
+    public void WrongConversion() => ((List<int>)_convertible).Add(1);
+    public void WrongCopy()
+    {
+        var copy = _mutable;
+        copy.Add(1);
+    }
+    public void WrongReassignedAlias()
+    {
+        var alias = _dictionary;
+        alias = new Dictionary<int, int>();
+        alias.TryAdd(1, 2);
+    }
+    public void WrongRefAlias()
+    {
+        var alias = _dictionary;
+        Replace(ref alias);
+        alias.TryAdd(1, 2);
+    }
+    public void WrongRefLocalAlias()
+    {
+        var alias = _dictionary;
+        ref var reference = ref alias;
+        reference = new Dictionary<int, int>();
+        alias.TryAdd(1, 2);
+    }
+    public void WrongCapturedAlias()
+    {
+        var alias = _dictionary;
+        void Rebind() => (alias, _) = (new Dictionary<int, int>(), 0);
+        Rebind();
+        alias.TryAdd(1, 2);
+    }
+
+    private static void Replace(ref IDictionary<int, int> value) => value = new Dictionary<int, int>();
+    private sealed class Holder
+    {
+        public List<int> Items { get; } = new();
+    }
+    public sealed class Other
+    {
+        public int _counter;
+    }
+    private sealed class Convertible
+    {
+        public static explicit operator List<int>(Convertible _) => new();
+    }
+    private struct Mutable
+    {
+        private int _value;
+        public void Add(int value) => _value += value;
+    }
+}
+""", CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(sampleLib, "MutationReceiverImplementation.cs"), """
+namespace SampleLib;
+
+public sealed partial class MutationReceiverSample
+{
+    public partial int Recalculate() => _counter += 1;
+}
+""", CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(sampleLib, "MutationReceiverCaller.cs"), """
+namespace SampleLib;
+
+public sealed class MutationReceiverCaller
+{
+    public MutationReceiverCaller(MutationReceiverSample target)
+    {
+        target.Recalculate();
+    }
+
+    public static void Invoke(MutationReceiverSample target)
+    {
+        target.Recalculate();
+    }
+}
+""", CancellationToken.None);
     }
 
     [ClassCleanup]
@@ -208,8 +404,8 @@ public class CompoundMutationSample
     [TestMethod]
     public async Task FindTypeMutations_CompoundIOAndCollectionWrite_ReportsBothScopes()
     {
-        // Regression guard for gh #741: ClassifyMethodMutationScope pre-fix returned at the
-        // first non-null result from TryClassifyMethodSideEffects, so a method performing
+        // Regression guard for gh #741: the classifier returned at the
+        // first catalogued side effect, so a method performing
         // BOTH IO (File.WriteAllText) and CollectionWrite (ConcurrentDictionary.TryAdd)
         // reported only "IO". The single-scope `MutationScope` string field has been
         // replaced by `MutationScopes` (IReadOnlyList<string>) which must surface every
@@ -263,5 +459,117 @@ public class CompoundMutationSample
         Assert.IsNotNull(result);
         Assert.AreEqual(0, result.MutatingMembers.Count,
             "PureComputeSample has no settable properties, no field writes, and no side-effect calls — should report zero mutations.");
+    }
+
+    [TestMethod]
+    public async Task FindTypeMutations_PrivateCoalescingAssignment_ReportsFieldWrite()
+    {
+        var result = await FindMutationsAsync("DeclarationSlotSample");
+
+        var member = result.MutatingMembers.SingleOrDefault(m => m.Name == "GetDeclarationSlot");
+        Assert.IsNotNull(member, "The private method writes the instance field with ??=.");
+        CollectionAssert.AreEqual(new[] { "FieldWrite" }, member.MutationScopes.ToArray());
+        Assert.HasCount(0, member.ExternalCallers);
+    }
+
+    [TestMethod]
+    public async Task FindTypeMutations_FreshLocalStack_ReportsNoCollectionWrite()
+    {
+        var result = await FindMutationsAsync("DeclarationSlotSample");
+
+        Assert.IsFalse(result.MutatingMembers.Any(m => m.Name == "Matches"),
+            "Push and TryPop only change the local stack.");
+    }
+
+    [TestMethod]
+    public async Task FindTypeMutations_BoundReceivers_ReportsOnlyOwnedWritesAndExistingPublicScopes()
+    {
+        var result = await FindMutationsAsync("MutationReceiverSample");
+
+        CollectionAssert.AreEquivalent(new[]
+        {
+            "DirectWithDeferredIO:FieldWrite",
+            "DirectWithDirectIO:IO,FieldWrite",
+            "IncrementBase:FieldWrite",
+            "PublicDeferredIO:IO",
+            "PublicDeferredWrite:FieldWrite",
+            "Recalculate:FieldWrite",
+            "UpdateByName:FieldWrite",
+            "WriteAlias:CollectionWrite",
+            "WriteArray:CollectionWrite",
+            "WriteCast:CollectionWrite",
+            "WriteConditional:CollectionWrite",
+            "WriteFields:FieldWrite",
+            "WriteIndex:CollectionWrite",
+            "WriteNested:CollectionWrite",
+            "WritePeer:FieldWrite",
+            "WriteReduced:CollectionWrite",
+        }, result.MutatingMembers.Select(m => $"{m.Name}:{string.Join(",", m.MutationScopes)}").ToArray());
+    }
+
+    [TestMethod]
+    public async Task FindTypeMutations_PartialImplementation_PreservesDefinitionAndCallerSpans()
+    {
+        var result = await FindMutationsAsync("MutationReceiverSample");
+
+        var member = result.MutatingMembers.SingleOrDefault(m => m.Name == "Recalculate");
+        Assert.IsNotNull(member, "The partial implementation updates the instance field.");
+        CollectionAssert.AreEqual(new[] { "FieldWrite" }, member.MutationScopes.ToArray());
+        Assert.AreEqual(Path.Combine(CopiedRoot, "SampleLib", "MutationReceiverSample.cs"), member.FilePath);
+        Assert.AreEqual(30, member.Line);
+        Assert.HasCount(2, member.ExternalCallers);
+        AssertCaller("Construction", "SampleLib.MutationReceiverCaller.MutationReceiverCaller(SampleLib.MutationReceiverSample)", 7);
+        AssertCaller("PostConstruction", "SampleLib.MutationReceiverCaller.Invoke(SampleLib.MutationReceiverSample)", 12);
+
+        void AssertCaller(string phase, string containingMember, int line)
+        {
+            var caller = member.ExternalCallers.Single(c => c.CallerPhase == phase);
+            var location = caller.Location;
+            Assert.AreEqual(phase, location.Classification);
+            Assert.AreEqual(Path.Combine(CopiedRoot, "SampleLib", "MutationReceiverCaller.cs"), location.FilePath);
+            Assert.AreEqual(containingMember, location.ContainingMember);
+            Assert.AreEqual(line, location.StartLine);
+            Assert.AreEqual(line, location.EndLine);
+            Assert.AreEqual(16, location.StartColumn);
+            Assert.AreEqual(27, location.EndColumn);
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("RepoSolution")]
+    public async Task FindTypeMutations_ReferencedProject_BindsBothLocatorsToTheDeclaringCompilation()
+    {
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance);
+        using var manager = new WorkspaceManager(NullLogger<WorkspaceManager>.Instance, new PreviewStore(), watcher);
+        using var cache = new CompilationCache(manager);
+        var service = new MutationAnalysisService(manager, cache);
+        var workspace = await manager.LoadAsync(Path.Combine(RepositoryRootPath, "RoslynMcp.slnx"), CancellationToken.None);
+        var byName = await service.FindTypeMutationsAsync(workspace.WorkspaceId,
+            SymbolLocator.ByMetadataName("RoslynMcp.Roslyn.Helpers.SharedExpressionBindings"), CancellationToken.None);
+        Assert.IsNotNull(byName?.Type.Location);
+        var declaration = byName.Type.Location;
+        var byPosition = await service.FindTypeMutationsAsync(workspace.WorkspaceId,
+            SymbolLocator.BySource(declaration.FilePath, declaration.StartLine, declaration.StartColumn), CancellationToken.None);
+        Assert.IsNotNull(byPosition);
+
+        AssertDeclarationSlot(byPosition);
+        AssertDeclarationSlot(byName);
+
+        static void AssertDeclarationSlot(TypeMutationDto result)
+        {
+            var member = result.MutatingMembers.SingleOrDefault();
+            Assert.IsNotNull(member, "The resolved type's declaration contains the private coalescing write.");
+            Assert.AreEqual("GetDeclarationSlot", member.Name);
+            CollectionAssert.AreEqual(new[] { "FieldWrite" }, member.MutationScopes.ToArray());
+            Assert.HasCount(0, member.ExternalCallers);
+        }
+    }
+
+    private static async Task<TypeMutationDto> FindMutationsAsync(string typeName)
+    {
+        var locator = SymbolLocator.ByMetadataName($"SampleLib.{typeName}");
+        var result = await MutationAnalysisService.FindTypeMutationsAsync(WorkspaceId, locator, CancellationToken.None);
+        Assert.IsNotNull(result);
+        return result;
     }
 }
