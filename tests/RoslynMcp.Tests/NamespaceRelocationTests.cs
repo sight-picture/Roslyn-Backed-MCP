@@ -1,3 +1,7 @@
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
@@ -649,6 +653,403 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(
             preview.Warnings!.Any(w => w.Contains("Kept `using Shared;`", StringComparison.Ordinal)),
             $"Expected a kept-using warning naming `Shared`. Warnings:\n{string.Join("\n", preview.Warnings)}");
+    }
+
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_ShortNames()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string consumer = """
+            using Old;
+            namespace Consumer;
+            [Selected(1)]
+            public class UsesAttribute { }
+            """;
+        const string other = """
+            using Other;
+            namespace Consumer {
+                using Old;
+                public class UsesType {
+                    public SelectedAttribute? Value;
+                    public System.Type Open = typeof(SelectedAttribute);
+                    public System.Type Unrelated = typeof(Other.SelectedAttribute<>);
+                    public string Name = nameof(SelectedAttribute);
+                }
+            }
+            namespace Other {
+                public class SelectedAttribute { }
+                public class SelectedAttribute<T> { }
+            }
+            """;
+        var (modified, _, _, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            """
+            namespace Old;
+            public class SelectedAttribute : System.Attribute
+            {
+                public SelectedAttribute(int value) { }
+                public SelectedAttribute(string value) { }
+            }
+            """, consumer, otherFile: ("SampleLib", other), typeName: "SelectedAttribute");
+        var originals = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var originalModel = await RelocationModelAsync(originals, "Consumer.cs");
+        var originalAttribute = (await originalModel.SyntaxTree.GetRootAsync()).DescendantNodes().OfType<AttributeSyntax>().Single();
+        AssertTypeBinding(originalModel.GetSymbolInfo(originalAttribute).Symbol!.ContainingType, originalModel.Compilation, "Old.SelectedAttribute");
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        var root = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync();
+        CollectionAssert.Contains(root.Usings.Select(directive => directive.NamespaceOrType.ToString()).ToArray(), "New");
+        var attribute = root.DescendantNodes().OfType<AttributeSyntax>().Single();
+        Assert.AreEqual("Selected", attribute.Name.ToString());
+        var constructor = (IMethodSymbol)model.GetSymbolInfo(attribute).Symbol!;
+        Assert.AreEqual(SpecialType.System_Int32, constructor.Parameters.Single().Type.SpecialType);
+        AssertTypeBinding(constructor.ContainingType, model.Compilation, "New.SelectedAttribute");
+
+        var otherOriginal = await RelocationModelAsync(originals, "OtherDeclaration.cs");
+        var originalTypeof = (await otherOriginal.SyntaxTree.GetRootAsync()).DescendantNodes().OfType<TypeOfExpressionSyntax>().First();
+        AssertTypeBinding(otherOriginal.GetTypeInfo(originalTypeof.Type).Type, otherOriginal.Compilation, "Old.SelectedAttribute");
+        var otherModel = await RelocationModelAsync(modified, "OtherDeclaration.cs");
+        var otherRoot = await otherModel.SyntaxTree.GetRootAsync();
+        var uses = otherRoot.DescendantNodes().OfType<TypeOfExpressionSyntax>().ToArray();
+        AssertTypeBinding(otherModel.GetTypeInfo(uses[0].Type).Type, model.Compilation, "New.SelectedAttribute");
+        AssertTypeBinding(otherModel.GetTypeInfo(uses[1].Type).Type, model.Compilation, "Other.SelectedAttribute`1");
+        var nameArgument = otherRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single().ArgumentList.Arguments.Single().Expression;
+        AssertTypeBinding(otherModel.GetSymbolInfo(nameArgument).Symbol, model.Compilation, "New.SelectedAttribute");
+        var errors = await CompileErrorsInAsync(modified, destinationPath, root.SyntaxTree.FilePath, otherRoot.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+    }
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_ExplicitForms()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var projectFile = XDocument.Load(projectPath);
+        projectFile.Root!.Element("PropertyGroup")!.Add(new XElement("GenerateDocumentationFile", "true"));
+        projectFile.Save(projectPath);
+        const string consumer = """
+            using static Old.Selected;
+            using W = Old.Selected;
+            using A = Old;
+            namespace Consumer;
+            /// <summary>
+            /// <see cref="Old.Selected"/>
+            /// <see cref="Selected"/>
+            /// <see cref="Old.Selected.Run(Old.Selected)"/>
+            /// </summary>
+            public class Uses
+            {
+                public Old.Selected? Qualified;
+                public global::Old.Selected? Global;
+                public W? Aliased;
+                public A.Selected? Dotted;
+                public A::Selected? AliasQualified;
+                public A.Keep? Control;
+                public int Value = Old.Selected.Number;
+                public int Called = Run(new W());
+            }
+            """;
+        var (modified, _, sourcePath, _, _) = await PreviewRelocationAsync(workspace,
+            """
+            namespace Old;
+            using W = global::Old.Selected;
+            public class Keep { public W? Relocated; }
+            public class Selected
+            {
+                public const int Number = 1;
+                public W? Self;
+                public static int Run(Selected value) => 1;
+                public static int Run(global::Old.Keep value) => 2;
+            }
+            """, "using Old;\n" + consumer, relocate: false);
+        var original = await RelocationModelAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), "Consumer.cs");
+        Assert.AreEqual(DocumentationMode.Diagnose, ((CSharpParseOptions)original.SyntaxTree.Options).DocumentationMode);
+        var originalCref = (await original.SyntaxTree.GetRootAsync()).DescendantNodes(descendIntoTrivia: true)
+            .OfType<QualifiedCrefSyntax>().Single(cref => cref.Member is NameMemberCrefSyntax { Parameters: not null });
+        var originalOverload = (IMethodSymbol)original.GetSymbolInfo(originalCref).Symbol!;
+        AssertTypeBinding(originalOverload.Parameters.Single().Type, original.Compilation, "Old.Selected");
+
+        var projected = await RelocationModelAsync(modified, "Consumer.cs");
+        var model = projected.Compilation;
+        var type = model.GetTypeByMetadataName("Consumer.Uses")!;
+        foreach (var name in new[] { "Qualified", "Global", "Aliased", "Dotted", "AliasQualified" })
+            AssertTypeBinding(((IFieldSymbol)type.GetMembers(name).Single()).Type, model, "New.Selected");
+        AssertTypeBinding(((IFieldSymbol)type.GetMembers("Control").Single()).Type, model, "Old.Keep");
+        var projectedRoot = await projected.SyntaxTree.GetRootAsync();
+        var crefNodes = projectedRoot.DescendantNodes(descendIntoTrivia: true).OfType<XmlCrefAttributeSyntax>().Select(attribute => attribute.Cref).ToArray();
+        Assert.HasCount(3, crefNodes);
+        foreach (var cref in crefNodes.Take(2))
+            AssertTypeBinding(projected.GetSymbolInfo(cref).Symbol, model, "New.Selected");
+        var newOverload = (IMethodSymbol)projected.GetSymbolInfo(crefNodes[2]).Symbol!;
+        AssertTypeBinding(newOverload.ContainingType, model, "New.Selected");
+        AssertTypeBinding(newOverload.Parameters.Single().Type, model, "New.Selected");
+        var invocation = projectedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+        Assert.IsTrue(SymbolEqualityComparer.Default.Equals(newOverload, projected.GetSymbolInfo(invocation).Symbol));
+        AssertTypeBinding(((IFieldSymbol)model.GetTypeByMetadataName("New.Selected")!.GetMembers("Self").Single()).Type, model, "New.Selected");
+        AssertTypeBinding(((IFieldSymbol)model.GetTypeByMetadataName("Old.Keep")!.GetMembers("Relocated").Single()).Type, model, "New.Selected");
+        Assert.IsFalse(projected.GetDiagnostics().Any(diagnostic => diagnostic.Id is "CS0419" or "CS1574" or "CS1584"));
+        Assert.IsEmpty(await CompileErrorsInAsync(modified, sourcePath, projected.SyntaxTree.FilePath));
+    }
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_OldImportsRespectBoundScope()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { }",
+            """
+            using Old;
+            using Sub = global::Old.Sub;
+            public class ConsumerOne { public Selected? Value; public Sub.Keep? Control; }
+            """, otherFile: ("SampleLib", """
+            namespace Old.Sub { public class Keep { } }
+            namespace Consumer.Old { public class Keep { } }
+            namespace Consumer
+            {
+                using Old;
+                public class ConsumerTwo { public global::Old.Selected? Value; public Keep? Control; }
+            }
+            """));
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        var oneRoot = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync();
+        var old = oneRoot.Usings.Single(usingDirective => usingDirective.Alias is null && usingDirective.Name?.ToString() == "Old");
+        Assert.AreEqual("Old", model.GetSymbolInfo(old.NamespaceOrType).Symbol!.ToDisplayString());
+        var one = model.Compilation.GetTypeByMetadataName("ConsumerOne")!;
+        AssertTypeBinding(((IFieldSymbol)one.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
+        AssertTypeBinding(((IFieldSymbol)one.GetMembers("Control").Single()).Type, model.Compilation, "Old.Sub.Keep");
+        var modelTwo = await RelocationModelAsync(modified, "OtherDeclaration.cs");
+        var twoRoot = await modelTwo.SyntaxTree.GetRootAsync();
+        var relative = twoRoot.DescendantNodes().OfType<UsingDirectiveSyntax>().Single(usingDirective => usingDirective.Name?.ToString() == "Old");
+        Assert.AreEqual("Consumer.Old", modelTwo.GetSymbolInfo(relative.NamespaceOrType).Symbol!.ToDisplayString());
+        var two = modelTwo.Compilation.GetTypeByMetadataName("Consumer.ConsumerTwo")!;
+        AssertTypeBinding(((IFieldSymbol)two.GetMembers("Value").Single()).Type, modelTwo.Compilation, "New.Selected");
+        AssertTypeBinding(((IFieldSymbol)two.GetMembers("Control").Single()).Type, modelTwo.Compilation, "Consumer.Old.Keep");
+        Assert.IsEmpty(await CompileErrorsInAsync(modified, model.SyntaxTree.FilePath, modelTwo.SyntaxTree.FilePath));
+    }
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_DestinationImportDoesNotCaptureUnrelatedLookup()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { }",
+            """
+            using Old;
+            using Other;
+            namespace UsesSelected { public class A { public Selected? Value; } }
+            namespace UsesUnrelated {
+                public class B { public Decoy? Value; }
+            }
+            """,
+            otherFile: ("SampleLib", "namespace Other { public class Decoy { } } namespace New { public class Decoy { } }"));
+        var original = await RelocationModelAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), "Consumer.cs");
+        var originalType = original.Compilation.GetTypeByMetadataName("UsesUnrelated.B")!;
+        AssertTypeBinding(((IFieldSymbol)originalType.GetMembers("Value").Single()).Type, original.Compilation, "Other.Decoy");
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        var root = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync();
+        Assert.IsFalse(root.Usings.Any(usingDirective => usingDirective.NamespaceOrType.ToString() == "New"));
+        StringAssert.Contains(root.ToFullString(), "global::New.Selected");
+        var a = model.Compilation.GetTypeByMetadataName("UsesSelected.A")!;
+        var b = model.Compilation.GetTypeByMetadataName("UsesUnrelated.B")!;
+        AssertTypeBinding(((IFieldSymbol)a.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
+        AssertTypeBinding(((IFieldSymbol)b.GetMembers("Value").Single()).Type, model.Compilation, "Other.Decoy");
+        Assert.IsEmpty(await CompileErrorsInAsync(modified, model.SyntaxTree.FilePath));
+    }
+
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_OnlySelectedAliasOperandChanges()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        await WriteFixtureFileAsync(workspace, "SampleLib", "Wrapper.cs", "namespace P; public class Wrapper<T> { }");
+        await WriteFixtureFileAsync(workspace, "SampleApp", "AppSource.cs", """
+            extern alias Dep;
+
+            namespace Old;
+            using W = Dep::P.Wrapper<global::Old.Selected>;
+            using Pair = (global::Old.Selected, int);
+
+            public class Selected { public W? Wrapped; public Pair Tuple; }
+            public class Retained { public W? Wrapped; public Pair Tuple; }
+            """);
+
+        var id = await workspace.LoadAsync();
+        var original = WorkspaceManager.GetCurrentSolution(id);
+        await AssertAliasesAsync(original, "Old", ["Selected", "Retained"]);
+        var preview = await CreateService().PreviewChangeTypeNamespaceAsync(id, "Selected", "Old", "New", null, CancellationToken.None);
+        var retrieved = PreviewStore.Retrieve(preview.PreviewToken);
+        Assert.IsNotNull(retrieved);
+        var modified = retrieved.Value.ModifiedSolution;
+        await AssertAliasesAsync(modified, "New", ["Selected"]);
+        await AssertAliasesAsync(modified, "Old", ["Retained"]);
+
+        async Task AssertAliasesAsync(Solution solution, string typeNamespace, string[] declarations)
+        {
+            var model = await RelocationModelAsync(solution, "AppSource.cs", "SampleApp");
+            var source = await model.SyntaxTree.GetRootAsync();
+            foreach (var name in declarations)
+            {
+                var declaration = model.Compilation.GetTypeByMetadataName(typeNamespace + "." + name)!;
+                var wrapped = (INamedTypeSymbol)((IFieldSymbol)declaration.GetMembers("Wrapped").Single()).Type;
+                Assert.AreEqual(TypeKind.Class, wrapped.TypeKind);
+                Assert.AreEqual("Wrapper`1", wrapped.MetadataName);
+                Assert.AreEqual("P", wrapped.ContainingNamespace.Name);
+                Assert.AreEqual(solution.Projects.Single(project => project.Name == "SampleLib").AssemblyName,
+                    wrapped.ContainingAssembly.Name);
+                var expected = solution == original ? "Old.Selected" : "New.Selected";
+                AssertTypeBinding(wrapped.TypeArguments.Single(), model.Compilation, expected);
+                var tuple = (INamedTypeSymbol)((IFieldSymbol)declaration.GetMembers("Tuple").Single()).Type;
+                Assert.IsTrue(tuple.IsTupleType);
+                AssertTypeBinding(tuple.TupleElements[0].Type, model.Compilation, expected);
+                Assert.AreEqual(SpecialType.System_Int32, tuple.TupleElements[1].Type.SpecialType);
+            }
+
+            var scopes = source.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().Where(scope => scope.Name.ToString() == typeNamespace);
+            var scopeAlias = scopes.Single().Usings.Single(directive => directive.Alias?.Name.Identifier.ValueText == "W");
+            StringAssert.StartsWith(scopeAlias.NamespaceOrType.ToString(), "Dep::P.Wrapper<");
+            Assert.IsEmpty(await CompileErrorsInAsync(solution, model.SyntaxTree.FilePath));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasHasOneOwner(bool keepSource)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var source = "global using W = global::Old.Selected;\nnamespace Old;\npublic class Selected { }\n" +
+            (keepSource ? "public class Retained { public W? Value; }\n" : "");
+        var (modified, retained, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
+            workspace, source, "public class Consumer { public W? Value; }");
+        Assert.AreEqual(keepSource, retained is not null);
+        var project = modified.Projects.Single(item => item.Name == "SampleLib");
+        var globalAliasPaths = new List<string>();
+        foreach (var document in project.Documents)
+        {
+            var root = (CompilationUnitSyntax)(await document.GetSyntaxRootAsync())!;
+            globalAliasPaths.AddRange(root.Usings
+                .Where(directive => directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword) && directive.Alias?.Name.Identifier.ValueText == "W")
+                .Select(_ => document.FilePath!));
+        }
+        CollectionAssert.AreEqual(new[] { keepSource ? sourcePath : destinationPath }, globalAliasPaths);
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        var consumer = model.Compilation.GetTypeByMetadataName("Consumer")!;
+        AssertTypeBinding(((IFieldSymbol)consumer.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
+        if (keepSource)
+        {
+            var sibling = model.Compilation.GetTypeByMetadataName("Old.Retained")!;
+            AssertTypeBinding(((IFieldSymbol)sibling.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
+        }
+        Assert.IsEmpty(await CompileErrorsInAsync(modified, sourcePath, destinationPath, model.SyntaxTree.FilePath));
+    }
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_LinkedViewsAgree()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (linkedPath, id, original) = await SetUpLinkedConsumersAsync(workspace, conflict: false);
+        await AssertLinkedConsumerBindingAsync(original, "SampleApp", "Old.Selected");
+        await AssertLinkedConsumerBindingAsync(original, "SampleAlternate", "Old.Selected");
+        var preview = await CreateService().PreviewChangeTypeNamespaceAsync(id, "Selected", "Old", "New", null, CancellationToken.None);
+        var retrieved = PreviewStore.Retrieve(preview.PreviewToken);
+        Assert.IsNotNull(retrieved);
+        var modified = retrieved.Value.ModifiedSolution;
+        var firstText = await AssertLinkedConsumerBindingAsync(modified, "SampleApp", "New.Selected");
+        var secondText = await AssertLinkedConsumerBindingAsync(modified, "SampleAlternate", "New.Selected");
+        Assert.AreEqual(firstText, secondText);
+        Assert.HasCount(1, preview.Changes.Where(change => change.FilePath == linkedPath).ToArray());
+        AssertProjectGraph(original, modified);
+    }
+
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_LinkedConflict()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (linkedPath, id, original) = await SetUpLinkedConsumersAsync(workspace, conflict: true);
+        var text = await AssertLinkedConsumerBindingAsync(original, "SampleApp", "Old.Selected");
+        Assert.AreEqual(text, await AssertLinkedConsumerBindingAsync(original, "SampleAlternate", "Decoy.Selected"));
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CreateService().PreviewChangeTypeNamespaceAsync(id, "Selected", "Old", "New", null, CancellationToken.None));
+        StringAssert.Contains(error.Message, "linked");
+        Assert.IsFalse(error.Message.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual(text, await File.ReadAllTextAsync(linkedPath));
+        var after = WorkspaceManager.GetCurrentSolution(id);
+        Assert.AreEqual(text, await AssertLinkedConsumerBindingAsync(after, "SampleApp", "Old.Selected"));
+        Assert.AreEqual(text, await AssertLinkedConsumerBindingAsync(after, "SampleAlternate", "Decoy.Selected"));
+        AssertProjectGraph(original, after);
+    }
+
+    private static async Task<(string LinkedPath, string WorkspaceId, Solution Original)> SetUpLinkedConsumersAsync(
+        IsolatedWorkspaceScope workspace, bool conflict)
+    {
+        const string alternate = "SampleAlternate";
+        AddProjectToCopiedSolution(workspace.RootPath, alternate, "net10.0");
+        var alternatePath = workspace.GetPath(alternate, alternate + ".csproj");
+        var project = XDocument.Load(alternatePath);
+        var items = new XElement("ItemGroup",
+            new XElement("Compile", new XAttribute("Include", "../SampleApp/SharedConsumer.cs"), new XAttribute("Link", "SharedConsumer.cs")));
+        project.Root!.Add(items);
+        if (conflict)
+        {
+            await File.WriteAllTextAsync(workspace.GetPath(alternate, "Alternate.cs"), """
+                global using Old = global::Decoy;
+                namespace Decoy;
+                public class Selected { }
+                """);
+        }
+        else
+        {
+            items.Add(new XElement("ProjectReference", new XAttribute("Include", "../SampleLib/SampleLib.csproj")));
+        }
+        project.Save(alternatePath);
+        var linkedPath = workspace.GetPath("SampleApp", "SharedConsumer.cs");
+        await File.WriteAllTextAsync(linkedPath, "public class LinkedUse { public Old.Selected? Value; }\n");
+        await WriteFixtureFileAsync(workspace, "SampleLib", "Source.cs", "namespace Old; public class Selected { }");
+        var id = await workspace.LoadAsync();
+        var solution = WorkspaceManager.GetCurrentSolution(id);
+        var linked = solution.GetDocumentIdsWithFilePath(linkedPath);
+        Assert.HasCount(2, linked);
+        return (linkedPath, id, solution);
+    }
+
+    private static async Task<string> AssertLinkedConsumerBindingAsync(Solution solution, string project, string expected)
+    {
+        var model = await RelocationModelAsync(solution, "SharedConsumer.cs", project);
+        var owner = model.Compilation.GetTypeByMetadataName("LinkedUse")!;
+        var field = (IFieldSymbol)owner.GetMembers("Value").Single();
+        AssertTypeBinding(field.Type, model.Compilation, expected);
+        Assert.IsFalse(model.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        var root = await model.SyntaxTree.GetRootAsync();
+        return root.ToFullString();
+    }
+
+    private static void AssertProjectGraph(Solution original, Solution modified)
+    {
+        foreach (var project in original.Projects)
+            CollectionAssert.AreEquivalent(project.ProjectReferences.ToArray(), modified.GetProject(project.Id)!.ProjectReferences.ToArray());
+    }
+
+    private static async Task<SemanticModel> RelocationModelAsync(Solution solution, string fileName, string project = "SampleLib")
+    {
+        var document = solution.Projects.Single(item => item.Name == project).Documents.Single(item => item.Name == fileName);
+        return (await document.GetSemanticModelAsync(CancellationToken.None))!;
+    }
+
+    private static void AssertTypeBinding(ISymbol? symbol, Compilation compilation, string metadataName)
+    {
+        var type = symbol as INamedTypeSymbol;
+        Assert.IsNotNull(type, $"Expected a binding to {metadataName}.");
+        var expected = compilation.GetTypeByMetadataName(metadataName);
+        Assert.IsNotNull(expected, $"Expected {metadataName} in the compilation.");
+        Assert.IsTrue(SymbolEqualityComparer.Default.Equals(expected, type.OriginalDefinition),
+            $"Expected {expected} ({expected.ContainingAssembly.Name}); actual {type} ({type.ContainingAssembly.Name}).");
     }
 
     private const string RelocationFixtureDirectory = "RelocationKeepFixture";
