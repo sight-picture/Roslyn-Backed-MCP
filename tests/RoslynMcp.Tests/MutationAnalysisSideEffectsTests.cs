@@ -164,10 +164,73 @@ public class CompoundMutationSample
 """, CancellationToken.None);
 
         await WriteReceiverFixturesAsync();
+        await WriteCollectionReceiverFixtureAsync();
 
         var status = await WorkspaceManager.LoadAsync(CopiedSolutionPath, CancellationToken.None);
         WorkspaceId = status.WorkspaceId;
     }
+
+    private static Task WriteCollectionReceiverFixtureAsync() =>
+        File.WriteAllTextAsync(Path.Combine(CopiedRoot, "SampleLib", "CollectionReceiverSample.cs"), """
+namespace SampleLib;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public sealed class CollectionReceiverSample
+{
+    private readonly List<int> _items = new() { 0, 0 };
+    private readonly RangeIndexer _range = new();
+    private readonly CustomCollection _custom = new();
+    private InlineBuffer _buffer;
+
+    private int Count => _items.Count;
+    private int this[int index]
+    {
+        get => _items[index];
+        set => _items[index] = value;
+    }
+
+    public void WriteFromEnd() => _items[^1] = 1;
+    public void WriteThisFromEnd() => this[^1] = 1;
+    public void WriteRange() => _range[0..1] = 1;
+    public void WriteInline() => _buffer[0] = 1;
+    public void WriteInlineFromEnd() => _buffer[^1]++;
+    public void WriteCustom() => _custom.Add(1);
+    public void WrongFromEnd(List<int> items) => items[^1] = 1;
+    public void WrongRange(RangeIndexer range) => range[0..1] = 1;
+    public void WrongInline(InlineBuffer buffer) => buffer[0] = 1;
+
+    public int ProbeImplicit() => Add(1);
+    private int ProbeExplicit() => this.Add(1);
+    public int ProbePeer(CollectionReceiverSample peer) => peer.Add(1);
+    public int ProbeAlias()
+    {
+        var alias = this;
+        return alias.Add(1);
+    }
+    private int Add(int value) => value + 1;
+
+    [InlineArray(2)]
+    public struct InlineBuffer
+    {
+        private int _element0;
+    }
+
+    public sealed class RangeIndexer
+    {
+        private readonly int[] _items = new int[2];
+        public int Length => _items.Length;
+        public ref int Slice(int start, int length) => ref _items[start];
+    }
+
+    private sealed class CustomCollection
+    {
+        private readonly List<int> _entries = new();
+        public void Add(int value) => _entries.Add(value);
+    }
+}
+""", CancellationToken.None);
 
     private static async Task WriteReceiverFixturesAsync()
     {
@@ -505,6 +568,37 @@ public sealed class MutationReceiverCaller
             "WritePeer:FieldWrite",
             "WriteReduced:CollectionWrite",
         }, result.MutatingMembers.Select(m => $"{m.Name}:{string.Join(",", m.MutationScopes)}").ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("WriteFromEnd")]
+    [DataRow("WriteThisFromEnd")]
+    [DataRow("WriteRange")]
+    [DataRow("WriteInline")]
+    [DataRow("WriteInlineFromEnd")]
+    [DataRow("WriteCustom")]
+    public async Task FindTypeMutations_OwnedCollectionReceivers_ReportCollectionWrite(string name)
+    {
+        var result = await FindMutationsAsync("CollectionReceiverSample");
+
+        var member = result.MutatingMembers.SingleOrDefault(m => m.Name == name);
+        Assert.IsNotNull(member, $"{name} writes to an owned collection receiver.");
+        CollectionAssert.AreEqual(new[] { "CollectionWrite" }, member.MutationScopes.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("WrongFromEnd")]
+    [DataRow("WrongRange")]
+    [DataRow("WrongInline")]
+    [DataRow("ProbeImplicit")]
+    [DataRow("ProbeExplicit")]
+    [DataRow("ProbePeer")]
+    [DataRow("ProbeAlias")]
+    public async Task FindTypeMutations_UnownedIndicesAndCallsOnTypeRoot_DoNotReportCollectionWrite(string name)
+    {
+        var result = await FindMutationsAsync("CollectionReceiverSample");
+
+        Assert.IsFalse(result.MutatingMembers.Any(m => m.Name == name), $"{name} has no owned collection write.");
     }
 
     [TestMethod]

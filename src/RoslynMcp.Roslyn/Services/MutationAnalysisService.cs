@@ -833,19 +833,22 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             initializers.Remove(local);
         }
 
-        bool IsOwned(IOperation? receiver) => IsOwnedReceiver(receiver, containingType, initializers);
+        bool IsOwned(IOperation? receiver) => IsOwnedReceiver(receiver, containingType, initializers, requireMember: false);
         var fieldWrite = writes.Any(target => target switch
         {
             IFieldReferenceOperation { Field.IsStatic: false } field => IsOwned(field.Instance),
             IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } } property => IsOwned(property.Instance),
             _ => false,
         });
+        // Calls require a field or property along the receiver path. Indexer writes can target this directly.
         var collectionWrite = writes.Any(target => target switch
         {
             IArrayElementReferenceOperation element => IsOwned(element.ArrayReference),
+            IImplicitIndexerReferenceOperation indexer => IsOwned(indexer.Instance),
+            IInlineArrayAccessOperation inlineArray => IsOwned(inlineArray.Instance),
             IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: true } } indexer => IsOwned(indexer.Instance),
             _ => false,
-        }) || collectionReceivers.Any(IsOwned);
+        }) || collectionReceivers.Any(receiver => IsOwnedReceiver(receiver, containingType, initializers, requireMember: true));
         return (fieldWrite, collectionWrite);
 
         bool IsAttributedHere(IOperation operation) => !directOnly || !operation.Syntax.Ancestors().Any(IsDeferredBody);
@@ -920,7 +923,8 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
     }
 
     private static bool IsOwnedReceiver(
-        IOperation? receiver, INamedTypeSymbol containingType, Dictionary<ILocalSymbol, IOperation> initializers)
+        IOperation? receiver, INamedTypeSymbol containingType, Dictionary<ILocalSymbol, IOperation> initializers,
+        bool requireMember)
     {
         var aliasesRemaining = initializers.Count;
         while (receiver is not null)
@@ -928,9 +932,10 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             switch (receiver)
             {
                 case IInstanceReferenceOperation instance:
-                    return instance.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance;
+                    return !requireMember && instance.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance;
                 case IParameterReferenceOperation parameter:
-                    return (parameter.Parameter.Type.IsReferenceType || parameter.Parameter.RefKind is RefKind.Ref or RefKind.Out)
+                    return !requireMember
+                        && (parameter.Parameter.Type.IsReferenceType || parameter.Parameter.RefKind is RefKind.Ref or RefKind.Out)
                         && parameter.Type is INamedTypeSymbol parameterType
                         && ReceiverMatchesMutationTarget(parameterType, containingType);
                 case ILocalReferenceOperation local:
@@ -942,10 +947,12 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
                     break;
                 case IFieldReferenceOperation { Field.IsStatic: false } field
                     when field.Field.Type.IsReferenceType || !field.Field.IsReadOnly:
+                    requireMember = false;
                     receiver = field.Instance;
                     break;
                 case IPropertyReferenceOperation { Property.IsStatic: false } property
                     when property.Property.Type.IsReferenceType || property.Property.ReturnsByRef:
+                    requireMember = false;
                     receiver = property.Instance;
                     break;
                 case IParenthesizedOperation parentheses:
