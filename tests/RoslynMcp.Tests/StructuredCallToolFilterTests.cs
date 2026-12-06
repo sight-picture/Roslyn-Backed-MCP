@@ -23,8 +23,8 @@ namespace RoslynMcp.Tests;
 ///   <item>Handler-thrown exceptions classified by <see cref="Tools.ToolErrorHandler.ClassifyError"/>.</item>
 ///   <item><see cref="OperationCanceledException"/> propagation (cooperative cancellation is
 ///         a protocol-level signal, not a tool-execution error).</item>
-///   <item>The filter's compatibility delegate forwards success projection to
-///         <see cref="StructuredCallContentProjector"/>.</item>
+///   <item><see cref="StructuredCallToolFilter.InjectMetaIntoContent"/> forwards success projection to
+///         <see cref="StructuredResultProjector"/>, which delegates to <see cref="StructuredCallContentProjector"/>.</item>
 /// </list>
 ///
 /// <para>

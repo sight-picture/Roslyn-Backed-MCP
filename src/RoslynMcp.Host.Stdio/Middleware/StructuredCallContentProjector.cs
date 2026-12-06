@@ -9,12 +9,13 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 /// <see cref="StructuredCallToolFilter"/>. Owns injection of the gate-metrics snapshot as a
 /// top-level <c>_meta</c> property on the response's first text block. Structured-result
 /// ownership stays with the tool producer; the SDK transports the explicit envelope.
-/// Holds no error-classification, dispatch, or allowlist concerns; those stay in the filter,
+/// Holds no error-classification, dispatch, or allowlist concerns; those belong to
+/// <see cref="StructuredResultProjector"/>, <see cref="StructuredDispatchPipeline"/>,
 /// <see cref="StructuredCallElicitationCoordinator"/>, and <see cref="ElicitationAllowlistPolicy"/>.
 ///
 /// <para>
-/// <see cref="StructuredCallToolFilter"/> keeps one thin delegate to this method so dispatch and
-/// projection ownership remain separate.
+/// <see cref="StructuredResultProjector"/> calls this method for success and recovered results,
+/// then applies <c>find_references</c> paging, so dispatch and projection ownership stay separate.
 /// </para>
 /// </summary>
 internal static class StructuredCallContentProjector

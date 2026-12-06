@@ -18,18 +18,19 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 /// stays in <see cref="ElicitationAllowlistPolicy"/>; the transport-era decision (MRTR
 /// input-required signal vs direct nested <c>elicitation/create</c>) is delegated to
 /// <see cref="RequestScopedInputAdapter"/>; metrics stay in
-/// <see cref="CallMetricsRecorder"/>; the pre-dispatch auto-resolve/auto-load flow and
-/// error-envelope construction stay in the filter. The shared select-from-N picker is NOT owned
+/// <see cref="CallMetricsRecorder"/>; the pre-dispatch auto-resolve/auto-load flow belongs to
+/// <see cref="StructuredWorkspaceResolver"/> and error-envelope construction to
+/// <see cref="StructuredResultProjector"/>. The shared select-from-N picker is NOT owned
 /// here — its canonical (and only) home is
 /// <see cref="ElicitationChoicePrompt.TryElicitChoiceAsync"/>, in the cycle-free
 /// <c>RoslynMcp.Host.Stdio.Elicitation</c> namespace so <c>Tools</c> can call it without importing
 /// <c>Middleware</c>.
 ///
 /// <para>
-/// <see cref="StructuredCallToolFilter"/> invokes this collaborator directly.
+/// <see cref="StructuredDispatchPipeline"/> invokes this collaborator directly.
 /// <see cref="DispatchWithTemporaryArgumentsAsync"/> remains internal for the patched retry of
 /// the already-bound original tool; <see cref="TryExtractWorkspaceId"/> is shared with the
-/// filter's auto-load path.
+/// auto-load path in <see cref="StructuredWorkspaceResolver"/>.
 /// </para>
 /// </summary>
 internal static class StructuredCallElicitationCoordinator
@@ -132,8 +133,9 @@ internal static class StructuredCallElicitationCoordinator
     /// <paramref name="originalArguments"/>. A declined/cancelled form result, invalid path,
     /// missing load result id, or ordinary exception from elicitation/load returns
     /// <see langword="null"/> so the caller can surface the existing schema-hint envelope.
-    /// Exceptions from the retried original tool propagate to the owning filter so it emits one
-    /// classified failure envelope without dispatching the original arguments a second time.
+    /// Exceptions from the retried original tool propagate through <see cref="StructuredDispatchPipeline"/>
+    /// to <see cref="StructuredResultProjector"/>, which emits one classified failure envelope without
+    /// dispatching the original arguments a second time.
     /// <see cref="OperationCanceledException"/> and the MRTR <see cref="InputRequiredException"/>
     /// control-flow signal also propagate unchanged.
     /// </summary>
@@ -290,8 +292,8 @@ internal static class StructuredCallElicitationCoordinator
     /// <summary>
     /// Temporarily swaps <paramref name="context"/>'s arguments, invokes the handler already bound
     /// to the original tool through <paramref name="next"/>, then restores the originals in a
-    /// <c>finally</c>. The filter resolves registered tool primitives separately for cross-tool
-    /// dispatch; changing the name here does not reroute a bound handler.
+    /// <c>finally</c>. <see cref="StructuredDispatchPipeline"/> resolves registered tool primitives
+    /// separately for cross-tool dispatch; changing the name here does not reroute a bound handler.
     /// </summary>
     internal static async Task<CallToolResult> DispatchWithTemporaryArgumentsAsync(
         RequestContext<CallToolRequestParams> context,
@@ -336,7 +338,7 @@ internal static class StructuredCallElicitationCoordinator
     /// <summary>
     /// Extracts the <c>workspaceId</c> string from a <c>workspace_load</c> result's JSON body,
     /// or <see langword="null"/> when the content is empty, non-text, non-JSON, or lacks the
-    /// property. <c>internal</c> so the filter's retained auto-load path can reuse it.
+    /// property. <c>internal</c> so <see cref="StructuredWorkspaceResolver"/>'s auto-load path can reuse it.
     /// </summary>
     internal static string? TryExtractWorkspaceId(CallToolResult result)
     {

@@ -254,8 +254,9 @@ internal static class ToolErrorHandler
     /// metrics snapshot. Only injected when the root is a JSON object — non-object roots
     /// (arrays, primitives) are returned unchanged so we don't break consumers that expect a
     /// specific shape. On any parse failure the original string is returned unchanged so this
-    /// never breaks a well-formed response. Exposed <c>internal</c> so the
-    /// <c>StructuredCallToolFilter</c> can inject <c>_meta</c> on both success and error paths.
+    /// never breaks a well-formed response. Exposed <c>internal</c> for the structured-call pipeline:
+    /// <c>StructuredCallContentProjector</c> injects <c>_meta</c> on success and recovered results and
+    /// <c>StructuredResultProjector</c> on error envelopes.
     /// </summary>
     internal static string InjectMetaIfPossible(
         string json,
@@ -483,10 +484,11 @@ internal static class ToolErrorHandler
     }
 
     /// <summary>
-    /// Facade for the StructuredCallToolFilter: classify an exception and return a fully
-    /// formatted JSON error envelope (without <c>_meta</c>; inject that separately). Wraps
-    /// <see cref="ClassifyError"/> + <see cref="FormatErrorResponse"/> so callers don't need
-    /// access to the private <see cref="ErrorInfo"/> type.
+    /// Classifies an exception and returns the formatted JSON error envelope (without
+    /// <c>_meta</c>; inject that separately) in one call: <see cref="ClassifyError"/> +
+    /// <see cref="FormatErrorResponse"/>. No production caller: the structured-call pipeline
+    /// (<c>StructuredResultProjector</c>) calls both directly so it can refine the classification;
+    /// tests use this to assert envelope shape.
     /// </summary>
     internal static string ClassifyAndFormat(Exception ex, string toolName)
     {

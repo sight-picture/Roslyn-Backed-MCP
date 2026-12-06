@@ -65,7 +65,7 @@ public sealed class GateMetricsBuilder
 
     /// <summary>
     /// Wall-clock milliseconds for the entire tool action. Captured by
-    /// <c>StructuredCallToolFilter</c> through <c>CallMetricsRecorder</c> so every tool — reader
+    /// <c>StructuredResultProjector</c> (Host) through <c>CallMetricsRecorder</c> so every tool — reader
     /// or writer — surfaces the same per-request timing without each service adding a Stopwatch.
     /// </summary>
     public long ElapsedMs { get; set; }
@@ -113,19 +113,21 @@ public sealed class GateMetricsBuilder
     public bool? CacheHit { get; set; }
 
     /// <summary>
-    /// workspace-id-omitted-single-resolve: set by <c>StructuredCallToolFilter</c> when a
-    /// read-only, non-destructive tool is dispatched with <c>workspaceId</c> omitted/empty.
-    /// <c>explicit</c> (caller supplied an id), <c>single-workspace</c> (resolved to the one
-    /// loaded workspace), <c>fast-fail</c> (≥2 loaded — structured error returned),
-    /// <c>auto-loaded</c> (one discovered solution was loaded), or <c>request-state</c> (a modern
-    /// MRTR retry restored the workspace selected on an earlier round trip).
-    /// <see langword="null"/> when the request did not pass through the auto-resolution path.
+    /// workspace-id-omitted-single-resolve: set by <c>StructuredWorkspaceResolver</c> (Host) for a
+    /// read-only, non-destructive tool on the auto-resolve allowlist. <c>explicit</c> (caller supplied
+    /// an id), <c>request-state</c> (a modern MRTR retry restored the workspace selected on an earlier
+    /// round trip), <c>single-workspace</c> (resolved to the one loaded workspace), <c>file-path</c>
+    /// (≥2 loaded and <c>filePath</c> belongs to exactly one), <c>fast-fail</c> (≥2 loaded and
+    /// <c>filePath</c> did not identify one, or none loaded and ≥2 candidate solutions discovered —
+    /// structured error returned), or <c>auto-loaded</c> (none loaded and the one discovered solution
+    /// was loaded). <see langword="null"/> when no outcome was recorded (e.g. ineligible tool, an
+    /// authoritative MRTR path response, nothing discovered, or an auto-load that returned no id).
     /// </summary>
     public string? AutoResolution { get; set; }
 
     /// <summary>
     /// workspace-auto-load-on-demand: milliseconds spent discovering + loading a workspace on
-    /// demand, set by <c>StructuredCallToolFilter</c> when <see cref="AutoResolution"/> is
+    /// demand, set by <c>StructuredWorkspaceResolver</c> (Host) when <see cref="AutoResolution"/> is
     /// <c>auto-loaded</c>. <see langword="null"/> otherwise.
     /// </summary>
     public long? AutoLoadElapsedMs { get; set; }
