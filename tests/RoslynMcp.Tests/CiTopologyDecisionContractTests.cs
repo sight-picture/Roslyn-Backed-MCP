@@ -473,12 +473,11 @@ public sealed class CiTopologyDecisionContractTests
             ("windows-hosted-4-of-6", "windows-latest", false, 45, 3, 6),
             ("windows-hosted-5-of-6", "windows-latest", false, 45, 4, 6),
             ("windows-hosted-6-of-6", "windows-latest", false, 45, 5, 6),
-            // TEMPORARY 45: see eng/resolve-ci-topology.ps1 and row ci-restore-linux-leg-timeout-30-after-rebalance.
-            ("linux-1-of-5", "ubuntu-latest", false, 45, 0, 5),
-            ("linux-2-of-5", "ubuntu-latest", false, 45, 1, 5),
-            ("linux-3-of-5", "ubuntu-latest", false, 45, 2, 5),
-            ("linux-4-of-5", "ubuntu-latest", false, 45, 3, 5),
-            ("linux-5-of-5", "ubuntu-latest", true, 45, 4, 5),
+            ("linux-1-of-5", "ubuntu-latest", false, 30, 0, 5),
+            ("linux-2-of-5", "ubuntu-latest", false, 30, 1, 5),
+            ("linux-3-of-5", "ubuntu-latest", false, 30, 2, 5),
+            ("linux-4-of-5", "ubuntu-latest", false, 30, 3, 5),
+            ("linux-5-of-5", "ubuntu-latest", true, 30, 4, 5),
         };
 
         AssertExactMatrix(matrix, expected, expectedTestScope: "full");
