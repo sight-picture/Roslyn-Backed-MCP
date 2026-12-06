@@ -1,0 +1,24 @@
+{
+  "method": "initialize",
+  "sent": {
+    "jsonrpc": "2.0",
+    "id": 10,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-11-25",
+      "capabilities": {},
+      "clientInfo": {
+        "name": "harness-legacy",
+        "version": "1.0"
+      }
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32601,
+      "message": "Method 'initialize' is not available on protocol version '2026-07-28'. Use 'server/discover' and per-request metadata instead."
+    },
+    "id": 10,
+    "jsonrpc": "2.0"
+  }
+}

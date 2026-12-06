@@ -1,0 +1,41 @@
+{
+  "method": "tools/call",
+  "sent": {
+    "jsonrpc": "2.0",
+    "id": 9,
+    "method": "tools/call",
+    "params": {
+      "name": "workspace_load",
+      "arguments": {},
+      "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {
+          "name": "mcp-surface-audit-harness",
+          "version": "1.0.0"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  },
+  "response": {
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\r\n  \"error\": true,\r\n  \"category\": \"InvalidArgument\",\r\n  \"tool\": \"workspace_load\",\r\n  \"message\": \"Required parameter \\u0027path\\u0027 is missing. Provide a value and retry.\",\r\n  \"exceptionType\": \"ArgumentException\",\r\n  \"schemaHint\": \"workspace_load(path: string \\u2014 Absolute path to a .sln, .slnx, or .csproj file)\",\r\n  \"_meta\": {\r\n    \"queuedMs\": 0,\r\n    \"heldMs\": 0,\r\n    \"elapsedMs\": 8\r\n  }\r\n}"
+        }
+      ],
+      "isError": true,
+      "resultType": "complete",
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "roslyn-mcp",
+          "title": "Roslyn MCP Server",
+          "version": "5.2.0.0"
+        }
+      }
+    },
+    "id": 9,
+    "jsonrpc": "2.0"
+  }
+}

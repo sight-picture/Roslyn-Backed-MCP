@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
@@ -79,6 +80,15 @@ internal static class StructuredResultProjector
                 toolName,
                 "input-required",
                 elapsedMs);
+            throw;
+        }
+        catch (McpProtocolException)
+        {
+            throw;
+        }
+        catch (McpException)
+        {
+            // Already protocol-shaped (unknown tool rejection, SDK parameter validation).
             throw;
         }
         catch (Exception exception)
