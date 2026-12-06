@@ -2,17 +2,17 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0050 with 42 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0051 with 43 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
 | [0001](0001-locationdto-nested-field-migration.md) | Additive nested `Location` on `SymbolDto`/`DiagnosticDto`/`TypeUsageDto`, deprecation window, migration stages | Accepted 2026-08-06; section 2 amended by 0011 |
 | [0002](0002-configured-sanctioned-root-boundary.md) | Server-owned sanctioned-root boundary, canonical path resolution, migration from client Roots | Accepted 2026-08-13 (Decision 3 superseded by [0047](0047-remove-client-roots-narrowing.md)) |
-| [0003](0003-sdk-2x-wire-compatibility.md) | SDK 1.4.1 to 2.1.0 lineage, dual-protocol wire contract, correction classification | Accepted 2026-08-14; correction classification amended by 0041 |
+| [0003](0003-sdk-2x-wire-compatibility.md) | SDK 1.4.1 to 2.1.0 lineage, dual-protocol wire contract, correction classification | Accepted 2026-08-14; correction classification amended by 0041; non-object row amended by 0051 |
 | [0004](0004-public-command-diagnostic-path-projection.md) | Secret-safe projection of child-process diagnostic paths (Windows, UNC, POSIX) | Accepted 2026-08-22 |
 | [0005](0005-stable-profile-preview-apply-closure.md) | Stable-profile preview/apply closure, registration invariants, token redemption | Accepted 2026-08-22 |
 | [0006](0006-modelcontextprotocol-2-2-servicing.md) | ModelContextProtocol 2.1.0 to 2.2.0 servicing, stdio-only, non-breaking | Accepted 2026-08-24 |
-| [0007](0007-tasks-extension-compatibility.md) | Tasks extension: exact version-pair adoption, per-request opt-in, synchronous fallback, finite retention | Accepted 2026-09-04; version pair amended by 0031 (now 2.3.0) |
+| [0007](0007-tasks-extension-compatibility.md) | Tasks extension: exact version-pair adoption, per-request opt-in, synchronous fallback, finite retention | Accepted 2026-09-04; version pair amended by 0031, 0051 (now 2.4.1) |
 | [0008](0008-workspace-id-optional-adoption.md) | Optional `workspaceId` adoption, NO-GO expansion decision, recheck trigger | Accepted 2026-09-04 |
 | [0009](0009-tool-surface-policy.md) | Tool consolidation risk buckets and compatibility aliases | Accepted 2026-09-04; consolidation retired by 0050 |
 | [0010](0010-validation-verdict-completeness.md) | Incomplete compilation verdicts and retryable test-phase timeouts | Accepted 2026-09-15 |
@@ -48,3 +48,4 @@ Numbering runs 0001 to 0050 with 42 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0048](0048-transfer-repository-to-sight-picture-org.md) | Repository moves to the `sight-picture` org; registry namespace becomes `io.github.sight-picture/*`, NuGet id unchanged | Accepted 2026-12-04 |
 | [0049](0049-cross-project-public-refusal-detail.md) | Cross-project preview refusals give corrective detail without echoing request values | Accepted 2026-12-04 |
 | [0050](0050-retire-tool-surface-consolidation.md) | Planned preview/apply tool merges retired; ADR 0009 buckets remain the rule for any future proposal | Accepted 2026-12-05 |
+| [0051](0051-modelcontextprotocol-2-4-servicing.md) | ModelContextProtocol 2.3.0 to 2.4.1 servicing, object-rooted output schemas, ADR 0007 pair amendment | Accepted 2026-12-05 |

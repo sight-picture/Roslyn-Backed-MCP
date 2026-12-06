@@ -93,14 +93,31 @@ public sealed class Batch1OutputSchemaTests
     }
 
     [TestMethod]
-    public void AllEightAdoptersPublishSchemaThroughCatalog()
+    public void EveryStructuredToolPublishesAnObjectRootedSchemaThroughCatalog()
     {
-        // End-to-end check: the catalog's SurfaceEntry.OutputSchema is populated for each
-        // batch-1 tool via the static ToolOutputSchemaIndex factory wiring. This proves the
+        // End-to-end check: the catalog's SurfaceEntry.OutputSchema is populated for every
+        // structured tool via the static ToolOutputSchemaIndex factory wiring. This proves the
         // attribute → reflection → schema-export → catalog chain stays connected.
+        //
+        // ADR 0051 guard: every advertised output schema, and every anyOf/oneOf branch, must be
+        // object-rooted. The SDK passes a producer-owned CallToolResult through unchanged, the
+        // 2025-11-25 structuredContent rule requires an object, and the legacy schema
+        // ModelContextProtocol 2.4 advertises for a non-object tool admits no { result } envelope,
+        // so a non-object schema could not be served to pre-2026-07-28 clients. The loop covers
+        // the live catalog and the declaration table, not only the batch-1 list, so a future
+        // tool that declares an array or primitive DTO fails here.
         var toolsByName = ServerSurfaceCatalog.Tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var structuredToolNames = ToolOutputSchemaIndex.Declarations.Keys
+            .Concat(_adopters.Select(static adopter => adopter.ToolName))
+            .Concat(ServerSurfaceCatalog.Tools
+                .Where(static tool => tool.OutputSchema is not null)
+                .Select(static tool => tool.Name))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        Assert.IsGreaterThanOrEqualTo(_adopters.Length, structuredToolNames.Length);
 
-        foreach (var (toolName, _) in _adopters)
+        foreach (var toolName in structuredToolNames)
         {
             Assert.IsTrue(toolsByName.TryGetValue(toolName, out var entry),
                 $"Tool '{toolName}' is missing from ServerSurfaceCatalog.Tools.");
@@ -120,6 +137,22 @@ public sealed class Batch1OutputSchemaTests
                 || schemaObj.ContainsKey("oneOf"),
                 $"Tool '{toolName}' schema must describe structuredContent through either " +
                 "a fixed 'properties' object or a mode-dependent variant union.");
+
+            foreach (var keyword in new[] { "anyOf", "oneOf" })
+            {
+                if (!schemaObj.TryGetPropertyValue(keyword, out var union))
+                {
+                    continue;
+                }
+
+                var branches = union!.AsArray();
+                Assert.IsNotEmpty(branches, $"Tool '{toolName}' {keyword} union must list its variants.");
+                for (var index = 0; index < branches.Count; index++)
+                {
+                    Assert.AreEqual("object", branches[index]?["type"]?.GetValue<string>(),
+                        $"Tool '{toolName}' {keyword} branch {index} must be object-rooted (ADR 0051).");
+                }
+            }
         }
     }
 

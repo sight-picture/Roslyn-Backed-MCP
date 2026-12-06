@@ -69,9 +69,16 @@ A release is production-ready when all of the following are true:
   registration-order listing corrections need no RoslynMcp change, HTTP/SSE/OAuth changes are outside
   this stdio product, and both protocol eras are retained without a consumer migration. It moves
   ADR 0007's later Tasks adoption to the exact 2.3.0 / 2.3.0 pair.
+- [ADR 0051](decisions/0051-modelcontextprotocol-2-4-servicing.md) records the
+  `ModelContextProtocol` 2.3.0→2.4.1 servicing review: advertised output schemas and structured
+  results are unchanged on both protocol eras, output schemas must be object-rooted because the
+  SDK passes a producer-owned result through unchanged and the legacy schema SDK 2.4 advertises for
+  a non-object tool admits no `{ result: ... }` envelope, and both protocol eras are
+  retained without a consumer migration. It moves ADR 0007's later Tasks adoption to the exact
+  2.4.1 / 2.4.1 pair.
 - [ADR 0007](decisions/0007-tasks-extension-compatibility.md) adopts the exact
-  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.3.0 / 2.3.0
-  since ADR 0031).
+  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.4.1 / 2.4.1
+  since ADR 0051).
   It requires protocol 2026-07-28 plus per-request capability metadata, synchronous fallback, a
   host-owned allowlist, finite retention, process-lifetime handles, and secret-safe background
   failure handling. It does not promise that later extension and core releases remain in lockstep.
