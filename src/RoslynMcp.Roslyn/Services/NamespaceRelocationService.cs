@@ -941,10 +941,25 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             return solution;
         }
 
+        // An alias of Old still reaches its child namespaces. A namespace import brings in only
+        // the types declared directly in Old, so it stays only while some remain, or where its
+        // scope is itself declared inside Old (the import was already redundant there).
         private bool StillImportsOldNamespace(UsingDirectiveSyntax import, OldImport original, SemanticModel model, CancellationToken ct) =>
             model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol is INamespaceSymbol target &&
             NamespaceNameIdentity.Of(target) == string.Join('.', _sourceNamespace) &&
-            NamespaceContributors(target).Overlaps(original.Contributors);
+            NamespaceContributors(target).Overlaps(original.Contributors) &&
+            (import.Alias is not null || !target.GetTypeMembers().IsEmpty || DeclaresInsideOldNamespace(import.Parent));
+
+        private bool DeclaresInsideOldNamespace(SyntaxNode? scope)
+        {
+            var oldKey = string.Join('.', _sourceNamespace);
+            return scope?.DescendantNodesAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Any(declared =>
+            {
+                var name = string.Join('.', declared.AncestorsAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Reverse()
+                    .Select(item => NamespaceNameIdentity.Of(item.Name)));
+                return name == oldKey || name.StartsWith(oldKey + ".", StringComparison.Ordinal);
+            }) == true;
+        }
 
         private NameSyntax CreateQualifiedDestination(string? externAlias) =>
             SyntaxFactory.ParseName((externAlias ?? "global") + "::" + ReceivingNamespaceFactory.CreateName(destinationNamespace));

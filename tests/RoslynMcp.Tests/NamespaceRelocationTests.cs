@@ -803,7 +803,7 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
     public async Task Preview_Preserves_Original_Consumer_Bindings_OldImportsRespectBoundScope()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+        var (modified, _, _, _, preview) = await PreviewRelocationAsync(workspace,
             "namespace Old; public class Selected { }",
             """
             using Old;
@@ -820,8 +820,12 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
             """));
         var model = await RelocationModelAsync(modified, "Consumer.cs");
         var oneRoot = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync();
-        var old = oneRoot.Usings.Single(usingDirective => usingDirective.Alias is null && usingDirective.Name?.ToString() == "Old");
-        Assert.AreEqual("Old", model.GetSymbolInfo(old.NamespaceOrType).Symbol!.ToDisplayString());
+        // A namespace import brings in only the types declared directly in that namespace. Once
+        // the selected type leaves, Old holds only the child namespace Old.Sub, so the import is
+        // inert and goes, as it did before the binding-based pass; the alias still reaches Old.Sub.
+        Assert.IsFalse(oneRoot.Usings.Any(usingDirective => usingDirective.Alias is null && usingDirective.Name?.ToString() == "Old"),
+            oneRoot.ToFullString());
+        Assert.IsNull(preview.Warnings, string.Join("\n", preview.Warnings ?? []));
         var one = model.Compilation.GetTypeByMetadataName("ConsumerOne")!;
         AssertTypeBinding(((IFieldSymbol)one.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
         AssertTypeBinding(((IFieldSymbol)one.GetMembers("Control").Single()).Type, model.Compilation, "Old.Sub.Keep");
