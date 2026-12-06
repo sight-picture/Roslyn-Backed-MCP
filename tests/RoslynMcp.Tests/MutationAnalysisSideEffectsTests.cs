@@ -230,6 +230,18 @@ public sealed class CollectionReceiverSample
         public void Add(int value) => _entries.Add(value);
     }
 }
+
+public sealed class CollectionSubclassSample : List<int>
+{
+    public void Record() => this.Add(1);
+    public void RecordImplicit() => Add(1);
+    public void RecordPeer(CollectionSubclassSample peer) => peer.Add(1);
+    public void WrongLocal()
+    {
+        var local = new List<int>();
+        local.Add(1);
+    }
+}
 """, CancellationToken.None);
 
     private static async Task WriteReceiverFixturesAsync()
@@ -571,15 +583,19 @@ public sealed class MutationReceiverCaller
     }
 
     [TestMethod]
-    [DataRow("WriteFromEnd")]
-    [DataRow("WriteThisFromEnd")]
-    [DataRow("WriteRange")]
-    [DataRow("WriteInline")]
-    [DataRow("WriteInlineFromEnd")]
-    [DataRow("WriteCustom")]
-    public async Task FindTypeMutations_OwnedCollectionReceivers_ReportCollectionWrite(string name)
+    [DataRow("CollectionReceiverSample", "WriteFromEnd")]
+    [DataRow("CollectionReceiverSample", "WriteThisFromEnd")]
+    [DataRow("CollectionReceiverSample", "WriteRange")]
+    [DataRow("CollectionReceiverSample", "WriteInline")]
+    [DataRow("CollectionReceiverSample", "WriteInlineFromEnd")]
+    [DataRow("CollectionReceiverSample", "WriteCustom")]
+    // Inherited framework collection mutators bound on the analyzed instance itself.
+    [DataRow("CollectionSubclassSample", "Record")]
+    [DataRow("CollectionSubclassSample", "RecordImplicit")]
+    [DataRow("CollectionSubclassSample", "RecordPeer")]
+    public async Task FindTypeMutations_OwnedCollectionReceivers_ReportCollectionWrite(string typeName, string name)
     {
-        var result = await FindMutationsAsync("CollectionReceiverSample");
+        var result = await FindMutationsAsync(typeName);
 
         var member = result.MutatingMembers.SingleOrDefault(m => m.Name == name);
         Assert.IsNotNull(member, $"{name} writes to an owned collection receiver.");
@@ -587,16 +603,17 @@ public sealed class MutationReceiverCaller
     }
 
     [TestMethod]
-    [DataRow("WrongFromEnd")]
-    [DataRow("WrongRange")]
-    [DataRow("WrongInline")]
-    [DataRow("ProbeImplicit")]
-    [DataRow("ProbeExplicit")]
-    [DataRow("ProbePeer")]
-    [DataRow("ProbeAlias")]
-    public async Task FindTypeMutations_UnownedIndicesAndCallsOnTypeRoot_DoNotReportCollectionWrite(string name)
+    [DataRow("CollectionReceiverSample", "WrongFromEnd")]
+    [DataRow("CollectionReceiverSample", "WrongRange")]
+    [DataRow("CollectionReceiverSample", "WrongInline")]
+    [DataRow("CollectionReceiverSample", "ProbeImplicit")]
+    [DataRow("CollectionReceiverSample", "ProbeExplicit")]
+    [DataRow("CollectionReceiverSample", "ProbePeer")]
+    [DataRow("CollectionReceiverSample", "ProbeAlias")]
+    [DataRow("CollectionSubclassSample", "WrongLocal")]
+    public async Task FindTypeMutations_UnownedIndicesAndCallsOnTypeRoot_DoNotReportCollectionWrite(string typeName, string name)
     {
-        var result = await FindMutationsAsync("CollectionReceiverSample");
+        var result = await FindMutationsAsync(typeName);
 
         Assert.IsFalse(result.MutatingMembers.Any(m => m.Name == name), $"{name} has no owned collection write.");
     }

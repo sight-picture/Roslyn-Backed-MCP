@@ -770,7 +770,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         var initializers = new Dictionary<ILocalSymbol, IOperation>(SymbolEqualityComparer.Default);
         var reboundLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         var writes = new List<IOperation>();
-        var collectionReceivers = new List<IOperation>();
+        var collectionReceivers = new List<(IOperation Receiver, bool FrameworkMutator)>();
 
         foreach (var operation in body.DescendantsAndSelf())
         {
@@ -823,7 +823,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
 
                 if (receiver is not null && IsCollectionMutator(invocation.TargetMethod.Name) && IsAttributedHere(invocation))
                 {
-                    collectionReceivers.Add(receiver);
+                    collectionReceivers.Add((receiver, IsFrameworkCollectionMember(invocation.TargetMethod)));
                 }
             }
         }
@@ -840,7 +840,10 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } } property => IsOwned(property.Instance),
             _ => false,
         });
-        // Calls require a field or property along the receiver path. Indexer writes can target this directly.
+        // A mutator-named call counts when it binds to a framework collection member on owned state
+        // (including the analyzed instance itself, e.g. a List<T> subclass calling Add), or when its
+        // receiver path reaches owned state through a field, property or element. A same-named
+        // user-defined method called on the instance itself is not a collection write.
         var collectionWrite = writes.Any(target => target switch
         {
             IArrayElementReferenceOperation element => IsOwned(element.ArrayReference),
@@ -848,7 +851,8 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             IInlineArrayAccessOperation inlineArray => IsOwned(inlineArray.Instance),
             IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: true } } indexer => IsOwned(indexer.Instance),
             _ => false,
-        }) || collectionReceivers.Any(receiver => IsOwnedReceiver(receiver, containingType, initializers, requireMember: true));
+        }) || collectionReceivers.Any(call =>
+            IsOwnedReceiver(call.Receiver, containingType, initializers, requireMember: !call.FrameworkMutator));
         return (fieldWrite, collectionWrite);
 
         bool IsAttributedHere(IOperation operation) => !directOnly || !operation.Syntax.Ancestors().Any(IsDeferredBody);
@@ -971,6 +975,36 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// True when the bound method is declared by, overrides, or implements a member of a type in a
+    /// <c>System.Collections*</c> namespace (reduced extensions are judged by their static definition).
+    /// </summary>
+    private static bool IsFrameworkCollectionMember(IMethodSymbol method)
+    {
+        var definition = (method.ReducedFrom ?? method).OriginalDefinition;
+        for (var current = definition; current is not null; current = current.OverriddenMethod?.OriginalDefinition)
+        {
+            if (IsCollectionsNamespace(current.ContainingType))
+            {
+                return true;
+            }
+        }
+
+        var containingType = definition.ContainingType;
+        return containingType is not null && containingType.AllInterfaces
+            .Where(IsCollectionsNamespace)
+            .SelectMany(contract => contract.GetMembers(definition.Name).OfType<IMethodSymbol>())
+            .Any(member => SymbolEqualityComparer.Default.Equals(
+                containingType.FindImplementationForInterfaceMember(member)?.OriginalDefinition, definition));
+
+        static bool IsCollectionsNamespace(INamedTypeSymbol? type)
+        {
+            var name = type?.ContainingNamespace?.ToDisplayString();
+            return name is not null &&
+                (name == "System.Collections" || name.StartsWith("System.Collections.", StringComparison.Ordinal));
+        }
     }
 
     private static bool IsCollectionMutator(string name)
