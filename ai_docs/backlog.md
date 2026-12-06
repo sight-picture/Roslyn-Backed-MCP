@@ -250,6 +250,7 @@
 | `parameter-object-cross-project-invocation-identity` | Medium | — | **BLOCKED: stable suggestion behavior needs qualification.** **Resolve parameter-object invocations across compilations** — prove the intended declaration and overload identity, and qualify the stable suggestion impact before selection. [type: bug] [source: parameter-object refusal qualification] | M | items/parameter-object-cross-project-invocation-identity.md |
 | `performance-behavior-test-operation-ownership` | Medium | — | **Settle performance fixture operations on failure** — Bound entry observation and release and join both owned operations on every exit. [type: test-infrastructure] [source: concurrency-observation cold screen] | S | items/performance-behavior-test-operation-ownership.md |
 | `install-layer-verifier-missing-cache-manifest` | Medium | — | **Require the installed cache manifest** — Reject an expected-version plugin folder whose manifest cannot prove its version. [type: bug] [source: plugin prune cold plan] | S | items/install-layer-verifier-missing-cache-manifest.md |
+| `unknown-tool-jsonrpc-32602` | Medium | — | **Map unknown tool names to JSON-RPC -32602** on modern wire. [type: defect] [source: mcp-surface-audit 20261205-1647] | M | items/unknown-tool-jsonrpc-32602.md |
 
 ## Low
 
