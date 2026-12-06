@@ -826,30 +826,74 @@ public sealed class WorkspacePathMrtrWireTests
 
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task LegacySession_CancelledDuringElicitation_SurfacesProtocolCancellation_NotToolError()
+    public Task LegacySession_CancelledDuringElicitation_SurfacesProtocolCancellation_NotToolError() =>
+        RunLegacyElicitationCancellationAsync();
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task LegacySession_StartupTimeout_SettlesRealCallHandlerAndDispatchBeforeDisposal()
     {
-        var requestReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pendingElicitation =
-            new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var witness = new WorkspaceStartupTimeoutWitness();
+        var failure = await Assert.ThrowsExactlyAsync<TimeoutException>(
+            () => RunLegacyElicitationCancellationAsync(witness));
+
+        Assert.AreSame(witness.StartupFailure, failure);
+        Assert.IsTrue(witness.EnteredWithPendingCall,
+            "The startup wait must expire with the real SDK call and client reply still pending.");
+        Assert.IsTrue(witness.LegacyReplyPendingAtCleanupEntry,
+            "The handler reply must still be held when startup timeout reaches cleanup.");
+        Assert.IsTrue(witness.OwnerCancelledAtDisposal,
+            $"The exact legacy owner reached disposal without cancellation. " +
+            $"Call settled: {witness.CallSettledAtDisposal}. Dispatch settled: {witness.DispatchSettledAtDisposal}.");
+        Assert.IsTrue(witness.CallSettledAtDisposal && witness.DispatchSettledAtDisposal &&
+            witness.LegacyReplySettledAtDisposal,
+            "The tool call, client reply and actual first server dispatch must settle before disposal.");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task LegacySession_ClientCancellationPrecedesFirstServerExit_DelaysAcceptedReply()
+    {
+        var witness = new CancellationOrderingWitness(holdDispatchCompletion: true);
+        await RunLegacyElicitationCancellationAsync(ordering: witness);
+
+        Assert.IsTrue(witness.BoundaryReached);
+        Assert.IsTrue(witness.CancellationSettledAtBoundary,
+            "The healthy follow-up's accepted answer must stay pending until the actual first dispatch exits canceled. " +
+            $"Request id: {witness.Dispatch.RequestWireId}. Cancellation id: {witness.Dispatch.CancellationWireId}. " +
+            $"Raw SDK token canceled: {witness.Dispatch.RawToken.IsCancellationRequested}. " +
+            $"Filter observed cancellation exception: {witness.Dispatch.ExitedWithRawCancellation}.");
+        Assert.IsTrue(witness.Dispatch.ExitedWithRawCancellation);
+    }
+
+    private static async Task RunLegacyElicitationCancellationAsync(
+        WorkspaceStartupTimeoutWitness? witness = null,
+        CancellationOrderingWitness? ordering = null)
+    {
+        var elicitation = new ControlledElicitation(holdStartup: witness is not null);
 
         await using var harness = await CreateHarnessAsync(
             protocolVersion: "2025-11-25",
-            elicitationHandler: (_, _) =>
-            {
-                requestReceived.TrySetResult();
-                return new ValueTask<ElicitResult>(pendingElicitation.Task);
-            });
+            elicitationHandler: elicitation.HandleAsync,
+            dispatchWitness: witness?.Dispatch ?? ordering?.Dispatch);
 
+        CancellationToken ownerToken = default;
+        Task<CallToolResult>? call = null;
         try
         {
             var prior = harness.RawServerMessages.Count;
             using var cts = new CancellationTokenSource();
-            var call = harness.Client.CallToolAsync(_toolName, cancellationToken: cts.Token);
+            ownerToken = cts.Token;
+            call = harness.Client.CallToolAsync(_toolName, cancellationToken: ownerToken).AsTask();
 
             // Only cancel once the elicitation genuinely reached the client, so the adapter's
-            // legacy ElicitAsync await is the thing observing cancellation (non-vacuous; same
-            // discipline as SymbolDisambiguationElicitationTests).
-            await requestReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // legacy ElicitAsync await is the thing observing cancellation.
+            if (witness is not null)
+            {
+                await witness.ObserveActualEntryAsync(elicitation.Entered, call, elicitation.Reply);
+            }
+
+            await WaitForStartupAsync(elicitation.Started, witness);
             await cts.CancelAsync();
 
             OperationCanceledException? caught = null;
@@ -871,7 +915,8 @@ public sealed class WorkspacePathMrtrWireTests
 
             // Release the (now moot) elicitation and prove the server survived the cancelled
             // round trip; this also gives a deterministic wire boundary for the assertion below.
-            pendingElicitation.TrySetResult(AcceptedPathResult());
+            ordering?.RecordBoundary();
+            elicitation.Release(AcceptedPathResult());
             var followUp = await harness.Client.CallToolAsync(
                 _toolName,
                 cancellationToken: CancellationToken.None);
@@ -890,7 +935,21 @@ public sealed class WorkspacePathMrtrWireTests
         {
             // Never leave the client's elicitation handler pending — an unanswered handler
             // wedges McpClient.DisposeAsync forever (see InMemoryMcpClientServerHarness remarks).
-            pendingElicitation.TrySetResult(new ElicitResult { Action = "cancel" });
+            if (witness is not null)
+            {
+                witness.RecordLegacyCleanupEntry(elicitation);
+            }
+
+            elicitation.Release(new ElicitResult { Action = "cancel" });
+            if (ordering is not null)
+            {
+                await ordering.FinishObservationAsync();
+            }
+
+            if (witness is not null && call is not null)
+            {
+                await witness.RecordBeforeDisposalAsync(ownerToken, call, elicitation: elicitation);
+            }
         }
     }
 
@@ -940,7 +999,96 @@ public sealed class WorkspacePathMrtrWireTests
     [DataRow("missing-id")]
     [DataRow("cancellation")]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task AutoLoadFailure_DoesNotDispatchOriginalOrPatchWorkspaceId(string outcome)
+    public Task AutoLoadFailure_DoesNotDispatchOriginalOrPatchWorkspaceId(string outcome) =>
+        RunAutoLoadFailureAsync(outcome);
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task AutoLoad_StartupTimeout_SettlesRealCallProbeAndDispatchBeforeDisposal()
+    {
+        var witness = new WorkspaceStartupTimeoutWitness();
+        var failure = await Assert.ThrowsExactlyAsync<TimeoutException>(
+            () => RunAutoLoadFailureAsync("cancellation", witness));
+
+        Assert.AreSame(witness.StartupFailure, failure);
+        AssertHeldLoadSettled(witness);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task AutoLoad_StartupTimeoutAndCancelCallbackFailure_PreserveBothAndFinishCleanup()
+    {
+        var sentinel = new InvalidOperationException("Sentinel from the exact workspace tool call owner");
+        var witness = new WorkspaceStartupTimeoutWitness(cleanupFault: sentinel);
+        var failure = await Assert.ThrowsAsync<Exception>(() => RunAutoLoadFailureAsync("cancellation", witness));
+
+        Assert.IsNotNull(witness.StartupFailure);
+        var failures = failure is AggregateException aggregate
+            ? aggregate.Flatten().InnerExceptions
+            : (IReadOnlyList<Exception>)[failure];
+        Assert.IsTrue(failures.Any(error => ReferenceEquals(error, witness.StartupFailure)),
+            "Cleanup must retain the startup timeout by identity.");
+        Assert.IsTrue(failures.Any(error => ReferenceEquals(error, sentinel)),
+            "Cleanup must retain the separate cancellation callback fault by identity. " +
+            witness.ServerCancellationDiagnostic);
+        AssertHeldLoadSettled(witness);
+        Assert.IsFalse(witness.ProbeAcknowledgedRawCancellationAtDisposal,
+            "The fault scenario holds raw cancellation acknowledgment. Cleanup must explicitly abort the probe.");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task AutoLoad_StartupTimeoutBeforeFirstDispatchPublication_RejectsLateAttempt()
+    {
+        var witness = new WorkspaceStartupTimeoutWitness(pausePublication: true);
+        var failure = await Assert.ThrowsExactlyAsync<TimeoutException>(
+            () => RunAutoLoadFailureAsync("cancellation", witness));
+
+        Assert.AreSame(witness.StartupFailure, failure);
+        Assert.IsTrue(witness.EnteredWithPendingCall,
+            "The real filter must enter its publication gate while the exact SDK call is pending.");
+        Assert.IsFalse(witness.DispatchAdmittedAfterDisposalSnapshot,
+            $"Cleanup must seal publication before disposal. Registered loads after gate release: " +
+            $"{witness.LoadDispatchesAfterPublication}. {witness.ServerCancellationDiagnostic}");
+        Assert.AreEqual(0, witness.LoadDispatchesAfterPublication);
+        Assert.AreEqual(0, witness.StatusDispatchesAfterSettlement);
+        Assert.IsTrue(witness.OwnerCancelledAtDisposal && witness.CallSettledAtDisposal);
+        Assert.IsTrue(witness.ProbeReset && witness.RootDeleted);
+    }
+
+    private static void AssertHeldLoadSettled(WorkspaceStartupTimeoutWitness witness)
+    {
+        Assert.IsTrue(witness.EnteredWithPendingCall,
+            "The real registered workspace_load must be holding while the startup wait expires.");
+        Assert.IsTrue(witness.OwnerCancelledAtDisposal,
+            $"The exact auto-load owner reached disposal without cancellation. " +
+            $"Call settled: {witness.CallSettledAtDisposal}. Probe settled: {witness.ProbeSettledAtDisposal}. " +
+            $"Dispatch settled: {witness.DispatchSettledAtDisposal}. {witness.ServerCancellationDiagnostic}");
+        Assert.IsTrue(witness.CallSettledAtDisposal && witness.ProbeSettledAtDisposal &&
+            witness.DispatchSettledAtDisposal,
+            "The client call, actual registered load wait and server dispatch must settle before disposal.");
+        Assert.AreEqual(0, witness.StatusDispatchesAfterSettlement);
+        Assert.IsTrue(witness.ProbeReset && witness.RootDeleted);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task AutoLoad_ClientCancellationPrecedesLoadAcknowledgment_DelaysCounterAssertions()
+    {
+        var witness = new CancellationOrderingWitness(holdDispatchCompletion: false);
+        await RunAutoLoadFailureAsync("cancellation", ordering: witness);
+
+        Assert.IsTrue(witness.BoundaryReached);
+        Assert.IsTrue(witness.CancellationSettledAtBoundary,
+            "The counters must be read after the real load acknowledges cancellation and its server request exits. " +
+            witness.ServerCancellationDiagnostic);
+        Assert.IsTrue(witness.ProbeObservedCancellation.IsCompletedSuccessfully);
+    }
+
+    private static async Task RunAutoLoadFailureAsync(
+        string outcome,
+        WorkspaceStartupTimeoutWitness? witness = null,
+        CancellationOrderingWitness? ordering = null)
     {
         var (root, solution, source) = CreateDiscoverableSolution();
         var behavior = outcome == "missing-id"
@@ -949,49 +1097,90 @@ public sealed class WorkspacePathMrtrWireTests
         SyntheticWorkspaceLoadTools.ResetWorkspaceStatusProbe(
             failureDetail: null,
             expectedLoadPath: solution,
-            loadBehavior: behavior);
+            loadBehavior: behavior,
+            startupWitness: witness,
+            cancellationOrdering: ordering);
         try
         {
             await using var harness = await CreateHarnessAsync(
                 protocolVersion: null,
                 elicitationHandler: (_, _) => ValueTask.FromResult(new ElicitResult { Action = "decline" }),
                 sanctionedRoot: root,
-                enableElicitation: false);
+                enableElicitation: false,
+                dispatchWitness: witness?.Dispatch ?? ordering?.Dispatch);
             using var cts = new CancellationTokenSource();
             var call = harness.Client.CallToolAsync(
                 _workspaceStatusToolName,
                 new Dictionary<string, object?> { ["filePath"] = source },
-                cancellationToken: cts.Token);
+                cancellationToken: cts.Token).AsTask();
+            using var cleanupFault = witness?.CleanupFault is { } sentinel
+                ? cts.Token.Register(() => throw sentinel)
+                : default;
 
-            if (behavior == SyntheticLoadBehavior.WaitForCancellation)
+            try
             {
-                await SyntheticWorkspaceLoadTools.WaitForLoadStartAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(10));
-                await cts.CancelAsync();
-                await Assert.ThrowsAsync<OperationCanceledException>(async () => await call);
-            }
-            else
-            {
-                var result = await call;
-                Assert.IsTrue(result.IsError is true,
-                    "A load response without workspaceId must fall through without inventing identity.");
-                Assert.IsFalse(((TextContentBlock)result.Content![0]).Text.Contains(
-                    _syntheticWorkspaceId,
-                    StringComparison.Ordinal));
-            }
+                if (behavior == SyntheticLoadBehavior.WaitForCancellation)
+                {
+                    if (witness is not null)
+                    {
+                        await witness.ObserveActualEntryAsync(witness.ActualEntry, call);
+                    }
 
-            Assert.AreEqual(1, SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount);
-            Assert.AreEqual(0, SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount,
-                "Cancellation or a missing load id must not dispatch the original tool.");
+                    await WaitForStartupAsync(SyntheticWorkspaceLoadTools.WaitForLoadStartAsync(), witness);
+                    await cts.CancelAsync();
+                    await Assert.ThrowsAsync<OperationCanceledException>(async () => await call);
+                }
+                else
+                {
+                    var result = await call;
+                    Assert.IsTrue(result.IsError is true,
+                        "A load response without workspaceId must fall through without inventing identity.");
+                    Assert.IsFalse(((TextContentBlock)result.Content![0]).Text.Contains(
+                        _syntheticWorkspaceId,
+                        StringComparison.Ordinal));
+                }
+
+                ordering?.RecordBoundary();
+                Assert.AreEqual(1, SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount);
+                Assert.AreEqual(0, SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount,
+                    "Cancellation or a missing load id must not dispatch the original tool.");
+            }
+            finally
+            {
+                if (ordering is not null)
+                {
+                    await ordering.FinishObservationAsync();
+                }
+
+                if (witness is not null)
+                {
+                    await witness.RecordBeforeDisposalAsync(cts.Token, call, guardOwner: cts);
+                }
+            }
         }
         finally
         {
             SyntheticWorkspaceLoadTools.ResetWorkspaceStatusProbe(failureDetail: null);
+            witness?.RecordProbeReset();
             TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+            witness?.RecordRootDeletion(root);
         }
     }
 
     // ── plumbing ─────────────────────────────────────────────────────────────
+
+    private static async Task WaitForStartupAsync(Task started, WorkspaceStartupTimeoutWitness? witness)
+    {
+        try
+        {
+            await started.WaitAsync(witness is null ? TimeSpan.FromSeconds(10) : TimeSpan.Zero);
+        }
+        catch (TimeoutException failure)
+        {
+            witness?.RecordStartupFailure(failure);
+            throw;
+        }
+    }
 
     private static (string Root, string Solution, string Source) CreateDiscoverableSolution()
     {
@@ -1029,7 +1218,8 @@ public sealed class WorkspacePathMrtrWireTests
         Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> elicitationHandler,
         IWorkspaceManager? workspaceManager = null,
         string? sanctionedRoot = null,
-        bool enableElicitation = true)
+        bool enableElicitation = true,
+        FirstDispatchWitness? dispatchWitness = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(workspaceManager ?? new FailClosedWorkspaceManagerStub());
@@ -1047,10 +1237,17 @@ public sealed class WorkspacePathMrtrWireTests
                 };
             })
             .WithTools<SyntheticWorkspaceLoadTools>()
-            .WithRequestFilters(static filters =>
-                filters.AddCallToolFilter(StructuredCallToolFilter.Create));
+            .WithRequestFilters(filters => filters.AddCallToolFilter(next =>
+            {
+                var structured = StructuredCallToolFilter.Create(next);
+                return dispatchWitness is null ? structured : dispatchWitness.Wrap(structured);
+            }));
         var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<McpServerOptions>>().Value;
+        if (dispatchWitness is not null)
+        {
+            options.Filters.Message.IncomingFilters.Add(dispatchWitness.ObserveIncoming);
+        }
 
         return await InMemoryMcpClientServerHarness.CreateAsync(
             transportName: $"mrtr-wire-{protocolVersion ?? "modern"}",
@@ -1112,6 +1309,8 @@ public sealed class WorkspacePathMrtrWireTests
         private static string _expectedWorkspaceId = _syntheticWorkspaceId;
         private static string _expectedLoadPath = _elicitedPath;
         private static SyntheticLoadBehavior _loadBehavior;
+        private static WorkspaceStartupTimeoutWitness? _startupWitness;
+        private static CancellationOrderingWitness? _cancellationOrdering;
         private static TaskCompletionSource _loadStarted = NewLoadStartedSignal();
 
         public static int WorkspaceStatusDispatchCount =>
@@ -1123,12 +1322,16 @@ public sealed class WorkspacePathMrtrWireTests
             string? failureDetail,
             string expectedWorkspaceId = _syntheticWorkspaceId,
             string expectedLoadPath = _elicitedPath,
-            SyntheticLoadBehavior loadBehavior = SyntheticLoadBehavior.Success)
+            SyntheticLoadBehavior loadBehavior = SyntheticLoadBehavior.Success,
+            WorkspaceStartupTimeoutWitness? startupWitness = null,
+            CancellationOrderingWitness? cancellationOrdering = null)
         {
             Volatile.Write(ref _workspaceStatusFailureDetail, failureDetail);
             Volatile.Write(ref _expectedWorkspaceId, expectedWorkspaceId);
             Volatile.Write(ref _expectedLoadPath, expectedLoadPath);
             _loadBehavior = loadBehavior;
+            Volatile.Write(ref _startupWitness, startupWitness);
+            Volatile.Write(ref _cancellationOrdering, cancellationOrdering);
             Volatile.Write(ref _loadStarted, NewLoadStartedSignal());
             Interlocked.Exchange(ref _workspaceStatusDispatchCount, 0);
             Interlocked.Exchange(ref _workspaceLoadDispatchCount, 0);
@@ -1140,7 +1343,11 @@ public sealed class WorkspacePathMrtrWireTests
         public static async Task<string> Load(string path, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _workspaceLoadDispatchCount);
-            Volatile.Read(ref _loadStarted).TrySetResult();
+            var startup = Volatile.Read(ref _startupWitness);
+            if (startup is null)
+            {
+                Volatile.Read(ref _loadStarted).TrySetResult();
+            }
             if (!string.Equals(path, Volatile.Read(ref _expectedLoadPath), StringComparison.Ordinal))
             {
                 throw new UnauthorizedAccessException("The requested path is outside the sanctioned roots.");
@@ -1149,7 +1356,46 @@ public sealed class WorkspacePathMrtrWireTests
             var behavior = _loadBehavior;
             if (behavior == SyntheticLoadBehavior.WaitForCancellation)
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                var ordering = Volatile.Read(ref _cancellationOrdering);
+                var dispatchWitness = startup?.Dispatch ?? ordering?.Dispatch;
+                using var guardCancellation = dispatchWitness is null
+                    ? null
+                    : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var wait = Task.Delay(Timeout.InfiniteTimeSpan, guardCancellation?.Token ?? cancellationToken);
+                startup?.RecordProbeEntry(wait);
+                if (dispatchWitness is not null)
+                {
+                    dispatchWitness.ProbeToken = cancellationToken;
+                }
+
+                try
+                {
+                    if (guardCancellation is not null && dispatchWitness is not null &&
+                        await Task.WhenAny(wait, dispatchWitness.RedGuardRelease) != wait)
+                    {
+                        await guardCancellation.CancelAsync();
+                    }
+
+                    await wait;
+                }
+                catch (OperationCanceledException)
+                {
+                    if (ordering is not null && ordering.Dispatch.RawToken.IsCancellationRequested)
+                    {
+                        await ordering.RecordProbeCancellationAsync();
+                    }
+
+                    if (startup is not null && startup.Dispatch.RawToken.IsCancellationRequested)
+                    {
+                        await startup.RecordProbeCancellationAsync();
+                    }
+
+                    throw;
+                }
+                finally
+                {
+                    startup?.RecordProbeExit();
+                }
             }
 
             if (behavior == SyntheticLoadBehavior.MissingWorkspaceId)
@@ -1197,6 +1443,276 @@ public sealed class WorkspacePathMrtrWireTests
             }
 
             return JsonSerializer.Serialize(new { workspaceId, filePath, choice, state = "ready" });
+        }
+    }
+
+    private sealed class FirstDispatchWitness(bool pausePublication, Task? completionGate = null)
+    {
+        private readonly TaskCompletionSource _publicationEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _allowPublication = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _admission = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _rawCancellation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseProbeForRedGuard = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _started;
+
+        public string? RequestWireId { get; private set; }
+        public string? CancellationWireId { get; private set; }
+        public CancellationToken ProbeToken { get; set; }
+        public string ServerCancellationDiagnostic { get; private set; } = "";
+
+        public Task PublicationEntered => _publicationEntered.Task;
+        public Task<bool> Admission => _admission.Task;
+        public Task Completed => _completed.Task;
+        public CancellationToken RawToken { get; private set; }
+        public bool ExitedWithRawCancellation { get; private set; }
+        public Task RedGuardRelease => _releaseProbeForRedGuard.Task;
+
+        public McpMessageHandler ObserveIncoming(McpMessageHandler next) => async (context, token) =>
+        {
+            if (context.JsonRpcMessage is JsonRpcNotification { Method: "notifications/cancelled" } notification)
+            {
+                CancellationWireId = notification.Params?["requestId"]?.ToJsonString();
+            }
+
+            await next(context, token);
+        };
+
+        public async Task ReleaseProbeForRedGuardAsync()
+        {
+            // Collect transport and binder diagnostics before the test-only escape hatch is released.
+            await Task.WhenAny(_rawCancellation.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            ServerCancellationDiagnostic = $"Request id: {RequestWireId}. Cancellation id: {CancellationWireId}. " +
+                $"Raw SDK token canceled: {RawToken.IsCancellationRequested}. " +
+                $"Probe argument matches raw: {ProbeToken == RawToken}. Probe argument canceled: {ProbeToken.IsCancellationRequested}.";
+            _releaseProbeForRedGuard.TrySetResult();
+        }
+
+        public void ReleasePublication() => _allowPublication.TrySetResult();
+
+        public McpRequestHandler<CallToolRequestParams, CallToolResult> Wrap(
+            McpRequestHandler<CallToolRequestParams, CallToolResult> dispatch) =>
+            async (context, cancellationToken) =>
+            {
+                if (Interlocked.Exchange(ref _started, 1) != 0)
+                {
+                    return await dispatch(context, cancellationToken);
+                }
+
+                RawToken = cancellationToken;
+                RequestWireId = ((JsonRpcRequest)context.JsonRpcMessage).Id.ToString();
+                using var registration = cancellationToken.Register(() => _rawCancellation.TrySetResult());
+                _publicationEntered.TrySetResult();
+                try
+                {
+                    if (pausePublication)
+                    {
+                        await _allowPublication.Task;
+                    }
+
+                    _admission.TrySetResult(true);
+                    return await dispatch(context, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    ExitedWithRawCancellation = true;
+                    throw;
+                }
+                finally
+                {
+                    if (completionGate is not null)
+                    {
+                        await completionGate;
+                    }
+
+                    _completed.TrySetResult();
+                }
+            };
+    }
+
+    private sealed class CancellationOrderingWitness
+    {
+        private readonly TaskCompletionSource _allowAcknowledgment = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _probeObservedCancellation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly bool _holdDispatchCompletion;
+
+        public CancellationOrderingWitness(bool holdDispatchCompletion)
+        {
+            _holdDispatchCompletion = holdDispatchCompletion;
+            Dispatch = new FirstDispatchWitness(
+                pausePublication: false,
+                completionGate: holdDispatchCompletion ? _allowAcknowledgment.Task : null);
+        }
+
+        public FirstDispatchWitness Dispatch { get; }
+        public Task ProbeObservedCancellation => _probeObservedCancellation.Task;
+        public string ServerCancellationDiagnostic => Dispatch.ServerCancellationDiagnostic;
+        public bool BoundaryReached { get; private set; }
+        public bool CancellationSettledAtBoundary { get; private set; }
+
+        public async Task RecordProbeCancellationAsync()
+        {
+            await _allowAcknowledgment.Task;
+            _probeObservedCancellation.TrySetResult();
+        }
+
+        public void RecordBoundary()
+        {
+            BoundaryReached = true;
+            CancellationSettledAtBoundary = Dispatch.Completed.IsCompletedSuccessfully &&
+                (_holdDispatchCompletion ? Dispatch.ExitedWithRawCancellation : ProbeObservedCancellation.IsCompletedSuccessfully);
+            _allowAcknowledgment.TrySetResult();
+        }
+
+        public async Task FinishObservationAsync()
+        {
+            _allowAcknowledgment.TrySetResult();
+            if (Dispatch.PublicationEntered.IsCompleted)
+            {
+                if (!_holdDispatchCompletion)
+                {
+                    await Dispatch.ReleaseProbeForRedGuardAsync();
+                }
+
+                await Dispatch.Completed.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
+    private sealed class WorkspaceStartupTimeoutWitness(bool pausePublication = false, Exception? cleanupFault = null)
+    {
+        private readonly TaskCompletionSource<Task> _probeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _probeExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _allowProbeCancellation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _probeObservedCancellation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public FirstDispatchWitness Dispatch { get; } = new(pausePublication);
+        public Exception? CleanupFault => cleanupFault;
+        public string ServerCancellationDiagnostic => Dispatch.ServerCancellationDiagnostic;
+        public Task ActualEntry => pausePublication ? Dispatch.PublicationEntered : _probeStarted.Task;
+        public Task? ProbeWait => _probeStarted.Task.IsCompletedSuccessfully ? _probeStarted.Task.Result : null;
+
+        public TimeoutException? StartupFailure { get; private set; }
+        public bool EnteredWithPendingCall { get; private set; }
+        public bool LegacyReplyPendingAtCleanupEntry { get; private set; }
+        public bool LegacyReplySettledAtDisposal { get; private set; }
+        public bool OwnerCancelledAtDisposal { get; private set; }
+        public bool CallSettledAtDisposal { get; private set; }
+        public bool DispatchSettledAtDisposal { get; private set; }
+        public bool ProbeSettledAtDisposal { get; private set; }
+        public bool ProbeAcknowledgedRawCancellationAtDisposal { get; private set; }
+        public bool DispatchAdmittedAfterDisposalSnapshot { get; private set; }
+        public int LoadDispatchesAfterPublication { get; private set; }
+        public int StatusDispatchesAfterSettlement { get; private set; }
+        public bool ProbeReset { get; private set; }
+        public bool RootDeleted { get; private set; }
+
+        public void RecordProbeEntry(Task wait) => _probeStarted.TrySetResult(wait);
+        public void RecordProbeExit() => _probeExited.TrySetResult();
+
+        public async Task RecordProbeCancellationAsync()
+        {
+            if (cleanupFault is not null)
+            {
+                await _allowProbeCancellation.Task;
+            }
+
+            _probeObservedCancellation.TrySetResult();
+        }
+
+        public void RecordLegacyCleanupEntry(ControlledElicitation elicitation) =>
+            LegacyReplyPendingAtCleanupEntry = !elicitation.Reply.IsCompleted;
+
+        public void RecordProbeReset() =>
+            ProbeReset = SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount == 0 &&
+                SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount == 0;
+
+        public void RecordRootDeletion(string root) => RootDeleted = !Directory.Exists(root);
+
+        public async Task ObserveActualEntryAsync(Task actualEntry, Task call, Task? controlledWait = null)
+        {
+            await actualEntry.WaitAsync(TimeSpan.FromSeconds(10));
+            var pending = controlledWait ?? ProbeWait;
+            EnteredWithPendingCall = !call.IsCompleted &&
+                (pausePublication || pending is { IsCompleted: false });
+        }
+
+        public void RecordStartupFailure(TimeoutException failure) => StartupFailure = failure;
+
+        public async Task RecordBeforeDisposalAsync(
+            CancellationToken ownerToken,
+            Task call,
+            ControlledElicitation? elicitation = null,
+            CancellationTokenSource? guardOwner = null)
+        {
+            OwnerCancelledAtDisposal = ownerToken.IsCancellationRequested;
+            CallSettledAtDisposal = call.IsCompleted;
+            DispatchSettledAtDisposal = Dispatch.Completed.IsCompleted;
+            ProbeSettledAtDisposal = _probeExited.Task.IsCompleted;
+            ProbeAcknowledgedRawCancellationAtDisposal = _probeObservedCancellation.Task.IsCompleted;
+            LegacyReplySettledAtDisposal = elicitation?.Reply.IsCompleted == true;
+
+            // Release the observation hook only after recording the actual disposal boundary.
+            Dispatch.ReleasePublication();
+            try
+            {
+                if (pausePublication && Dispatch.PublicationEntered.IsCompleted)
+                {
+                    DispatchAdmittedAfterDisposalSnapshot = await Dispatch.Admission.WaitAsync(TimeSpan.FromSeconds(3));
+                    if (DispatchAdmittedAfterDisposalSnapshot)
+                    {
+                        await _probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    }
+
+                    LoadDispatchesAfterPublication = SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount;
+                }
+            }
+            finally
+            {
+                // Red-only safety guard. It settles work stranded by the original cleanup.
+                _allowProbeCancellation.TrySetResult();
+                if (!OwnerCancelledAtDisposal)
+                {
+                    if (guardOwner is not null)
+                    {
+                        await CancelForRedGuardAsync(guardOwner);
+                        await Dispatch.ReleaseProbeForRedGuardAsync();
+                    }
+
+                    await WaitForRedGuardAsync(call);
+                    if (Dispatch.PublicationEntered.IsCompleted)
+                    {
+                        await Dispatch.Completed.WaitAsync(TimeSpan.FromSeconds(3));
+                    }
+                }
+
+                StatusDispatchesAfterSettlement = SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount;
+            }
+        }
+
+        private async Task CancelForRedGuardAsync(CancellationTokenSource owner)
+        {
+            try
+            {
+                await owner.CancelAsync();
+            }
+            catch (AggregateException failure) when (cleanupFault is not null &&
+                failure.Flatten().InnerExceptions.All(error => ReferenceEquals(error, cleanupFault)))
+            {
+                // The red guard fired the known callback after the scored boundary.
+            }
+        }
+
+        private static async Task WaitForRedGuardAsync(Task task)
+        {
+            try
+            {
+                await task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (OperationCanceledException) when (task.IsCanceled)
+            {
+                // Cancellation of this exact call is expected after the red guard cancels its owner.
+            }
         }
     }
 

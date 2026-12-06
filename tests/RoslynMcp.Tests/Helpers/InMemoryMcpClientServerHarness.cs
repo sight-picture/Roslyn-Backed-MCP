@@ -22,6 +22,31 @@ internal sealed record InMemoryMcpHarnessOptions(
     public Func<Stream, Stream, IHost>? ServerHostFactory { get; init; }
 }
 
+/// <summary>A real SDK client handler whose reply is released by the test.</summary>
+internal sealed class ControlledElicitation(bool holdStartup = false)
+{
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<ElicitResult> _reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Entered => _entered.Task;
+    public Task Started => _started.Task;
+    public Task<ElicitResult> Reply => _reply.Task;
+
+    public ValueTask<ElicitResult> HandleAsync(ElicitRequestParams? _, CancellationToken __)
+    {
+        _entered.TrySetResult();
+        if (!holdStartup)
+        {
+            _started.TrySetResult();
+        }
+
+        return new ValueTask<ElicitResult>(Reply);
+    }
+
+    public void Release(ElicitResult result) => _reply.TrySetResult(result);
+}
+
 /// <summary>
 /// Hosts a real MCP client/server pair over in-memory duplex pipes for integration tests that
 /// need connection-scoped client capabilities and request handlers.
@@ -62,8 +87,7 @@ internal sealed record InMemoryMcpHarnessOptions(
 ///
 /// <para>Consequence: pass a <see cref="TaskCompletionSource{TResult}"/>-backed handler the test
 /// owns and complete it before disposal (see
-/// <c>SymbolDisambiguationElicitationTests.ControllableElicitationHarness</c>, which enforces the
-/// ordering in its own <c>DisposeAsync</c>) rather than a handler that can never complete.</para>
+/// <see cref="ControlledElicitation"/>, whose reply the owning test can release).</para>
 /// </remarks>
 internal sealed class InMemoryMcpClientServerHarness : IAsyncDisposable
 {
