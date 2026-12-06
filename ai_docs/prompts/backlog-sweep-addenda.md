@@ -179,9 +179,9 @@ Budget classification, as the audit actually computes it: this repo does not dec
 ```yaml
 mandatory_companion_files:
   - path: README.md
-    trigger_anchors: [src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog*.cs, src/RoslynMcp.Host.Stdio/Tools/*Tools.cs]
+    trigger_anchors: [src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog*.cs, src/RoslynMcp.Host.Stdio/Tools/*Tools.cs, src/RoslynMcp.Host.Stdio/Tools/*Tool.cs]
   - path: src/RoslynMcp.Host.Stdio/README.md
-    trigger_anchors: [src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog*.cs, src/RoslynMcp.Host.Stdio/Tools/*Tools.cs]
+    trigger_anchors: [src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog*.cs, src/RoslynMcp.Host.Stdio/Tools/*Tools.cs, src/RoslynMcp.Host.Stdio/Tools/*Tool.cs]
 ```
 
 `ReadmeSurfaceCountTests` gates surface counts in **two** documents; a tool add moves `N` plus its tier's counter, a tier promotion moves `X` and `Y`:

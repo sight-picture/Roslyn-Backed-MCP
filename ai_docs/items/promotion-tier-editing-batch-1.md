@@ -10,7 +10,7 @@
 
 - [ ] Each tool in this batch that the REFRESHED scorecard qualifies is promoted experimental -> stable: the `[McpToolMetadata]` tier argument and the matching `ServerSurfaceCatalog.Editing.cs` `Tool(...)` row change together.
 - [ ] A tool the refreshed scorecard does NOT qualify stays experimental and the row records why — this batch is a bounded promotion opportunity, not a mandate to promote all its candidates.
-- [ ] The `README.md` surface-count line is updated so `ReadmeSurfaceCountTests` stays green, and the stable-only callable count at `README.md:186` is re-derived rather than hand-adjusted.
+- [ ] The surface-count paragraphs in `README.md` and `src/RoslynMcp.Host.Stdio/README.md` and the `README.md` stable-only "currently N callable tools" sentence are re-derived from the live catalog so `ReadmeSurfaceCountTests` stays green.
 
 ## Evidence
 
@@ -30,7 +30,7 @@ Split from `promotion-tier-batches-post-refresh` (2026-09-02), itself split from
 
 **Batching rule:** one `ServerSurfaceCatalog.*.cs` partial and at most three `Tools/*.cs` files per batch. The partials are an addenda-listed **hotspot** — at most one catalog-touching initiative per wave, so these batches must not run concurrently with each other or any other catalog-touching row.
 
-**Gate-forced companions (NOT anchored above, but they WILL be edited).** The tier/name string lives in BOTH the `[McpToolMetadata]` attribute on the `Tools/*.cs` method AND the `Tool(...)` row in the matching `ServerSurfaceCatalog.*.cs` partial; the **RMCP001/RMCP002** analyzers fail the build when they disagree (`analyzers/ServerSurfaceCatalogAnalyzer/ServerSurfaceCatalogAnalyzer.cs:72,87`). `README.md`'s surface-count line (`README.md:239`) plus the stable-only callable count (`README.md:186`) are gated by `tests/RoslynMcp.Tests/ReadmeSurfaceCountTests.cs`. `README.md` is deliberately left OUT of `## Anchors` so this row's anchor-derived size stays honest; the plan stanza MUST still count it in `productionFilesTouched` and cite the **gate-forced-companion** Rule 3 exemption with REAL captured gate output — the exemption is not valid on this row's say-so.
+**Gate-forced companions.** A tier change edits the `[McpToolMetadata]` tier on the `Tools/*.cs` method and the matching `ServerSurfaceCatalog.*.cs` `Tool(...)` row together (`tests/RoslynMcp.Tests/SurfaceCatalogTests.cs` fails on a tier mismatch). README companions and their gates are listed once in `ai_docs/prompts/backlog-sweep-addenda.md` § `mandatory_companion_files`; `backlog.mjs audit` expands them for this row.
 
 Ship via the `/promote-tier` skill (`.claude/skills/promote-tier/SKILL.md`).
 

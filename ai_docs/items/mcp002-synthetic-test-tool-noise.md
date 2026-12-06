@@ -1,6 +1,6 @@
 # mcp002-synthetic-test-tool-noise — Remove synthetic tool analyzer noise
 
-**row:** `mcp002-synthetic-test-tool-noise` · **pri:** `Low` · **size:** `S` · **deps:** `—`
+**row:** `mcp002-synthetic-test-tool-noise` · **pri:** `Low` · **size:** `S`
 
 ## Anchors
 

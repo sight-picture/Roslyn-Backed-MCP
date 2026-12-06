@@ -27,3 +27,7 @@
 ## Context
 
 - Size L: the families span fork storage, native build host and script runners; split per family when picked up.
+
+## Notes
+
+2026-12-05 run 47480794673 (dependabot ModelContextProtocol 2.4.1, head 49c09f4e, attempt 1): windows-hosted-3-of-6 failed NativeCacheVerification_WaitsForAnInProgressWriterAsync (TimeoutException: writer readiness probe timed out after 15 s, phase=output drain, processExited=True) and NativeCacheVerification_ReportsTheBlockedFileAtTheConfiguredDeadlineAsync (deadline probe timed out after 10 s, phase=output drain) in LinuxPowerShellStartupCacheOwnershipTests. Both pass on main and on the bump branch per the orchestrator; unrelated to the SDK. Same load-sensitive wall-clock deadline family.
