@@ -182,6 +182,11 @@ public sealed class CollectionReceiverSample
     private readonly List<int> _items = new() { 0, 0 };
     private readonly RangeIndexer _range = new();
     private readonly CustomCollection _custom = new();
+    private readonly int[][] _jagged = { new int[2] };
+    private readonly InlineBuffer[] _buffers = new InlineBuffer[1];
+    private readonly List<int>[] _arrOfLists = { new() };
+    private readonly List<List<int>> _nestedLists = new() { new() };
+    private readonly List<MutableValue> _values = new() { default };
     private InlineBuffer _buffer;
 
     private int Count => _items.Count;
@@ -197,6 +202,11 @@ public sealed class CollectionReceiverSample
     public void WriteInline() => _buffer[0] = 1;
     public void WriteInlineFromEnd() => _buffer[^1]++;
     public void WriteCustom() => _custom.Add(1);
+    public void WriteJagged() => _jagged[0][1] = 1;
+    public void WriteInlineInArray() => _buffers[0][0] = 1;
+    public void WriteArrayOfLists() => _arrOfLists[0].Add(1);
+    public void WriteNestedFromEnd() => _nestedLists[^1].Add(1);
+    public void WrongValueCopy() => _values[^1].Add(1);
     public void WrongFromEnd(List<int> items) => items[^1] = 1;
     public void WrongRange(RangeIndexer range) => range[0..1] = 1;
     public void WrongInline(InlineBuffer buffer) => buffer[0] = 1;
@@ -228,6 +238,12 @@ public sealed class CollectionReceiverSample
     {
         private readonly List<int> _entries = new();
         public void Add(int value) => _entries.Add(value);
+    }
+
+    public struct MutableValue
+    {
+        private int _value;
+        public void Add(int value) => _value += value;
     }
 }
 
@@ -593,6 +609,11 @@ public sealed class MutationReceiverCaller
     [DataRow("CollectionSubclassSample", "Record")]
     [DataRow("CollectionSubclassSample", "RecordImplicit")]
     [DataRow("CollectionSubclassSample", "RecordPeer")]
+    // Element and indexer paths nested inside owned state.
+    [DataRow("CollectionReceiverSample", "WriteJagged")]
+    [DataRow("CollectionReceiverSample", "WriteInlineInArray")]
+    [DataRow("CollectionReceiverSample", "WriteArrayOfLists")]
+    [DataRow("CollectionReceiverSample", "WriteNestedFromEnd")]
     public async Task FindTypeMutations_OwnedCollectionReceivers_ReportCollectionWrite(string typeName, string name)
     {
         var result = await FindMutationsAsync(typeName);
@@ -611,6 +632,7 @@ public sealed class MutationReceiverCaller
     [DataRow("CollectionReceiverSample", "ProbePeer")]
     [DataRow("CollectionReceiverSample", "ProbeAlias")]
     [DataRow("CollectionSubclassSample", "WrongLocal")]
+    [DataRow("CollectionReceiverSample", "WrongValueCopy")]
     public async Task FindTypeMutations_UnownedIndicesAndCallsOnTypeRoot_DoNotReportCollectionWrite(string typeName, string name)
     {
         var result = await FindMutationsAsync(typeName);

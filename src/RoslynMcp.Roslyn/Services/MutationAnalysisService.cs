@@ -959,6 +959,19 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
                     requireMember = false;
                     receiver = property.Instance;
                     break;
+                // Array and inline-array elements are variables, so a write through them reaches the container.
+                case IArrayElementReferenceOperation element:
+                    requireMember = false;
+                    receiver = element.ArrayReference;
+                    break;
+                case IInlineArrayAccessOperation inlineArray:
+                    requireMember = false;
+                    receiver = inlineArray.Instance;
+                    break;
+                case IImplicitIndexerReferenceOperation indexer when ReturnsSharedState(indexer.IndexerSymbol):
+                    requireMember = false;
+                    receiver = indexer.Instance;
+                    break;
                 case IParenthesizedOperation parentheses:
                     receiver = parentheses.Operand;
                     break;
@@ -976,6 +989,16 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
 
         return false;
     }
+
+    /// <summary>
+    /// A by-value value-type result is a copy, so mutating it does not reach the indexed container.
+    /// </summary>
+    private static bool ReturnsSharedState(ISymbol indexerSymbol) => indexerSymbol switch
+    {
+        IPropertySymbol property => property.Type.IsReferenceType || property.ReturnsByRef,
+        IMethodSymbol method => method.ReturnType.IsReferenceType || method.ReturnsByRef,
+        _ => false,
+    };
 
     /// <summary>
     /// True when the bound method is declared by, overrides, or implements a member of a type in a
