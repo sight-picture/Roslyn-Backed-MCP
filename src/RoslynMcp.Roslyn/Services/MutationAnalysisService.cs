@@ -791,6 +791,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             {
                 IAssignmentOperation assignment => assignment.Target,
                 IIncrementOrDecrementOperation increment => increment.Target,
+                IEventAssignmentOperation subscription => subscription.EventReference,
                 IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } argument => argument.Value,
                 _ => null,
             };
@@ -838,6 +839,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         {
             IFieldReferenceOperation { Field.IsStatic: false } field => IsOwned(field.Instance),
             IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } } property => IsOwned(property.Instance),
+            IEventReferenceOperation { Event.IsStatic: false } subscribed => IsOwned(subscribed.Instance),
             _ => false,
         });
         // A mutator-named call counts when it binds to a framework collection member on owned state

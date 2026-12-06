@@ -329,6 +329,12 @@ public sealed partial class MutationReceiverSample : MutationReceiverBase
         return next.TryAdd(1, 2);
     }
 
+    public event Action? Changed;
+    private static event Action? StaticChanged;
+    public void Subscribe(Action handler) => Changed += handler;
+    public void WrongStaticEvent(Action handler) => StaticChanged += handler;
+    public void WrongPeerEvent(Other peer, Action handler) => peer.Changed += handler;
+
     private void DirectWithDeferredIO(string path)
     {
         _counter++;
@@ -414,6 +420,7 @@ public sealed partial class MutationReceiverSample : MutationReceiverBase
     public sealed class Other
     {
         public int _counter;
+        public event Action? Changed;
     }
     private sealed class Convertible
     {
@@ -585,6 +592,7 @@ public sealed class MutationReceiverCaller
             "PublicDeferredIO:IO",
             "PublicDeferredWrite:FieldWrite",
             "Recalculate:FieldWrite",
+            "Subscribe:FieldWrite",
             "UpdateByName:FieldWrite",
             "WriteAlias:CollectionWrite",
             "WriteArray:CollectionWrite",
