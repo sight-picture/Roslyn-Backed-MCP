@@ -92,13 +92,11 @@ $codePullRequest = @(
     New-CiTopologyLeg -Name 'windows-hosted-4-of-6' -RunsOn 'windows-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 3 -TestShardCount 6 -TestScope 'full'
     New-CiTopologyLeg -Name 'windows-hosted-5-of-6' -RunsOn 'windows-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 4 -TestShardCount 6 -TestScope 'full'
     New-CiTopologyLeg -Name 'windows-hosted-6-of-6' -RunsOn 'windows-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 5 -TestShardCount 6 -TestScope 'full'
-    # TEMPORARY 45 (operator-approved 2026-11-13): linux-2 needs ~28 min of tests until the duration profile is refreshed;
-    # restore 30 with row ci-restore-linux-leg-timeout-30-after-rebalance.
-    New-CiTopologyLeg -Name 'linux-1-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 0 -TestShardCount 5 -TestScope 'full'
-    New-CiTopologyLeg -Name 'linux-2-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 1 -TestShardCount 5 -TestScope 'full'
-    New-CiTopologyLeg -Name 'linux-3-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 2 -TestShardCount 5 -TestScope 'full'
-    New-CiTopologyLeg -Name 'linux-4-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 45 -TestShardIndex 3 -TestShardCount 5 -TestScope 'full'
-    New-CiTopologyLeg -Name 'linux-5-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $true -TimeoutMinutes 45 -TestShardIndex 4 -TestShardCount 5 -TestScope 'full'
+    New-CiTopologyLeg -Name 'linux-1-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 30 -TestShardIndex 0 -TestShardCount 5 -TestScope 'full'
+    New-CiTopologyLeg -Name 'linux-2-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 30 -TestShardIndex 1 -TestShardCount 5 -TestScope 'full'
+    New-CiTopologyLeg -Name 'linux-3-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 30 -TestShardIndex 2 -TestShardCount 5 -TestScope 'full'
+    New-CiTopologyLeg -Name 'linux-4-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $false -TimeoutMinutes 30 -TestShardIndex 3 -TestShardCount 5 -TestScope 'full'
+    New-CiTopologyLeg -Name 'linux-5-of-5' -RunsOn 'ubuntu-latest' -ArtifactOwner $true -TimeoutMinutes 30 -TestShardIndex 4 -TestShardCount 5 -TestScope 'full'
 )
 $docsOnlyPullRequest = @(
     # One leg (operator decision 2026-11-17; CI_POLICY.md § Docs Route Test Selection). It is the
