@@ -16,8 +16,8 @@
   updates both and calls this script to prove it.
 
   Layer 1 is read from `dotnet tool list --global` unless -Layer1Version is supplied.
-  Layer 2 is read from the plugin cache directory, plus the cached plugin manifest when
-  it is present.
+  Layer 2 requires the plugin cache directory for ExpectedVersion and a readable
+  cached plugin manifest that reports the same version.
 
   Exit codes:
     0  Both layers report ExpectedVersion.
@@ -53,6 +53,98 @@ if (-not $ExpectedVersion) {
 
 if (-not $PluginCacheRoot) {
     $PluginCacheRoot = Join-Path $HOME '.claude/plugins/cache/roslyn-mcp-marketplace/roslyn-mcp'
+}
+
+function Get-CachedManifestDrift {
+    param(
+        [string] $ManifestPath,
+        [string] $ExpectedVersion
+    )
+
+    $manifestLabel = "Layer 2 cached plugin.json at '$ManifestPath'"
+    $expectedDetail = "Expected version $ExpectedVersion."
+    try {
+        $manifestItem = Get-Item -LiteralPath $ManifestPath -Force
+    }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        return "$manifestLabel is missing. $expectedDetail"
+    }
+    catch {
+        return "$manifestLabel could not be inspected. $expectedDetail"
+    }
+
+    if ($manifestItem -isnot [System.IO.FileInfo]) {
+        return "$manifestLabel is not a file. $expectedDetail"
+    }
+
+    try {
+        $bytes = Get-Content -LiteralPath $ManifestPath -AsByteStream -Raw
+    }
+    catch {
+        return "$manifestLabel could not be read. $expectedDetail"
+    }
+
+    if ($null -eq $bytes -or $bytes.Length -eq 0) {
+        return "$manifestLabel is not valid JSON. $expectedDetail"
+    }
+
+    $document = $null
+    try {
+        # Use strict decoders for the file provider's supported Unicode BOMs.
+        # Test UTF-32 LE before the UTF-16 LE BOM it starts with.
+        $prefix = [Convert]::ToHexString($bytes, 0, [Math]::Min($bytes.Length, 4))
+        $encoding = switch -Wildcard ($prefix) {
+            '0000FEFF' { [System.Text.UTF32Encoding]::new($true, $true, $true); break }
+            'FFFE0000' { [System.Text.UTF32Encoding]::new($false, $true, $true); break }
+            'FEFF*'    { [System.Text.UnicodeEncoding]::new($true, $true, $true); break }
+            'FFFE*'    { [System.Text.UnicodeEncoding]::new($false, $true, $true); break }
+            'EFBBBF*'  { [System.Text.UTF8Encoding]::new($true, $true); break }
+            default    { [System.Text.UTF8Encoding]::new($false, $true) }
+        }
+        $bomLength = $encoding.GetPreamble().Length
+        $content = $encoding.GetString($bytes, $bomLength, $bytes.Length - $bomLength)
+        $document = [System.Text.Json.JsonDocument]::Parse($content, [System.Text.Json.JsonDocumentOptions]::new())
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            return "$manifestLabel must contain a JSON object. $expectedDetail"
+        }
+
+        $versionProperties = @(
+            $document.RootElement.EnumerateObject() |
+                Where-Object { $_.NameEquals('version') } |
+                Select-Object -First 2)
+        if ($versionProperties.Count -ne 1) {
+            return "$manifestLabel must have exactly one top-level 'version' property. $expectedDetail"
+        }
+
+        $versionElement = $versionProperties[0].Value
+        $manifestVersion = if ($versionElement.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
+            $versionElement.GetString()
+        }
+        if ([string]::IsNullOrWhiteSpace($manifestVersion)) {
+            return "$manifestLabel version must be a nonblank string. $expectedDetail"
+        }
+    }
+    catch [System.Text.DecoderFallbackException], [System.Text.Json.JsonException], [System.InvalidOperationException] {
+        # Parsing and decoding can report text from the installed file.
+        return "$manifestLabel is not valid JSON. $expectedDetail"
+    }
+    finally {
+        if ($null -ne $document) {
+            $document.Dispose()
+        }
+    }
+
+    if ([string]::Equals($manifestVersion, $ExpectedVersion, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+
+    # Disclose only exact numeric release versions. Compare before applying this rule
+    # so an explicitly expected prerelease can still prove the cache version.
+    if ($manifestVersion -cmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+        return "Layer 2 cached plugin.json reports $manifestVersion, expected $ExpectedVersion."
+    }
+
+    return "$manifestLabel has an unverifiable version. $expectedDetail"
 }
 
 $errors = @()
@@ -125,11 +217,9 @@ else {
         }
 
         $cachedManifest = Join-Path $PluginCacheRoot $ExpectedVersion '.claude-plugin/plugin.json'
-        if (Test-Path -LiteralPath $cachedManifest) {
-            $manifestVersion = (Get-Content -LiteralPath $cachedManifest -Raw | ConvertFrom-Json).version
-            if ($manifestVersion -ne $ExpectedVersion) {
-                $errors += "Layer 2 cached plugin.json reports $manifestVersion, expected $ExpectedVersion."
-            }
+        $manifestDrift = Get-CachedManifestDrift -ManifestPath $cachedManifest -ExpectedVersion $ExpectedVersion
+        if ($manifestDrift) {
+            $errors += $manifestDrift
         }
     }
 }
