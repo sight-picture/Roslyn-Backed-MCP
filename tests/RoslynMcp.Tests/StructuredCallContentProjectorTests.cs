@@ -9,8 +9,8 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// Direct coverage for <see cref="StructuredCallContentProjector"/>, the structured-content /
-/// <c>_meta</c> projection layer extracted from <see cref="StructuredCallToolFilter"/> by the
-/// filter. These tests call the projector directly (not through the filter's thin delegate) so the
+/// <c>_meta</c> projection layer extracted from <see cref="StructuredCallToolFilter"/>. These tests
+/// call the projector directly (not through <see cref="StructuredResultProjector"/>) so the
 /// extracted collaborator is
 /// exercised on its own surface. The delegate-forwarded behavior stays pinned by
 /// <see cref="StructuredCallToolFilterTests"/> and <see cref="StructuredContentRoundTripTests"/>.

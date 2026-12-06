@@ -129,7 +129,7 @@ public sealed class ToolCallErrorWireContractTests : IsolatedWorkspaceTestBase
             // the modern era carries `resultType: "complete"`, the legacy era must omit a field
             // that protocol revision does not define. Before this suite existed the error path
             // bypassed the result shaper entirely and leaked the discriminator into legacy
-            // sessions; StructuredCallToolFilter now routes BuildErrorResult through
+            // sessions; StructuredResultProjector now routes BuildErrorResult through
             // ApplyProtocolResultShape.
             if (protocol.Modern)
             {

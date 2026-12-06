@@ -114,7 +114,7 @@ public sealed class TestCoverageErrorWireTests
             captureServerMessages: true);
     }
 
-    /// <summary>Not an InvalidOperation/Argument/IO type, so the filter's terminal InternalError branch handles it.</summary>
+    /// <summary>Not an InvalidOperation/Argument/IO type, so <c>ToolErrorHandler.ClassifyError</c> falls back to InternalError at the structured-call boundary.</summary>
     private sealed class UnclassifiedRunnerException(string message, Exception inner) : Exception(message, inner);
 
     private sealed class ThrowingCommandRunner : IDotnetCommandRunner

@@ -5,7 +5,8 @@ using RoslynMcp.Host.Stdio.Tools;
 namespace RoslynMcp.Tests.Helpers;
 
 /// <summary>
-/// In-process simulation of what <c>StructuredCallToolFilter</c> does for each
+/// In-process approximation of the metrics scope <c>StructuredDispatchPipeline</c> opens and the
+/// terminal projection <c>StructuredResultProjector</c> applies to each
 /// <c>tools/call</c> dispatch, intended as a unit-test harness for
 /// <see cref="ToolErrorHandler.ClassifyAndFormat"/> and
 /// <see cref="ToolErrorHandler.InjectMetaIfPossible"/>. Keeping this logic in the test
@@ -17,9 +18,13 @@ namespace RoslynMcp.Tests.Helpers;
 ///   <item>Filter-level regressions live in <c>StructuredCallToolFilterTests</c>
 ///         (end-to-end path, including pre-binding failures).</item>
 /// </list>
-/// This harness deliberately mirrors the filter's control flow byte-for-byte except
-/// for logging, so tests written against it remain valid regression surfaces for the
-/// production filter.
+/// This harness reproduces only the ambient-metrics scope, elapsed recording,
+/// <see cref="OperationCanceledException"/> rethrow, <c>ClassifyAndFormat</c>, and <c>_meta</c>
+/// injection. It omits logging, InternalError exception reporting, missing-required-parameter
+/// refinement, McpException/McpProtocolException passthrough (production rethrows them; the harness
+/// turns them into error envelopes), MRTR input-required handling, protocol result shaping, and
+/// <c>find_references</c> paging; assert those through the real pipeline
+/// (<c>StructuredCallToolFilterTests</c> and the wire suites).
 /// </summary>
 internal static class ToolExecutionTestHarness
 {

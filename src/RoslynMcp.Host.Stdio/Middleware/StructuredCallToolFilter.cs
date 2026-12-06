@@ -27,7 +27,7 @@ internal static class StructuredCallToolFilter
             StructuredDispatchPipeline.ExecuteAsync(context, next, cancellationToken);
     }
 
-    // Retain the narrow internal test surface while its owners move to dedicated collaborators.
+    // Test-only forwarders to the owners (StructuredWorkspaceResolver, StructuredResultProjector).
     // These delegates deliberately contain no pipeline behavior or error-classification logic.
     internal static Task<T> AwaitRecoveryStageAsync<T>(
         Task<T> stage,

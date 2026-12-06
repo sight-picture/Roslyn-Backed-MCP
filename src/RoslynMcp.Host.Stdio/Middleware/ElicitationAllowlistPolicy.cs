@@ -7,11 +7,11 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 /// Owns every decision about <em>whether</em> a missing parameter may be elicited from the user
 /// through request-scoped form input — the strict per-arg allowlist, the sensitive-field refusal,
 /// and the read-only <c>workspaceId</c> recovery/auto-resolve gates. Holds no transport, dispatch,
-/// or metrics concerns; those stay in the request-input adapter, filter, and
-/// <see cref="CallMetricsRecorder"/> respectively.
+/// or metrics concerns; those belong to the request-input adapter,
+/// <see cref="StructuredDispatchPipeline"/>, and <see cref="CallMetricsRecorder"/> respectively.
 ///
 /// <para>
-/// <see cref="StructuredCallToolFilter"/> and <see cref="StructuredCallElicitationCoordinator"/>
+/// <see cref="StructuredWorkspaceResolver"/> and <see cref="StructuredCallElicitationCoordinator"/>
 /// consume this policy directly; no test-only forwarding surface mirrors it. <c>SymbolTools</c>
 /// consumes the separate <c>ElicitationChoicePrompt</c> contract.
 /// </para>

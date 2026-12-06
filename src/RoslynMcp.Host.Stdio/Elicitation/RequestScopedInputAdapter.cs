@@ -60,7 +60,7 @@ internal enum RequestScopedInputOutcome
 ///
 /// <para><b>Cancellation contract:</b> the adapter adds no <c>catch</c> around the legacy
 /// <see cref="McpServer.ElicitAsync"/> leg — <see cref="OperationCanceledException"/> from any
-/// leg propagates unchanged so the filter's cooperative-cancellation rethrow stays intact
+/// leg propagates unchanged so <c>StructuredResultProjector</c>'s cooperative-cancellation rethrow stays intact
 /// (mirroring the <c>when (ex is not OperationCanceledException)</c> guard in
 /// <c>StructuredCallElicitationCoordinator.TryRunRecoveryStepAsync</c>). The only guarded spot
 /// is the retry-leg deserialization, whose failure is classified as
@@ -95,7 +95,7 @@ internal static class RequestScopedInputAdapter
     /// </summary>
     /// <exception cref="InputRequiredException">
     /// Thrown on the MRTR leg. This is a protocol signal, not a failure — it must reach the SDK
-    /// unswallowed (see the <c>StructuredCallToolFilter</c> rethrow and the
+    /// unswallowed (see the <c>StructuredResultProjector</c> rethrow and the
     /// <c>TryRunRecoveryStepAsync</c> exception filter).
     /// </exception>
     internal static async ValueTask<(RequestScopedInputOutcome Outcome, ElicitResult? Result)> RequestElicitationAsync(

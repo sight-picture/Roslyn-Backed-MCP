@@ -754,7 +754,7 @@ public class WorkspaceExecutionGateTests
 
         // gate-timeout-exception-drops-inner-oce: the reclassification must carry the original
         // OperationCanceledException so cancellation provenance (which token fired, original stack
-        // trace) survives into logs — StructuredCallToolFilter logs the exception object whole.
+        // trace) stays on the exception chain for diagnostics.
         Assert.IsInstanceOfType<OperationCanceledException>(ex.InnerException,
             "The reclassified TimeoutException should preserve the caught OCE as InnerException.");
     }

@@ -5,15 +5,15 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 /// <summary>
 /// Ambient-metrics recording helpers extracted from <see cref="StructuredCallToolFilter"/>.
 /// Each method writes one field on the current <see cref="AmbientGateMetrics"/> request scope
-/// (a no-op when no scope is active), keeping the filter's dispatch body free of the
-/// null-check ceremony. Purely a write-through to <see cref="AmbientGateMetrics.Current"/>;
+/// (a no-op when no scope is active), keeping <see cref="StructuredWorkspaceResolver"/> and
+/// <see cref="StructuredResultProjector"/> free of the null-check ceremony. Purely a write-through to <see cref="AmbientGateMetrics.Current"/>;
 /// holds no state of its own.
 /// </summary>
 internal static class CallMetricsRecorder
 {
     /// <summary>
-    /// Records the workspaceId auto-resolution outcome (<c>explicit</c>, <c>single-workspace</c>,
-    /// <c>fast-fail</c>, <c>auto-loaded</c>, or <c>request-state</c>).
+    /// Records the workspaceId auto-resolution outcome (<c>explicit</c>, <c>request-state</c>,
+    /// <c>single-workspace</c>, <c>file-path</c>, <c>fast-fail</c>, or <c>auto-loaded</c>).
     /// </summary>
     public static void RecordAutoResolution(string value)
     {
