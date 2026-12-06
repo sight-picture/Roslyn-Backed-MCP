@@ -1,0 +1,17 @@
+{
+  "method": "tools/list-no-meta",
+  "sent": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/list",
+    "params": {}
+  },
+  "response": {
+    "error": {
+      "code": -32602,
+      "message": "Requests using protocol version '2026-07-28' must include '_meta/io.modelcontextprotocol/protocolVersion'."
+    },
+    "id": 3,
+    "jsonrpc": "2.0"
+  }
+}

@@ -183,12 +183,12 @@ which is the fail-closed case above. Rationale and full detail:
 ## MCP Registry
 
 The server is published to the official [MCP Registry](https://registry.modelcontextprotocol.io/)
-under the name **`io.github.darylmcd/roslyn-mcp`**. MCP-Registry-aware clients, and the downstream
+under the name **`io.github.sight-picture/roslyn-mcp`**. MCP-Registry-aware clients, and the downstream
 catalogs that mirror the registry (the GitHub MCP Registry, the VS Code and Visual Studio MCP
 galleries, and aggregators), can discover and install the server by name.
 
 Manifest: [`.claude-plugin/server.json`](../.claude-plugin/server.json) (name
-`io.github.darylmcd/roslyn-mcp`, NuGet package `Darylmcd.RoslynMcp`, runtime `dnx`). Every release
+`io.github.sight-picture/roslyn-mcp`, NuGet package `Darylmcd.RoslynMcp`, runtime `dnx`). Every release
 tag republishes it automatically via the `publish-nuget` workflow using GitHub OIDC. You can also
 install directly, without a registry-aware client, through the global tool or the Claude Code plugin.
 
@@ -211,7 +211,7 @@ The server is also packaged as a **Claude Code plugin** with bundled skills and 
 
 | Form | Config or source | Command(s) | Notes |
 |------|------------------|------------|-------|
-| Plugin marketplace install | `.claude-plugin/marketplace.json` | `/plugin marketplace add darylmcd/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace` | Installs 32 skills, hooks, and an exact-version `dnx` launcher. Requires .NET 10 SDK 10.0.100+ and NuGet access on first launch; no global `roslynmcp` shim is required. |
+| Plugin marketplace install | `.claude-plugin/marketplace.json` | `/plugin marketplace add sight-picture/Roslyn-Backed-MCP` then `/plugin install roslyn-mcp@roslyn-mcp-marketplace` | Installs 32 skills, hooks, and an exact-version `dnx` launcher. Requires .NET 10 SDK 10.0.100+ and NuGet access on first launch; no global `roslynmcp` shim is required. |
 | Plugin local dev | `.claude-plugin/plugin.json`, `skills/`, `hooks/` | `claude --plugin-dir /path/to/Roslyn-Backed-MCP` | Load plugin from local checkout for testing. |
 | Plugin validation | `.claude-plugin/` | `claude plugin validate .` | Validates plugin and marketplace manifests. |
 
@@ -222,7 +222,7 @@ Plugin components:
 | `.claude-plugin/` | Plugin manifest (`plugin.json`) and marketplace descriptor (`marketplace.json`) |
 | `skills/` | 32 SKILL.md files. Analysis/review: analyze, review, complexity, security, test-coverage, dead-code, explain-error, architecture-review, impact-assessment, trace-flow, di-audit, inheritance-explorer, exception-audit. Refactor: refactor, refactor-loop, extract-method, code-actions, migrate-package, modernize. Search: semantic-find. Tests: test-triage, generate-tests. Session / workspace: session-undo, snippet-eval, project-inspection, workspace-health, format-sweep. Documentation: document. Release: update, version-bump, nuget-preflight, mcp-server-surface-test. |
 | `agents/` | `audit-phase-runner`, the subagent that the `mcp-server-surface-test` skill delegates context-heavy audit phases to. |
-| `hooks/` | `hooks.json` with two PostToolUse hooks: a non-blocking command hook that reminds the agent to run a compile check after structural `*_apply` calls, and a prompt hook (`continueOnBlock`) for the server-update notice after `server_info`. Neither ends the agent turn. Preview-before-apply is enforced server-side by required preview tokens, not by a hook. |
+| `hooks/` | `hooks.json` ships two PostToolUse hooks under both standalone and plugin prefixes. The non-blocking command hook matches every catalog tool whose name ends in `_apply`, plus `apply_composite`, and reminds the agent to verify once at the end of the apply sequence. The `server_info` prompt hook uses `continueOnBlock` to surface the update notice. The server validates tokens for tools that redeem a preview. |
 
 The skill families above are the full skill list (one `SKILL.md` per skill under `skills/`).
 

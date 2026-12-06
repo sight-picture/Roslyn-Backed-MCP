@@ -39,6 +39,8 @@ public sealed class MethodDescriptionDietRefactoringEditorconfigTests
                 new("set_editorconfig_option", "revert_last_apply"),
                 new("remove_dead_code_preview", "removeEmptyFiles"),
                 new("remove_dead_code_preview", "UX-005"),
+                new("remove_dead_code_preview", "assembly/module attribute"),
+                new("remove_dead_code_preview", "#if-disabled text"),
                 new("move_type_to_file_preview", "at least two top-level types"),
                 new("move_type_to_file_preview", "move_file_preview"),
                 new("change_type_namespace_preview", "get_namespace_dependencies"),

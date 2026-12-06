@@ -366,10 +366,10 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
             // perform, which is why the symptom is essentially test_run-exclusive. Reclassifying
             // to TimeoutException here — the same pattern GatedCommandExecutor.ExecuteAsync and
             // WorkspaceValidationService already apply to THEIR OWN internal timeout CTS's — routes
-            // it through ToolErrorHandler.ClassifyAndFormat's existing "Timeout" category instead
+            // it through ToolErrorHandler.ClassifyError's existing "Timeout" category instead
             // of letting it slip past every structured-envelope layer in the server. The caught OCE
             // is carried as InnerException so cancellation provenance (which token fired, original
-            // stack trace) survives the reclassification for logs/diagnostics.
+            // stack trace) survives the reclassification on the exception chain.
             throw new OperationTimeoutException(OperationTimeoutTimer.Request, _requestTimeout,
                 _timeProvider.GetElapsedTime(timeoutStarted), oce);
         }

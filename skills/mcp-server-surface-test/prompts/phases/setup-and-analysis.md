@@ -60,36 +60,36 @@ This prompt is a contract with the Roslyn MCP server. Without it, nothing below 
 
 ### Phase 0.5: Subagent dispatch plan (MANDATORY for `--full`, skip when `--single-agent`)
 
-The full tier exercises 250+ MCP tool calls across 19 phases. A single agent that tries to run them all in one context will burn through its window long before Phase 19 and silently truncate to a "representative probe" — that is a contract violation of the `--full` tier, not a feature. The fix is structural: the **orchestrator owns coordination** (workspace lifecycle, worktree lifecycle, report writes, finding emission) and **dispatches phase groups to `roslyn-mcp:audit-phase-runner` subagents** (the plugin agent shipped in `agents/`) that each return a compact structured summary the orchestrator pastes into the report.
+The full tier exercises 250+ MCP tool calls across 19 phases. A single agent that tries to run them all in one context will burn through its window long before Phase 19 and silently truncate to a "representative probe" — that is a contract violation of the `--full` tier, not a feature. The fix is structural: the **orchestrator owns coordination** (workspace lifecycle, worktree lifecycle, every apply and write, report writes, finding emission) and **dispatches the read-side phases 1, 2, 3, 4, 8 and 8b to `roslyn-mcp:audit-phase-runner` subagents** (the plugin agent shipped in `agents/`), one phase per call; each returns a compact structured summary the orchestrator pastes into the report. The orchestrator runs every other phase inline.
 
 **Orchestrator-owned phases (never dispatched):**
 
 - Phase -1, 0 — already complete by the time you reach this section.
+- Phases 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16 and 17 — the runner accepts only phases `1`, `2`, `3`, `4`, `8` and `8b` and forbids every `*_apply` / `apply_*` / file-write call; Phases 6, 7, 9, 10, 12 and 13 apply or write on the disposable worktree.
+- Phase 8 step 1 (`workspace_reload`) and Phase 8b sub-phases 8b.3–8b.6 — writer probes, `workspace_close` / `workspace_load` lifecycle stress and the concurrency matrix stay inline.
 - Phase 6 **setup** (`git worktree add`, branch creation) and **teardown** (`dotnet build-server shutdown` → `git worktree remove --force`). The `try/finally` discipline must be owned by a single, surviving caller — a crashed subagent cannot leak the worktree.
 - Phase 18 — depends on synthesizing prior phase outputs.
 - Phase 19 — finding emission (routing decision via `Test-IsMaintainer`, `gh issue create` calls).
 - All writes to `audit-reports/<timestamp>_<repo-id>_mcp-server-surface-test.md` and `_latest-promotion-scorecard.json`. Subagents return structured summaries; the orchestrator alone touches the files (no concurrent-writer hazard).
 
-**Subagent dispatch groups (run via `roslyn-mcp:audit-phase-runner`, parallel where independent):**
+**Runner dispatches (`roslyn-mcp:audit-phase-runner`, one phase per call):**
 
-Group all dispatches in a single message with multiple `Agent` tool-use blocks where the listed groups are independent. Phases inside a group are run by the same subagent in sequence so they can share intermediate analysis (e.g., the diagnostic IDs Phase 1 surfaces feed the metric thresholds in Phase 2).
+The runner takes exactly one `phase` per call. Issue every call whose *Starts after* condition holds in one message with multiple `Agent` tool-use blocks; the orchestrator carries data between phases. Phase 6 starts only after RD1–RD4 return: its sub-phases pick targets from Phase 2 and Phase 3 results, and its applies would move the workspace under in-flight runner reads.
 
-| Group | Phases | Parallel-safe with | Notes |
-|---|---|---|---|
-| **G1** | 1, 2 | G2, G3, G5 | diagnostics + metrics — read-only, workspace-scoped, no shared state with other groups |
-| **G2** | 3, 4 | G1, G3, G5 | symbol + flow analysis on selected types/methods |
-| **G3** | 5, 9 (Phase 9 if Phase 10 already complete) | G1, G2, G5 | snippet/script + undo verification |
-| **G4** | 6 sub-phases (after orchestrator creates worktree) | — | runs serially against the disposable worktree; orchestrator passes the worktree path; subagent must NOT call `git worktree remove` |
-| **G5** | 7, 8, 8b | G1, G2, G3 | configuration + build/test + concurrency stress; the heaviest group, give it the biggest context budget |
-| **G6** | 10, 11, 12 | G7 | file/cross-project ops + semantic search + scaffolding |
-| **G7** | 13, 14 | G6 | project mutation + navigation/completions |
-| **G8** | 15, 16, 17 | — | resources + prompts + negative testing; run after G6/G7 so the coverage ledger is mostly populated |
+| Dispatch | `phase` | Starts after | Parallel-safe with | Stays inline |
+|---|---|---|---|---|
+| RD1 | `1` | Phase 0.5 checkpoint | RD2, RD3, RD4 | none |
+| RD2 | `2` | Phase 0.5 checkpoint | RD1 | none |
+| RD3 | `3` | RD2 returns (needs its complexity list) | RD1, RD4 | none |
+| RD4 | `4` | RD2 returns (needs its complexity list) | RD1, RD3 | none |
+| RD5 | `8` | Phases 6 and 7 complete and the orchestrator has run Phase 8 step 1 | none — it reads post-Phase-6 state, and its builds and test runs would skew concurrent timings | step 1 (`workspace_reload`) |
+| RD6 | `8b` | RD5 returns | none — 8b.1/8b.2 timings need an otherwise idle workspace | 8b.3, 8b.4, 8b.5, 8b.6 (writer probes, `workspace_close` / `workspace_load` lifecycle stress, matrix assembly) |
 
-**Dispatch contract per group:**
+**Dispatch contract per runner call:**
 
-Each subagent prompt must include: (a) the workspace `workspaceId` (already loaded — subagents reuse the orchestrator's MCP session, no `workspace_load` needed), (b) the audit report path (read-only — for context only, do not write), (c) the disposable worktree path when relevant (G4 only), (d) the explicit phase numbers + the relevant prompt section excerpt, (e) "return a compact structured summary in <RESULT> envelope" instruction. The orchestrator pastes each returned summary into the report under the matching phase heading.
+Each brief names the runner's input fields: `phase` (the row's value; one per call), `repoRoot` (absolute path of the checkout the workspace was loaded from: the disposable worktree in default mode, the audited repo root under `--no-worktree`), `workspaceId` (the orchestrator's loaded workspace; the runner reuses it and never calls `workspace_load`, `workspace_reload` or `workspace_close`), `solutionPath` (the loaded `.sln` / `.slnx` / `.csproj`), `reportPath` (the audit report draft; read-only context, the runner never writes it), and the phase's prompt excerpt (the phase section verbatim, minus the *Stays inline* steps for RD5 and RD6). The RD5 excerpt also lists the files and symbols Phases 6 and 7 changed (from `workspace_changes`) for Phase 8 steps 3, 5, 6 and 7. The runner returns its *Structured Summary Contract* table; the orchestrator pastes it under the matching phase heading and acts on its `Status` field.
 
-**G2 data passthrough (Phase 2 → Phase 3/4):** When dispatching G2, the orchestrator MUST also paste Phase 2's `get_complexity_metrics` result (or a compact projection of it: list of `{ symbol, kind, cyclomatic }` entries sorted descending by cyclomatic score) into the subagent brief. Phase 3 and Phase 4 selection rules ("top-N by cyclomatic score") require this data — without it, the subagent falls back to alphabetical selection (functionally correct, less targeted). If G1 was skipped or its Phase 2 result was empty, paste an explicit `complexity: none` marker so the subagent knows to use the alphabetical fallback rather than ask.
+**Phase 2 data passthrough (RD2 → RD3, RD4):** When dispatching RD3 and RD4, the orchestrator MUST also paste Phase 2's `get_complexity_metrics` result (or a compact projection of it: list of `{ symbol, kind, cyclomatic }` entries sorted descending by cyclomatic score) into the subagent brief. Phase 3 and Phase 4 selection rules ("top-N by cyclomatic score") require this data — without it, the subagent falls back to alphabetical selection (functionally correct, less targeted). If RD2 failed or was skipped, or its Phase 2 result was empty, paste an explicit `complexity: none` marker so the subagent knows to use the alphabetical fallback rather than ask.
 
 **Completion gate (load-bearing — replaces the soft `skipped-budget` fallback):**
 
@@ -99,7 +99,7 @@ Any subagent that returns `skipped-budget`, `skipped-context`, `truncated`, or a
 
 When the SKILL receives `--single-agent`, skip this dispatch plan and run all phases in the orchestrator's own context. The operator has accepted the truncation tradeoff explicitly. The completion gate above still applies — `skipped-budget` markers must surface as P1 audit defects in the coverage summary, not get buried in the ledger.
 
-**MCP audit checkpoint:** Has the orchestrator decided which groups it will dispatch (default) or recorded `--single-agent` in the report header? Are subagent prompts ready to send with the workspaceId, report path, and per-group phase scopes?
+**MCP audit checkpoint:** Has the orchestrator decided which runner dispatches it will issue (default) or recorded `--single-agent` in the report header? Is each runner brief ready with `phase`, `repoRoot`, `workspaceId`, `solutionPath`, `reportPath` and the phase excerpt?
 
 ---
 
@@ -161,7 +161,7 @@ For each key type:
 14. `symbol_relationships`. v1.7+ auto-promotes a return-type-token caret to the enclosing member (`preferDeclaringMember=true` default). Point the locator at the return-type token of a known method and assert the result describes the **method**, not the type.
 15. `symbol_signature_help`. Auto-promotion applies; pass `preferDeclaringMember=false` once to confirm literal-token resolution still works when requested.
 16. `impact_analysis` on a refactor candidate. Also try `probe_position` at the same cursor to cross-check position resolution.
-17. `symbol_impact_sweep(metadataName | filePath+line+column)` — verify `references` / `nonExhaustiveSwitches` / `mapperCallsites` / `suggestedTasks` buckets. For properties (v1.18+) also expect `persistenceLayerFindings` with `To*`/`From*` mapper symmetry checks.
+17. `symbol_impact_sweep(metadataName | filePath+line+column)` — verify `references` / `switchExhaustivenessIssues` / `mapperCallsites` / `suggestedTasks` buckets. For properties (v1.18+) also expect `persistenceLayerFindings` with `To*`/`From*` mapper symmetry checks.
 
 **MCP audit checkpoint:** Does `find_implementations` return all concrete implementations? Are `find_references` and `find_consumers` consistent? Does `find_type_usages` categorize correctly? Do `callers_callees` match what you'd expect from reading code? Does `symbol_relationships` combine data correctly? Does `impact_analysis` produce a reasonable blast radius? Does `symbol_impact_sweep.references` match `find_references` on the same symbol? Does `probe_position` agree with the position your locator used?
 
@@ -178,9 +178,9 @@ For each:
 3. `analyze_control_flow` on the same range. **v1.8+:** for expression-bodied members the result is synthesized (`Succeeded=true, StartPointIsReachable=true, EndPointIsReachable=false`, one synthetic return at the arrow).
 4. `get_operations` on key expressions (assignments, invocations, conditionals).
 5. `get_syntax_tree` on the method's line range — cross-check against the IOperation view.
-6. `trace_exception_flow` on a `throw` site inside the method (or on a known `catch` that handles downstream throws). Verify the response walks the control-flow edges and locates the nearest `catch` (or confirms an unhandled-at-boundary exit); cross-check against `find_references` on the exception type.
+6. `trace_exception_flow(exceptionTypeMetadataName=<metadata name of an exception type the method throws or catches>)` — the tool takes an exception type, not a source position. Verify `catchSites` lists catch clauses whose declared type is assignable from the input (catches of a broader base type ranked after exact-type catches) and `throwSites` lists `throw new` sites of assignable types with `isUnhandledAtBoundary`; confirm the method's own `throw new` site or catch clause appears (bare `throw;` / `throw ex;` are not reported). Probe a non-default path with `projectName` or a small `maxResults` (it caps each list separately; `countOmitted` sums what both lists dropped). Cross-check the sites against `find_references` on the exception type.
 
-**MCP audit checkpoint:** Does `analyze_data_flow` identify variables correctly, including `Captured` / `CapturedInside` for lambdas? Does `analyze_control_flow` correctly detect unreachable code and synthesize expression-body results? Does `get_operations` produce a sensible tree? Does `trace_exception_flow` produce a coherent throw→catch path or a clear unhandled-at-boundary signal?
+**MCP audit checkpoint:** Does `analyze_data_flow` identify variables correctly, including `Captured` / `CapturedInside` for lambdas? Does `analyze_control_flow` correctly detect unreachable code and synthesize expression-body results? Does `get_operations` produce a sensible tree? Does `trace_exception_flow` return the catch and throw sites for the exception type, with `isUnhandledAtBoundary` set only on throws outside a `catch`?
 
 ---
 

@@ -18,7 +18,8 @@ A release is production-ready when all of the following are true:
 
 - Stable tools, prompts, and resources keep backward-compatible request and response shapes within a release line, except as Corrections And Security Removals allows.
 - Experimental entries may change faster and can be promoted, renamed, or removed in a future minor release.
-- Preview/apply token semantics are stable only within one running server instance and workspace version.
+- Preview/apply tokens from the solution-snapshot preview stores are stable only within one running server instance and workspace version.
+- Composite preview tokens (redeemed by `apply_composite`) are not bound to the workspace version, in memory or persisted: workspace lifecycle, target-file fingerprints ([ADR 0033](decisions/0033-composite-preview-source-fingerprints.md)) and the preview TTL govern them, and each token redeems once. With `ROSLYNMCP_PREVIEW_PERSIST_DIR` set, composite records are also written to disk, bound to the loaded solution path ([ADR 0032](decisions/0032-persisted-composite-token-workspace-identity.md)). Redemption by another server process is not yet a supported client contract: it awaits two-host evidence (`composite-token-cross-host-closeout` in `ai_docs/backlog.md`), and ADR 0033 records a residual window for edits made before the preview's snapshot.
 - Protocol-version-specific fields, methods, capabilities, and error codes must be selected from the
   negotiated or request-scoped protocol context. Product version is never a protocol-version proxy.
 - Correcting a non-conforming stable wire shape, or changing a stable error category or published
@@ -48,11 +49,11 @@ A release is production-ready when all of the following are true:
 
 ## Tool-Surface Consolidation
 
+- Planned preview/apply tool merges are retired ([ADR 0050](decisions/0050-retire-tool-surface-consolidation.md)); no consolidation is pending. A future proposal needs its own ADR under ADR 0009.
 - [ADR 0009](decisions/0009-tool-surface-policy.md) defines formatting, text-edit,
   code-transform, file-lifecycle, and project-file risk buckets for preview/apply families.
 - Consolidate apply routes only within one risk bucket; cross-bucket apply merges are prohibited.
-- Keep deprecated aliases callable for at least one released minor version, and remove them only in
-  the next major release with a migration note naming the canonical replacement.
+- No deprecated alias exists since 5.0.0 ([ADR 0011](decisions/0011-v5-major-release-contract.md)). If a future change introduces one, keep it callable for at least one released minor version, and remove it only in the next major release with a migration note naming the canonical replacement.
 
 ## SDK And Protocol Migration Records
 
@@ -87,9 +88,9 @@ The repo has **seven** files that hold a literal version string. All seven must 
 | 1 | `Directory.Build.props` | `<Version>` element | MSBuild master | Flows to `AssemblyVersion`, `FileVersion`, and `InformationalVersion` (via SourceLink) for every project that inherits the props. This is what `server_info` returns at runtime and what the MCP `initialize` handshake reports as `serverInfo.version` — `Program.cs` reads it via reflection, so the host code itself is never edited for a version bump. |
 | 2 | `.claude-plugin/plugin.json` | `"version"` | Claude Code plugin loader | Canonical for `/plugin update`. The Claude Code client uses this value to decide whether the cached install in `~/.claude/plugins/cache/.../<version>/` is stale. If you change code without bumping this, existing users will not see your changes (the install cache hash matches the recorded version). |
 | 3 | `.claude-plugin/marketplace.json` | `plugins[].version` | Marketplace catalog entry | Discovery/listing. Per the [Claude Code plugins reference](https://code.claude.com/docs/en/plugins-reference#metadata-fields), if both `plugin.json` and the marketplace entry set `version`, `plugin.json` wins. Keep them aligned anyway — drift here surfaces in the `/plugin` discover UI. |
-| 4 | `manifest.json` (repo root) | `"version"` | Legacy DXT-style manifest | Not read by Claude Code's plugin loader (which uses `.claude-plugin/plugin.json` per file #2). Kept for parity with other consumers / older tooling that still parses the DXT format. Bump it together with the others to avoid confusion. |
+| 4 | `manifest.json` (repo root) | `"version"` | Legacy DXT-style manifest | Not read by Claude Code's plugin loader (which uses `.claude-plugin/plugin.json` per file #2). Kept for parity with other consumers / older tooling that still parses the DXT format. Bump it together with the others to avoid confusion. Sets `tools_generated` / `prompts_generated` because the live surface is far larger than a static list; authoritative counts come from `server_info` / `roslyn://server/catalog`. |
 | 5 | `.claude-plugin/mcp.json` | `args[]` package token | Claude Code plugin launcher | Pins `dnx` to `Darylmcd.RoslynMcp@X.Y.Z`, keeping the plugin runtime aligned with its manifests. |
-| 6 | `.claude-plugin/server.json` | Top-level `"version"` AND `packages[0].version` | MCP Registry manifest | The `io.github.darylmcd/roslyn-mcp` registry entry. Both fields must move together — the top-level `version` is the manifest version; `packages[0].version` is the published NuGet package version. The drift check enforces both. |
+| 6 | `.claude-plugin/server.json` | Top-level `"version"` AND `packages[0].version` | MCP Registry manifest | The `io.github.sight-picture/roslyn-mcp` registry entry. Both fields must move together — the top-level `version` is the manifest version; `packages[0].version` is the published NuGet package version. The drift check enforces both. |
 | 7 | `CHANGELOG.md` | `## [X.Y.Z] - YYYY-MM-DD` header | Release notes anchor | The new section header for the release line. Must be added (not edited) — historical entries stay in place. |
 
 Locations that are **not** manual bumps (do not edit them):

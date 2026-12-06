@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace RoslynMcp.Tests.Skills;
@@ -7,7 +8,7 @@ namespace RoslynMcp.Tests.Skills;
 ///
 /// After the unify-audit-prompt-single-source refactor (PR #633), the canonical audit prompt is
 /// `skills/mcp-server-surface-test/prompts/full.md` (shipped), and its Phase 0.5 is the source of
-/// truth for the dispatch plan that hands log-heavy/read-side phases to `audit-phase-runner`
+/// truth for the dispatch plan that hands the runner-accepted read-side phases to `audit-phase-runner`
 /// subagents while keeping Phase 6 + every preview/apply chain in the orchestrator's context.
 ///
 /// The runtime subagent boundary is client-host behavior, not something the MSTest suite can
@@ -32,14 +33,12 @@ public sealed class AuditPhaseRunnerHandoffTests
     [TestMethod]
     public void Prompt_DispatchesViaAuditPhaseRunner()
     {
-        // The canonical audit prompt's Phase 0.5 establishes the subagent dispatch plan. The dispatch
-        // is the only way the --full tier achieves 250+ tool-call coverage without burning a single
-        // agent's context window.
+        // Phase 0.5 hands read-side phases to the runner so their output stays out of the orchestrator's context.
         var prompt = File.ReadAllText(ResolveFullPromptPath());
 
         StringAssert.Contains(prompt, "audit-phase-runner");
         StringAssert.Contains(prompt, "Phase 0.5: Subagent dispatch plan");
-        StringAssert.Contains(prompt, "Subagent dispatch groups");
+        StringAssert.Contains(prompt, "Runner dispatches");
     }
 
     [TestMethod]
@@ -66,32 +65,98 @@ public sealed class AuditPhaseRunnerHandoffTests
     }
 
     [TestMethod]
-    public void PromptAndRunner_AgreeOnDelegatedPhaseSet()
+    public void PromptDispatches_MatchRunnerAllowedPhasesExactly()
     {
-        // The runner agent declares the contract: phase parameter is one of `1`, `2`, `3`, `4`, `8`, or `8b`.
-        // The canonical prompt's Phase 0.5 dispatch plan must include those phase numbers somewhere
-        // in its group tables so the two files stay in sync. Phase 3 (deep symbol analysis) and
-        // Phase 4 (flow analysis) were added in the surface-test-subagent-symbol-selection-must-be-autonomous
-        // initiative so G2 subagents have a codified phase listing and selection rule.
-        var prompt = File.ReadAllText(ResolveFullPromptPath());
-        var runner = File.ReadAllText(ResolveRunnerPath());
+        // Guards surface-test-prompt-drift-and-apply-dispatch: the prompt dispatched Phase 6 and other
+        // phases the runner refuses. Both prompt surfaces must dispatch exactly the runner's allowed
+        // `phase` values, one call each, under the same RD ids.
+        var allowed = RunnerAllowedPhases();
+        var setup = ParseDispatches(
+            Slice(File.ReadAllText(ResolveSetupPromptPath()), "**Runner dispatches", "**Dispatch contract"), SetupDispatchRow);
+        var full = ParseDispatches(
+            Slice(File.ReadAllText(ResolveFullPromptPath()), "### Phase 0.5", "### Phase 1:"), FullDispatchItem);
 
-        StringAssert.Contains(runner, "one of `1`, `2`, `3`, `4`, `8`, or `8b`");
+        CollectionAssert.AreEquivalent(new[] { "1", "2", "3", "4", "8", "8b" }, allowed.ToList(),
+            "the runner's allowed phase list changed: re-derive which phases the prompts may dispatch");
+        CollectionAssert.AreEquivalent(allowed, setup.Select(d => d.Phase).ToList(),
+            "setup-and-analysis.md runner dispatch phases differ from the runner's allowed phases");
+        CollectionAssert.AreEquivalent(setup.Select(d => $"{d.Id}={d.Phase}").ToList(), full.Select(d => $"{d.Id}={d.Phase}").ToList(),
+            "full.md Phase 0.5 dispatch list differs from the setup-and-analysis.md runner dispatch table");
+    }
 
-        // Each of these phase numbers must appear in the prompt's dispatch plan section. We don't
-        // pin exact group placement because Phase 0.5 may legitimately re-group phases across
-        // refactors; what we care about is that the runner-delegated phases stay accounted for.
-        // The dispatch plan section starts at "### Phase 0.5" and is bounded by the next "### Phase 1".
-        var dispatchPlanStart = prompt.IndexOf("### Phase 0.5", StringComparison.Ordinal);
-        var dispatchPlanEnd = prompt.IndexOf("### Phase 1:", StringComparison.Ordinal);
-        Assert.IsTrue(dispatchPlanStart >= 0, "Phase 0.5 section not found in full.md");
-        Assert.IsTrue(dispatchPlanEnd > dispatchPlanStart, "Phase 1 section not found after Phase 0.5 in full.md");
-        var dispatchPlan = prompt[dispatchPlanStart..dispatchPlanEnd];
-
-        foreach (var phase in new[] { "1, 2", "3, 4", "7, 8, 8b" })
+    [TestMethod]
+    public void DispatchTable_KeepsWorkspaceLifecycleAndWriterProbesInline()
+    {
+        // Phase 8 step 1 reloads the workspace and 8b.3-8b.6 apply, write or close the workspace:
+        // the runner forbids all of them, so the table must leave them with the orchestrator.
+        var table = Slice(File.ReadAllText(ResolveSetupPromptPath()), "**Runner dispatches", "**Dispatch contract");
+        StringAssert.Contains(DispatchRow(table, "8"), "`workspace_reload`");
+        foreach (var step in new[] { "8b.3", "8b.4", "8b.5", "8b.6" })
         {
-            StringAssert.Contains(dispatchPlan, phase);
+            StringAssert.Contains(DispatchRow(table, "8b"), step);
         }
+    }
+
+    [TestMethod]
+    public void DispatchContract_NamesEveryRunnerInput()
+    {
+        var brief = Slice(File.ReadAllText(ResolveSetupPromptPath()), "**Dispatch contract", "data passthrough");
+        foreach (var input in RunnerInputs())
+        {
+            StringAssert.Contains(brief, $"`{input}`", $"dispatch contract omits runner input `{input}`");
+        }
+    }
+
+    private static readonly Regex SetupDispatchRow = new(@"^\| (RD\d+) \| `([^`]+)` \|", RegexOptions.Multiline);
+    private static readonly Regex FullDispatchItem = new(@"^- \*\*(RD\d+)\*\* — runner `phase` `([^`]+)`", RegexOptions.Multiline);
+
+    private static List<(string Id, string Phase)> ParseDispatches(string section, Regex pattern)
+    {
+        var dispatches = pattern.Matches(section).Select(m => (m.Groups[1].Value, m.Groups[2].Value)).ToList();
+        Assert.IsTrue(dispatches.Count > 0, $"no runner dispatches matched {pattern}");
+        Assert.AreEqual(dispatches.Count, dispatches.Select(d => d.Item1).Distinct().Count(), "duplicate dispatch id");
+        return dispatches;
+    }
+
+    private static string DispatchRow(string table, string phase)
+    {
+        var rows = Regex.Matches(table, $@"^\| RD\d+ \| `{Regex.Escape(phase)}` \|.*$", RegexOptions.Multiline);
+        Assert.AreEqual(1, rows.Count, $"expected one dispatch row for phase {phase}");
+        return rows[0].Value;
+    }
+
+    private static List<string> RunnerAllowedPhases()
+    {
+        var bullet = Regex.Match(File.ReadAllText(ResolveRunnerPath()), @"^- `phase` — one of (?<list>.+)$", RegexOptions.Multiline);
+        Assert.IsTrue(bullet.Success, "runner Input Contract has no `phase` bullet");
+        var phases = Regex.Matches(bullet.Groups["list"].Value, "`([^`]+)`").Select(m => m.Groups[1].Value).ToList();
+        Assert.IsTrue(phases.Count > 0, "runner `phase` bullet lists no phases");
+        return phases;
+    }
+
+    private static List<string> RunnerInputs()
+    {
+        var contract = Slice(File.ReadAllText(ResolveRunnerPath()), "## Input Contract", "## Allowed Phases");
+        var inputs = Regex.Matches(contract, @"^- `([A-Za-z]+)` —", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToList();
+        Assert.IsTrue(inputs.Count > 0, "runner Input Contract lists no inputs");
+        return inputs;
+    }
+
+    private static string Slice(string text, string startMarker, string endMarker)
+    {
+        var start = text.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.IsTrue(start >= 0, $"marker not found: {startMarker}");
+        Assert.AreEqual(start, text.LastIndexOf(startMarker, StringComparison.Ordinal), $"marker not unique: {startMarker}");
+        var end = text.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+        Assert.IsTrue(end > start, $"marker not found after {startMarker}: {endMarker}");
+        Assert.AreEqual(end, text.LastIndexOf(endMarker, StringComparison.Ordinal), $"marker not unique: {endMarker}");
+        return text[start..end];
+    }
+
+    private static string ResolveSetupPromptPath()
+    {
+        var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        return Path.Combine(repoRoot, "skills", "mcp-server-surface-test", "prompts", "phases", "setup-and-analysis.md");
     }
 
     [TestMethod]

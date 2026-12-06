@@ -8,7 +8,7 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 
 /// <summary>
 /// workspace-auto-load-on-demand: discovers the single solution/project a read-only tool call
-/// implies, so <see cref="StructuredCallToolFilter"/> can auto-load it when <c>workspaceId</c>
+/// implies, so <see cref="StructuredWorkspaceResolver"/> can auto-load it when <c>workspaceId</c>
 /// is omitted and no workspace is loaded. Two strategies, file-anchored first:
 /// <list type="number">
 ///   <item><b>File-anchored</b> — if the call carries a <c>filePath</c>-like argument, walk up

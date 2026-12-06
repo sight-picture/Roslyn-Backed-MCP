@@ -67,9 +67,10 @@ public sealed class PreviewTokenStaleAcrossAutoReloadTests
         Assert.IsNull(store.PeekWorkspaceId(token),
             "test setup precondition: token must be invalidated by the version bump before the dispatch call");
 
-        // Route through the same harness production code uses for tool error formatting.
+        // Route through the test harness that mirrors production error formatting.
         // The dispatch helper throws PreviewTokenStaleException; the harness classifies and
-        // serializes the envelope exactly as StructuredCallToolFilter does on the real path.
+        // serializes the envelope with the same ToolErrorHandler classifier and formatter that
+        // StructuredResultProjector uses on the real path.
         var envelope = await ToolExecutionTestHarness.RunAsync(
             "scaffold_test_apply",
             () => ToolDispatch.ApplyByTokenAsync<UnusedDto>(

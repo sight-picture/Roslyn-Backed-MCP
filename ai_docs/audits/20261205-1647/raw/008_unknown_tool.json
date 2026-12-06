@@ -1,0 +1,41 @@
+{
+  "method": "tools/call",
+  "sent": {
+    "jsonrpc": "2.0",
+    "id": 8,
+    "method": "tools/call",
+    "params": {
+      "name": "definitely_not_a_roslyn_tool_xyz",
+      "arguments": {},
+      "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {
+          "name": "mcp-surface-audit-harness",
+          "version": "1.0.0"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  },
+  "response": {
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\r\n  \"error\": true,\r\n  \"category\": \"InternalError\",\r\n  \"tool\": \"definitely_not_a_roslyn_tool_xyz\",\r\n  \"message\": \"An unexpected internal error occurred. Retry once; if the failure repeats, report the correlation ID to the server operator.\",\r\n  \"correlationId\": \"852d23fb08c14c39990049e9e3fa3f5e\",\r\n  \"_meta\": {\r\n    \"queuedMs\": 0,\r\n    \"heldMs\": 0,\r\n    \"elapsedMs\": 13\r\n  }\r\n}"
+        }
+      ],
+      "isError": true,
+      "resultType": "complete",
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "roslyn-mcp",
+          "title": "Roslyn MCP Server",
+          "version": "5.2.0.0"
+        }
+      }
+    },
+    "id": 8,
+    "jsonrpc": "2.0"
+  }
+}
