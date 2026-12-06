@@ -4,7 +4,7 @@
 - **Deciders:** repository maintainers
 - **Scope:** public MCP tool consolidation, preview/apply routing, and deprecated tool aliases
 - **Supersedes:** nothing
-- **Superseded by:** nothing
+- **Superseded by:** nothing; planned consolidation is retired and Decisions 4-5 apply only to a future alias, per [ADR 0050](0050-retire-tool-surface-consolidation.md)
 
 ## Context
 
@@ -60,7 +60,7 @@ the changelog records the old name, canonical name, and any request or result di
 ## Consequences
 
 - Tool-count reduction is subordinate to mutation-boundary correctness.
-- Alias registries and catalog metadata must make deprecation age and canonical ownership auditable.
+- If a future change reintroduces an alias, its registry and catalog metadata must make deprecation age and canonical ownership auditable.
 - Cross-bucket composite workflows retain distinct child previews and applies.
 - Future consolidation PRs cite this decision and identify their bucket before changing a public
   tool or token route.
@@ -69,9 +69,13 @@ the changelog records the old name, canonical name, and any request or result di
 
 - `eng/verify-ai-docs.ps1` verifies this decision, its required bucket/lifecycle statements, and the
   release-policy cross-reference.
-- Surface and alias tests verify callable deprecated routes and canonical replacement notices.
+- `AliasRemovalTests` verify that the four aliases removed at 5.0.0 stay absent from every discovery surface ([ADR 0011](0011-v5-major-release-contract.md)); a future alias needs tests for its callable deprecated route and canonical replacement notice.
 - Preview/apply provenance tests verify that unrelated token kinds are rejected before mutation.
 - The complete release gate and hosted `validate` aggregate remain required.
+
+## Amendment (2026-12-05)
+
+[ADR 0050](0050-retire-tool-surface-consolidation.md) retires the planned consolidation. No alias exists since 5.0.0. Decisions 1-5 and the risk-bucket table remain the rule for any future proposal; the alias bullets under Consequences and Validation were reworded to match.
 
 ## References
 

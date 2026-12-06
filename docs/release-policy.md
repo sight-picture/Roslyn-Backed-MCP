@@ -48,11 +48,11 @@ A release is production-ready when all of the following are true:
 
 ## Tool-Surface Consolidation
 
+- Planned preview/apply tool merges are retired ([ADR 0050](decisions/0050-retire-tool-surface-consolidation.md)); no consolidation is pending. A future proposal needs its own ADR under ADR 0009.
 - [ADR 0009](decisions/0009-tool-surface-policy.md) defines formatting, text-edit,
   code-transform, file-lifecycle, and project-file risk buckets for preview/apply families.
 - Consolidate apply routes only within one risk bucket; cross-bucket apply merges are prohibited.
-- Keep deprecated aliases callable for at least one released minor version, and remove them only in
-  the next major release with a migration note naming the canonical replacement.
+- No deprecated alias exists since 5.0.0 ([ADR 0011](decisions/0011-v5-major-release-contract.md)). If a future change introduces one, keep it callable for at least one released minor version, and remove it only in the next major release with a migration note naming the canonical replacement.
 
 ## SDK And Protocol Migration Records
 
