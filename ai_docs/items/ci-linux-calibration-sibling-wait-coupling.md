@@ -29,3 +29,7 @@
 - PR 2135 raised the sibling count on the code route from four to five; the mechanism predates it.
 - Raised from Low to Medium on 2026-11-17: the failure was observed once in the first two runs of the five-leg topology, and it turned a required check red for a cause unrelated to the change under test.
 - The policy-docs route is not exposed: since 2026-11-17 it is one unsharded leg that skips calibration (`CI_POLICY.md` § Docs Route Test Selection).
+
+## Notes
+
+2026-12-05 run 47480794673 (head 49c09f4e, attempt 1) is another failed-sibling instance: linux-5-of-5 failed in Validate AI docs before its calibration build, and linux-1..4-of-5 each failed in Resolve Linux shard build times (throw at eng/resolve-linux-shard-build-times.ps1:79), so no other Linux leg reported test results.

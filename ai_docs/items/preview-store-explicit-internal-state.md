@@ -38,3 +38,5 @@
 ## Notes
 
 2026-11-17 source sweep at c705e2e1. Include callers of SolutionDiffHelper.cs:118 that convert capped per-file output to plain text before storing a preview. Cross-project and same-project interface extraction use this path. Qualify matching stable consumers before changing shared token safety behavior.
+
+2026-12-06 closeout re-derive at bae0f4e6: the change-signature add/remove/reorder producer now stores at src/RoslynMcp.Roslyn/Services/ChangeSignatureService.cs:428 (untyped Store, no PreviewKind, so ToolDispatch treats it as Unspecified/permissive); the Evidence line citing :524 is stale. This row already owns it (producer provenance at every in-tree producer); no separate row filed. op=rename tokens are typed SymbolRename via RefactoringService and are not affected.
