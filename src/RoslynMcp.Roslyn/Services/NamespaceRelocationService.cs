@@ -145,12 +145,13 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var finalDestination = updatedSolution.GetDocument(destinationDocument.Id)
             ?? throw InvalidOperationErrors.Internal("The projected destination document is unavailable.");
         var finalRoot = await finalDestination.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-        if (finalRoot?.GetAnnotatedNodes(tracking.Declaration).SingleOrDefault() is { } movedDeclaration)
-        {
-            await MovedTypeDestinationIdentity.EnsureAvailableAsync(sourceProject, finalDestination,
-                NamespaceMemberClassifier.GetTypeLikeIdentifier(movedDeclaration).Span,
-                updatedSolution, typeDecl, ct).ConfigureAwait(false);
-        }
+        // The destination collision check must always run; a lost tracking annotation is a defect.
+        var movedDeclarations = finalRoot?.GetAnnotatedNodes(tracking.Declaration).ToArray() ?? [];
+        if (movedDeclarations.Length != 1)
+            throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+        await MovedTypeDestinationIdentity.EnsureAvailableAsync(sourceProject, finalDestination,
+            NamespaceMemberClassifier.GetTypeLikeIdentifier(movedDeclarations[0]).Span,
+            updatedSolution, typeDecl, ct).ConfigureAwait(false);
 
         if (consumerUpdates.FallbackKeptOldUsingFiles.Count > 0)
         {
