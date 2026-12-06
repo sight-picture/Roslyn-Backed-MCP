@@ -992,6 +992,32 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
     }
 
     /// <summary>
+    /// A document that never spells the moved type or the old namespace can still depend on it
+    /// through a global import in another file. Here an extension method of the moved class is
+    /// reached only through <c>global using Old;</c>, which goes away with the old namespace, so
+    /// the extension's caller must be repaired too.
+    /// </summary>
+    [TestMethod]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_ThroughAnotherFilesGlobalImport()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, _, _, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public static class Selected { public static int Twice(this int value) => value * 2; }",
+            "global using Old;\n",
+            otherFile: ("SampleLib", "public class UsesExtension { public int Value = 1.Twice(); }\n"));
+
+        var model = await RelocationModelAsync(modified, "OtherDeclaration.cs");
+        var root = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync();
+        CollectionAssert.Contains(root.Usings.Select(directive => directive.NamespaceOrType.ToString()).ToArray(), "New");
+        var call = root.DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+        var method = (IMethodSymbol)model.GetSymbolInfo(call).Symbol!;
+        AssertTypeBinding(method.ReducedFrom!.ContainingType, model.Compilation, "New.Selected");
+        var consumer = await RelocationModelAsync(modified, "Consumer.cs");
+        var errors = await CompileErrorsInAsync(modified, destinationPath, model.SyntaxTree.FilePath, consumer.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+    }
+
+    /// <summary>
     /// A consumer that sees the old namespace only through another file's
     /// <c>global using Dep::Old;</c> has no <c>extern alias Dep</c> of its own, so a
     /// <c>Dep::New.Selected</c> qualifier cannot bind there. The repair belongs to the owning

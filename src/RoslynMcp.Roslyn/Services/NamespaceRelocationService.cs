@@ -571,20 +571,42 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 .Append(source.Project.Id).ToHashSet();
             var documents = original.Projects.Where(project => project.Language == LanguageNames.CSharp)
                 .SelectMany(project => project.Documents).Where(document => document.FilePath is not null).ToArray();
-            var consumerPaths = documents.Where(document => consumers.Contains(document.Project.Id))
-                .Select(document => document.FilePath!).ToHashSet(FileSystemPath.Comparer);
-            foreach (var document in documents.Where(document => consumerPaths.Contains(document.FilePath!)))
+            // Bind only documents that can reference the moved type: those that spell its name,
+            // its attribute short name or the old namespace's last segment, together with every
+            // linked view of a captured file. A captured global import or alias reaches every
+            // document of its project, so that project is captured whole.
+            var views = documents.ToLookup(document => document.FilePath!, FileSystemPath.Comparer);
+            var pending = new Queue<Document>();
+            var queued = new HashSet<DocumentId>();
+            void Enqueue(Document document)
+            {
+                foreach (var view in views[document.FilePath!])
+                {
+                    if (queued.Add(view.Id))
+                        pending.Enqueue(view);
+                }
+            }
+            foreach (var document in documents.Where(document => consumers.Contains(document.Project.Id)))
             {
                 ct.ThrowIfCancellationRequested();
-                if (document.FilePath is null ||
-                    await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is not CompilationUnitSyntax root)
+                if (document.Id == source.Id ||
+                    (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is { } candidate && bindings.MaySpellReference(candidate)))
                 {
-                    continue;
+                    Enqueue(document);
                 }
+            }
+
+            var wholeProjects = new HashSet<ProjectId>();
+            while (pending.TryDequeue(out var document))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is not CompilationUnitSyntax root)
+                    continue;
 
                 var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
                     ?? throw InvalidOperationErrors.Internal("The consumer semantic model is unavailable.");
                 var captured = new DocumentBindings([], [], [], []);
+                var tracksGlobalImport = false;
                 var annotations = new Dictionary<SyntaxNode, List<SyntaxAnnotation>>();
                 var trackedImports = new HashSet<UsingDirectiveSyntax>();
                 SyntaxAnnotation Track(SyntaxNode node, SyntaxAnnotation? existing = null)
@@ -608,6 +630,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     {
                         captured.OldImports.Add(new OldImport(Track(import, bindings.ImportMarker(document.Id, import)),
                             NamespaceContributors(imported), ExternQualifier(import.NamespaceOrType, model, ct)));
+                        tracksGlobalImport |= import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
                     }
 
                     if (!IsLookup(node))
@@ -637,7 +660,10 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         captured.References.Add(new Reference(Track(node), externAlias,
                             shortReference, aliasTarget, IsExpressionName(node), importOwner));
                         if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
+                        {
                             trackedImports.Add(directive);
+                            tracksGlobalImport |= directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
+                        }
                     }
 
                     if (bindings.BindingIdentity(symbol, projected: false) is { } identity)
@@ -669,6 +695,11 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 }
 
                 bindings._documents.Add(document.Id, captured);
+                if (tracksGlobalImport && wholeProjects.Add(document.Project.Id))
+                {
+                    foreach (var sibling in documents.Where(item => item.Project.Id == document.Project.Id))
+                        Enqueue(sibling);
+                }
                 if (annotations.Count == 0)
                     continue;
                 var tracked = root.ReplaceNodes(annotations.Keys, (originalNode, rewritten) =>
@@ -1398,6 +1429,21 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     : NamespaceNameIdentity.Of(selectedType.ContainingNamespace)) &&
                 definition.DeclaringSyntaxReferences.Any(reference => FileSystemPath.Comparer.Equals(
                     reference.SyntaxTree.FilePath, projected ? _destinationPath : sourceDocument.FilePath));
+        }
+
+        // Syntactic pre-filter for the semantic capture. A reference to the moved type spells its
+        // name (or attribute short name) or reaches it through an import that names the old
+        // namespace; an alias declared elsewhere is global and captures its whole project.
+        private bool MaySpellReference(SyntaxNode root)
+        {
+            const string attributeSuffix = "Attribute";
+            var name = selectedType.Name;
+            var shortName = name.Length > attributeSuffix.Length && name.EndsWith(attributeSuffix, StringComparison.Ordinal)
+                ? name[..^attributeSuffix.Length]
+                : null;
+            var lastSegment = _sourceNamespace[^1];
+            return root.DescendantTokens(descendIntoTrivia: true).Any(token => token.IsKind(SyntaxKind.IdentifierToken) &&
+                (token.ValueText == name || token.ValueText == shortName || token.ValueText == lastSegment));
         }
 
         private bool IsOldNamespace(INamespaceSymbol symbol)
