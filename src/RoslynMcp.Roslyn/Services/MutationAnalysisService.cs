@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -311,7 +312,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         if (symbol is not INamedTypeSymbol namedType) return null;
 
         var compilation = await ResolveContainingCompilationAsync(workspaceId, solution, namedType, ct).ConfigureAwait(false);
-        var candidates = GetMutationCandidates(namedType, compilation);
+        var candidates = GetMutationCandidates(namedType, compilation, ct);
 
         if (candidates.Length == 0)
         {
@@ -328,8 +329,14 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         INamedTypeSymbol namedType,
         CancellationToken ct)
     {
-        // Get the compilation that defines the type so the side-effect classifier can read
-        // semantic models against the same compilation as the symbol.
+        // A name lookup can return a retargeted symbol from a referencing project.
+        // The declaration tree identifies the project that owns the method bodies.
+        var declarationTree = namedType.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree;
+        if (declarationTree is not null && solution.GetDocument(declarationTree) is { Project: var declaringProject })
+        {
+            return await _compilationCache.GetCompilationAsync(workspaceId, declaringProject, ct).ConfigureAwait(false);
+        }
+
         foreach (var project in solution.Projects)
         {
             var projectCompilation = await _compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
@@ -347,14 +354,15 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         return null;
     }
 
-    private static MutationCandidate[] GetMutationCandidates(INamedTypeSymbol namedType, Compilation? compilation)
+    private static MutationCandidate[] GetMutationCandidates(
+        INamedTypeSymbol namedType, Compilation? compilation, CancellationToken ct)
     {
         // Filter to mutating members up front so we can fan out the expensive
         // SymbolFinder.FindReferencesAsync calls in parallel while preserving declaration order.
         // Each candidate carries its computed scope list so we don't recompute it inside the parallel
         // member tasks.
         return namedType.GetMembers()
-            .Select(member => new MutationCandidate(member, ClassifyMutationScopes(member, namedType, compilation)))
+            .Select(member => new MutationCandidate(member, ClassifyMutationScopes(member, compilation, ct)))
             .Where(candidate => candidate.Scopes is not null && candidate.Scopes.Count > 0)
             .ToArray();
     }
@@ -523,7 +531,6 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             Summary: summary);
     }
 
-    private sealed record MethodMutationAnalysisContext(SyntaxTree SourceTree, SyntaxNode MethodNode);
 
     private sealed record MutationCandidate(ISymbol Member, IReadOnlyList<string>? Scopes);
 
@@ -654,16 +661,14 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
     /// (calls into the catalogued side-effect APIs). A method performing compound mutations
     /// (e.g. both <c>IO</c> and <c>CollectionWrite</c>) returns every applicable scope.
     ///
-    /// Side-effect detection requires a <see cref="SemanticModel"/> for the method body. When
-    /// none is available (e.g. method has no source location), only the field-write and
-    /// collection-write heuristics run.
+    /// Body scopes require a semantic model for the source declaration.
     /// </summary>
-    private static IReadOnlyList<string>? ClassifyMutationScopes(ISymbol member, INamedTypeSymbol containingType, Compilation? compilation)
+    private static IReadOnlyList<string>? ClassifyMutationScopes(
+        ISymbol member, Compilation? compilation, CancellationToken ct)
     {
         if (member.IsStatic) return null;
-        if (member.DeclaredAccessibility == Accessibility.Private) return null;
 
-        if (TryClassifyPropertyMutationScopes(member, out var propertyScopes))
+        if (member.DeclaredAccessibility != Accessibility.Private && TryClassifyPropertyMutationScopes(member, out var propertyScopes))
         {
             return propertyScopes;
         }
@@ -674,7 +679,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             return null;
         }
 
-        return ClassifyMethodMutationScopes(method, containingType, compilation);
+        return ClassifyMethodMutationScopes(method, compilation, ct);
     }
 
     private static bool TryClassifyPropertyMutationScopes(ISymbol member, out IReadOnlyList<string>? scopes)
@@ -693,76 +698,54 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
     }
 
     private static IReadOnlyList<string>? ClassifyMethodMutationScopes(
-        IMethodSymbol method,
-        INamedTypeSymbol containingType,
-        Compilation? compilation)
+        IMethodSymbol method, Compilation? compilation, CancellationToken ct)
     {
-        // Naming convention is checked first because it doesn't require a syntax tree.
         var byName = IsMutatingByName(method);
-        var analysisContext = TryCreateMethodMutationAnalysisContext(method);
-        if (analysisContext is null)
+        var bodySymbol = method.PartialImplementationPart ?? method;
+        var declaration = bodySymbol.DeclaringSyntaxReferences.FirstOrDefault();
+        if (compilation is null || declaration is null || !compilation.ContainsSyntaxTree(declaration.SyntaxTree))
         {
             return byName ? new[] { SideEffectClassifier.Scopes.FieldWrite } : null;
         }
 
-        // Accumulate every applicable scope across the three independent dimensions:
-        //   1. Side-effect APIs (IO/Network/Process/Database) — highest-severity-wins inside
-        //      SideEffectClassifier, but here it sits alongside the field/collection signals.
-        //   2. Instance field assignment (FieldWrite).
-        //   3. Mutating collection call / indexer-write (CollectionWrite).
-        // Pre-fix this method returned at the first hit, masking compound mutations such as
-        // a method that performs both `_dict.TryAdd(...)` and `File.WriteAllText(...)`.
-        var scopes = new List<string>();
+        var methodNode = declaration.GetSyntax(ct);
+        var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+        var directOnly = method.DeclaredAccessibility == Accessibility.Private;
+        var (fieldWrite, collectionWrite) =
+            model.GetOperation(methodNode, ct) is { } body &&
+            model.GetDeclaredSymbol(methodNode, ct) is IMethodSymbol sourceMethod
+                ? ClassifyStateWrites(body, sourceMethod.ContainingType, directOnly, ct)
+                : (false, false);
+        if (directOnly && !fieldWrite && !collectionWrite)
+        {
+            return null;
+        }
 
-        var sideEffectScope = TryClassifyMethodSideEffects(compilation, analysisContext.SourceTree, analysisContext.MethodNode);
+        var syntax = directOnly
+            ? methodNode.DescendantNodes(node => !IsDeferredBody(node))
+            : methodNode.DescendantNodes();
+        var sideEffectScope = SideEffectClassifier.ClassifyMethodSideEffects(syntax, model, ct);
+        var scopes = new List<string>();
         if (sideEffectScope is not null)
         {
             scopes.Add(sideEffectScope);
         }
 
-        if (HasInstanceFieldAssignment(analysisContext.MethodNode, containingType))
+        if (fieldWrite)
         {
             scopes.Add(SideEffectClassifier.Scopes.FieldWrite);
         }
 
-        if (HasMutatingCollectionCall(analysisContext.MethodNode))
+        if (collectionWrite)
         {
             scopes.Add(SideEffectClassifier.Scopes.CollectionWrite);
         }
 
-        if (scopes.Count == 0)
-        {
-            return byName ? new[] { SideEffectClassifier.Scopes.FieldWrite } : null;
-        }
-
-        return scopes;
+        return scopes.Count > 0 ? scopes : byName ? new[] { SideEffectClassifier.Scopes.FieldWrite } : null;
     }
 
-    private static MethodMutationAnalysisContext? TryCreateMethodMutationAnalysisContext(IMethodSymbol method)
-    {
-        var location = method.Locations.FirstOrDefault(l => l.IsInSource);
-        if (location?.SourceTree is null)
-        {
-            return null;
-        }
-
-        var methodNode = location.SourceTree.GetRoot().FindNode(location.SourceSpan);
-        return new MethodMutationAnalysisContext(location.SourceTree, methodNode);
-    }
-
-    private static string? TryClassifyMethodSideEffects(
-        Compilation? compilation,
-        SyntaxTree sourceTree,
-        SyntaxNode methodNode)
-    {
-        if (compilation is null)
-        {
-            return null;
-        }
-
-        var model = compilation.GetSemanticModel(sourceTree);
-        return SideEffectClassifier.ClassifyMethodSideEffects(methodNode, model, CancellationToken.None);
-    }
+    private static bool IsDeferredBody(SyntaxNode node)
+        => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax;
 
     /// <summary>
     /// Public API surface often mutates via Add*/Set*/Remove*/Clear* without obvious field
@@ -781,59 +764,282 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             || method.Name.StartsWith("Insert", StringComparison.Ordinal);
     }
 
-    private static bool HasInstanceFieldAssignment(SyntaxNode methodNode, INamedTypeSymbol containingType)
+    private static (bool FieldWrite, bool CollectionWrite) ClassifyStateWrites(
+        IOperation body, INamedTypeSymbol containingType, bool directOnly, CancellationToken ct)
     {
-        return methodNode.DescendantNodes()
-            .OfType<AssignmentExpressionSyntax>()
-            .Any(a =>
-            {
-                var left = a.Left;
-                if (left is MemberAccessExpressionSyntax memberAccess)
-                {
-                    return memberAccess.Expression is ThisExpressionSyntax ||
-                           (memberAccess.Expression is IdentifierNameSyntax &&
-                            IsInstanceMember(memberAccess.Name.Identifier.Text, containingType));
-                }
-                if (left is IdentifierNameSyntax ident)
-                    return IsInstanceMember(ident.Identifier.Text, containingType);
-                return false;
-            });
-    }
+        var initializers = new Dictionary<ILocalSymbol, IOperation>(SymbolEqualityComparer.Default);
+        var reboundLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        var writes = new List<IOperation>();
+        var collectionReceivers = new List<(IOperation Receiver, bool FrameworkMutator)>();
 
-    private static bool HasMutatingCollectionCall(SyntaxNode methodNode)
-    {
-        foreach (var descendant in methodNode.DescendantNodes())
+        foreach (var operation in body.DescendantsAndSelf())
         {
-            // find-type-mutations-undercounts-lifecycle-writes: recognize the full family of
-            // collection-mutation APIs used by ConcurrentDictionary / ConcurrentBag / ConcurrentQueue /
-            // ConcurrentStack / Channel / HashSet / Stack / Queue, not just the List<T> surface.
-            // WorkspaceManager.LoadAsync / Close mutate `_sessions` via TryAdd / TryRemove — without
-            // these names in the list they were invisible to find_type_mutations even though they
-            // are the canonical lifecycle mutators.
-            if (descendant is InvocationExpressionSyntax inv &&
-                inv.Expression is MemberAccessExpressionSyntax access &&
-                access.Name.Identifier.Text is "Add" or "Remove" or "Clear" or "Insert"
-                    or "RemoveAt" or "AddRange" or "RemoveAll"
-                    or "TryAdd" or "TryRemove" or "TryUpdate" or "AddOrUpdate" or "GetOrAdd"
-                    or "Push" or "Pop" or "TryPop"
-                    or "Enqueue" or "Dequeue" or "TryDequeue"
-                    or "Set" or "SetItem" or "Replace" or "Swap"
-                    or "ExceptWith" or "IntersectWith" or "SymmetricExceptWith" or "UnionWith")
+            ct.ThrowIfCancellationRequested();
+            if (operation is IVariableDeclaratorOperation
+                { Symbol: { Type.IsReferenceType: true, RefKind: RefKind.None } local, Initializer.Value: { } initializer })
             {
-                return true;
+                initializers.Add(local, initializer);
             }
 
-            // Indexer-write: `_field[key] = value` or `this[key] = value`. ElementAccessExpression
-            // on the left side of an assignment is a collection write that HasInstanceFieldAssignment
-            // does not cover (it only matches MemberAccess and bare-identifier LHS).
-            if (descendant is AssignmentExpressionSyntax assign &&
-                assign.Left is ElementAccessExpressionSyntax)
+            // A nested body may rebind a captured alias even when its writes are attributed separately.
+            if (operation is ILocalReferenceOperation localReference && IsRefExpression(operation.Syntax))
+            {
+                reboundLocals.Add(localReference.Local);
+            }
+
+            var writtenTarget = operation switch
+            {
+                IAssignmentOperation assignment => assignment.Target,
+                IIncrementOrDecrementOperation increment => increment.Target,
+                IEventAssignmentOperation subscription => subscription.EventReference,
+                IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } argument => argument.Value,
+                _ => null,
+            };
+            if (writtenTarget is not null)
+            {
+                var attributeHere = operation is not IArgumentOperation && IsAttributedHere(operation);
+                foreach (var target in GetStoreTargets(writtenTarget))
+                {
+                    if (target is ILocalReferenceOperation targetLocal)
+                    {
+                        reboundLocals.Add(targetLocal.Local);
+                    }
+
+                    if (attributeHere)
+                    {
+                        writes.Add(target);
+                    }
+                }
+            }
+
+            if (operation is IInvocationOperation invocation &&
+                (IsCollectionMutator(invocation.TargetMethod.Name) || invocation.TargetMethod.ReducedFrom is not null))
+            {
+                var receiver = GetInvocationReceiver(invocation);
+                if (invocation.TargetMethod.ReducedFrom?.Parameters.FirstOrDefault()?.RefKind == RefKind.Ref &&
+                    receiver is ILocalReferenceOperation refReceiver)
+                {
+                    reboundLocals.Add(refReceiver.Local);
+                }
+
+                if (receiver is not null && IsCollectionMutator(invocation.TargetMethod.Name) && IsAttributedHere(invocation))
+                {
+                    collectionReceivers.Add((receiver, IsFrameworkCollectionMember(invocation.TargetMethod)));
+                }
+            }
+        }
+
+        foreach (var local in reboundLocals)
+        {
+            initializers.Remove(local);
+        }
+
+        bool IsOwned(IOperation? receiver) => IsOwnedReceiver(receiver, containingType, initializers, requireMember: false);
+        var fieldWrite = writes.Any(target => target switch
+        {
+            IFieldReferenceOperation { Field.IsStatic: false } field => IsOwned(field.Instance),
+            IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } } property => IsOwned(property.Instance),
+            IEventReferenceOperation { Event.IsStatic: false } subscribed => IsOwned(subscribed.Instance),
+            _ => false,
+        });
+        // A mutator-named call counts when it binds to a framework collection member on owned state
+        // (including the analyzed instance itself, e.g. a List<T> subclass calling Add), or when its
+        // receiver path reaches owned state through a field, property or element. A same-named
+        // user-defined method called on the instance itself is not a collection write.
+        var collectionWrite = writes.Any(target => target switch
+        {
+            IArrayElementReferenceOperation element => IsOwned(element.ArrayReference),
+            IImplicitIndexerReferenceOperation indexer => IsOwned(indexer.Instance),
+            IInlineArrayAccessOperation inlineArray => IsOwned(inlineArray.Instance),
+            IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: true } } indexer => IsOwned(indexer.Instance),
+            _ => false,
+        }) || collectionReceivers.Any(call =>
+            IsOwnedReceiver(call.Receiver, containingType, initializers, requireMember: !call.FrameworkMutator));
+        return (fieldWrite, collectionWrite);
+
+        bool IsAttributedHere(IOperation operation) => !directOnly || !operation.Syntax.Ancestors().Any(IsDeferredBody);
+    }
+
+    private static bool IsRefExpression(SyntaxNode syntax)
+    {
+        while (syntax.Parent is ParenthesizedExpressionSyntax parenthesized)
+        {
+            syntax = parenthesized;
+        }
+
+        return syntax.Parent is RefExpressionSyntax;
+    }
+
+    private static IEnumerable<IOperation> GetStoreTargets(IOperation target)
+    {
+        switch (target)
+        {
+            case ITupleOperation tuple:
+                foreach (var element in tuple.Elements)
+                {
+                    foreach (var nested in GetStoreTargets(element))
+                    {
+                        yield return nested;
+                    }
+                }
+
+                break;
+            case IParenthesizedOperation parenthesized:
+                foreach (var nested in GetStoreTargets(parenthesized.Operand))
+                {
+                    yield return nested;
+                }
+
+                break;
+            default:
+                yield return target;
+                break;
+        }
+    }
+
+    private static IOperation? GetInvocationReceiver(IInvocationOperation invocation)
+    {
+        if (invocation.Instance is not null)
+        {
+            return invocation.Instance;
+        }
+
+        // Roslyn also represents reduced extensions as static calls with an implicit
+        // first argument. Explicit static calls have a source argument at that position.
+        return invocation.TargetMethod.IsExtensionMethod
+            ? invocation.Arguments.FirstOrDefault(argument =>
+                argument.IsImplicit && argument.Parameter?.Ordinal == 0 && argument.Syntax is not ArgumentSyntax)?.Value
+            : null;
+    }
+
+    private static IOperation? GetConditionalReceiver(IConditionalAccessInstanceOperation placeholder)
+    {
+        IOperation child = placeholder;
+        for (var parent = child.Parent; parent is not null; parent = parent.Parent)
+        {
+            if (parent is IConditionalAccessOperation access && ReferenceEquals(access.WhenNotNull, child))
+            {
+                return access.Operation;
+            }
+
+            child = parent;
+        }
+
+        return null;
+    }
+
+    private static bool IsOwnedReceiver(
+        IOperation? receiver, INamedTypeSymbol containingType, Dictionary<ILocalSymbol, IOperation> initializers,
+        bool requireMember)
+    {
+        var aliasesRemaining = initializers.Count;
+        while (receiver is not null)
+        {
+            switch (receiver)
+            {
+                case IInstanceReferenceOperation instance:
+                    return !requireMember && instance.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance;
+                case IParameterReferenceOperation parameter:
+                    return !requireMember
+                        && (parameter.Parameter.Type.IsReferenceType || parameter.Parameter.RefKind is RefKind.Ref or RefKind.Out)
+                        && parameter.Type is INamedTypeSymbol parameterType
+                        && ReceiverMatchesMutationTarget(parameterType, containingType);
+                case ILocalReferenceOperation local:
+                    if (aliasesRemaining-- == 0 || !initializers.TryGetValue(local.Local, out receiver))
+                    {
+                        return false;
+                    }
+
+                    break;
+                case IFieldReferenceOperation { Field.IsStatic: false } field
+                    when field.Field.Type.IsReferenceType || !field.Field.IsReadOnly:
+                    requireMember = false;
+                    receiver = field.Instance;
+                    break;
+                case IPropertyReferenceOperation { Property.IsStatic: false } property
+                    when property.Property.Type.IsReferenceType || property.Property.ReturnsByRef:
+                    requireMember = false;
+                    receiver = property.Instance;
+                    break;
+                // Array and inline-array elements are variables, so a write through them reaches the container.
+                case IArrayElementReferenceOperation element:
+                    requireMember = false;
+                    receiver = element.ArrayReference;
+                    break;
+                case IInlineArrayAccessOperation inlineArray:
+                    requireMember = false;
+                    receiver = inlineArray.Instance;
+                    break;
+                case IImplicitIndexerReferenceOperation indexer when ReturnsSharedState(indexer.IndexerSymbol):
+                    requireMember = false;
+                    receiver = indexer.Instance;
+                    break;
+                case IParenthesizedOperation parentheses:
+                    receiver = parentheses.Operand;
+                    break;
+                case IConversionOperation { Conversion: { IsUserDefined: false } conversion } cast
+                    when conversion.IsIdentity || (conversion.IsReference && cast.Operand.Type?.IsReferenceType == true):
+                    receiver = cast.Operand;
+                    break;
+                case IConditionalAccessInstanceOperation placeholder:
+                    receiver = GetConditionalReceiver(placeholder);
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A by-value value-type result is a copy, so mutating it does not reach the indexed container.
+    /// </summary>
+    private static bool ReturnsSharedState(ISymbol indexerSymbol) => indexerSymbol switch
+    {
+        IPropertySymbol property => property.Type.IsReferenceType || property.ReturnsByRef,
+        IMethodSymbol method => method.ReturnType.IsReferenceType || method.ReturnsByRef,
+        _ => false,
+    };
+
+    /// <summary>
+    /// True when the bound method is declared by, overrides, or implements a member of a type in a
+    /// <c>System.Collections*</c> namespace (reduced extensions are judged by their static definition).
+    /// </summary>
+    private static bool IsFrameworkCollectionMember(IMethodSymbol method)
+    {
+        var definition = (method.ReducedFrom ?? method).OriginalDefinition;
+        for (var current = definition; current is not null; current = current.OverriddenMethod?.OriginalDefinition)
+        {
+            if (IsCollectionsNamespace(current.ContainingType))
             {
                 return true;
             }
         }
-        return false;
+
+        var containingType = definition.ContainingType;
+        return containingType is not null && containingType.AllInterfaces
+            .Where(IsCollectionsNamespace)
+            .SelectMany(contract => contract.GetMembers(definition.Name).OfType<IMethodSymbol>())
+            .Any(member => SymbolEqualityComparer.Default.Equals(
+                containingType.FindImplementationForInterfaceMember(member)?.OriginalDefinition, definition));
+
+        static bool IsCollectionsNamespace(INamedTypeSymbol? type)
+        {
+            var name = type?.ContainingNamespace?.ToDisplayString();
+            return name is not null &&
+                (name == "System.Collections" || name.StartsWith("System.Collections.", StringComparison.Ordinal));
+        }
     }
+
+    private static bool IsCollectionMutator(string name)
+        => name is "Add" or "Remove" or "Clear" or "Insert"
+            or "RemoveAt" or "AddRange" or "RemoveAll"
+            or "TryAdd" or "TryRemove" or "TryUpdate" or "AddOrUpdate" or "GetOrAdd"
+            or "Push" or "Pop" or "TryPop"
+            or "Enqueue" or "Dequeue" or "TryDequeue"
+            or "Set" or "SetItem" or "Replace" or "Swap"
+            or "ExceptWith" or "IntersectWith" or "SymmetricExceptWith" or "UnionWith";
 
     /// <summary>
     /// Checks if the reference location's invocation receiver is of the target type.
@@ -890,11 +1096,6 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
         }
 
         return false;
-    }
-
-    private static bool IsInstanceMember(string name, INamedTypeSymbol type)
-    {
-        return type.GetMembers(name).Any(m => !m.IsStatic);
     }
 
     private static string ClassifyCallerPhase(SyntaxNode? root, SemanticModel? model, Location location, INamedTypeSymbol targetType)
