@@ -90,7 +90,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         // Locate the type by (namespace + name). Must resolve uniquely across the project that
         // owns the source file. We search every document in every project for a TypeDeclaration
         // whose name matches AND whose enclosing namespace matches fromNamespace.
-        var (sourceDocument, sourceRoot, typeDecl, sourceProject) =
+        var (sourceDocument, typeDecl, sourceProject, selectedType) =
             await FindTypeInNamespaceAsync(solution, typeName, fromNamespace, ct).ConfigureAwait(false);
         MovedDeclarationFileWriter.EnsureTopLevelDeclaration(typeDecl);
 
@@ -124,26 +124,33 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         //       top-level namespace declaration in the same file;
         //   (c) with file relocation, write the selected type to the destination file and
         //       remove its declaration from the source file.
-        var (destinationDocument, movedTypeIdentifier, siblingTypesRemaining) = await ApplyNamespaceRewriteAsync(
-            solution,
-            sourceDocument,
-            sourceRoot,
-            typeDecl,
-            fromNamespace,
+        var tracking = await ConsumerBindings.CaptureAsync(solution, sourceDocument, typeDecl, selectedType, toNamespace, ct)
+            .ConfigureAwait(false);
+        var annotatedSource = tracking.Solution.GetDocument(sourceDocument.Id)
+            ?? throw InvalidOperationErrors.Internal("The annotated source document is unavailable.");
+        var annotatedRoot = (CompilationUnitSyntax)(await annotatedSource.GetSyntaxRootAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The annotated source syntax is unavailable."));
+        var annotatedType = (MemberDeclarationSyntax)annotatedRoot.GetAnnotatedNodes(tracking.Declaration).Single();
+        var destinationDocument = await ApplyNamespaceRewriteAsync(
+            tracking.Solution,
+            annotatedSource,
+            annotatedRoot,
+            annotatedType,
             toNamespace,
             resolvedDestinationPath,
             isRelocating,
             ct).ConfigureAwait(false);
-        // Rewrite consumer using directives respecting ambient-namespace resolution.
-        var consumerUpdates = await UpdateConsumerUsingsAsync(
-            destinationDocument.Project.Solution,
-            typeName,
-            fromNamespace,
-            toNamespace,
-            siblingTypesRemaining,
-            ct).ConfigureAwait(false);
+        var consumerUpdates = await tracking.RepairAsync(destinationDocument, ct).ConfigureAwait(false);
         var updatedSolution = consumerUpdates.Solution;
-        await MovedTypeDestinationIdentity.EnsureAvailableAsync(sourceProject, destinationDocument, movedTypeIdentifier,
+        var finalDestination = updatedSolution.GetDocument(destinationDocument.Id)
+            ?? throw InvalidOperationErrors.Internal("The projected destination document is unavailable.");
+        var finalRoot = await finalDestination.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+        // The destination collision check must always run; a lost tracking annotation is a defect.
+        var movedDeclarations = finalRoot?.GetAnnotatedNodes(tracking.Declaration).ToArray() ?? [];
+        if (movedDeclarations.Length != 1)
+            throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+        await MovedTypeDestinationIdentity.EnsureAvailableAsync(sourceProject, finalDestination,
+            NamespaceMemberClassifier.GetTypeLikeIdentifier(movedDeclarations[0]).Span,
             updatedSolution, typeDecl, ct).ConfigureAwait(false);
 
         if (consumerUpdates.FallbackKeptOldUsingFiles.Count > 0)
@@ -154,13 +161,14 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 "Re-run `get_namespace_dependencies` after apply to confirm the cycle is closed.");
         }
 
-        var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
+        var published = await PublishTextChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
+        var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, published, ct).ConfigureAwait(false);
         var description = isRelocating
             ? $"Change namespace of '{typeName}' from '{fromNamespace}' to '{toNamespace}' (file -> {Path.GetFileName(resolvedDestinationPath)})"
             : $"Change namespace of '{typeName}' from '{fromNamespace}' to '{toNamespace}'";
         var token = _previewStore.Store(
             workspaceId,
-            updatedSolution,
+            published,
             _workspace.GetCurrentVersion(workspaceId),
             description,
             changes);
@@ -179,15 +187,52 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             warnings.Count > 0 ? warnings : null);
     }
 
+
+    private static async Task<Solution> PublishTextChangesAsync(Solution original, Solution analyzed, CancellationToken ct)
+    {
+        // Tracking annotations alter Roslyn document versions without changing their text.
+        // Overlay the actual edits on the original states so stable apply writes only those files.
+        var published = original;
+        foreach (var project in analyzed.GetChanges(original).GetProjectChanges())
+        {
+            foreach (var id in project.GetRemovedDocuments())
+                published = published.RemoveDocument(id);
+
+            foreach (var id in project.GetAddedDocuments())
+            {
+                var document = analyzed.GetDocument(id)
+                    ?? throw InvalidOperationErrors.Internal("The added relocation document is unavailable.");
+                var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+                var version = await document.GetTextVersionAsync(ct).ConfigureAwait(false);
+                published = published.AddDocument(DocumentInfo.Create(id, document.Name, folders: document.Folders,
+                    sourceCodeKind: document.SourceCodeKind, loader: TextLoader.From(TextAndVersion.Create(text, version, document.FilePath)),
+                    filePath: document.FilePath));
+            }
+
+            foreach (var id in project.GetChangedDocuments())
+            {
+                var previous = original.GetDocument(id)
+                    ?? throw InvalidOperationErrors.Internal("The original relocation document is unavailable.");
+                var projected = analyzed.GetDocument(id)
+                    ?? throw InvalidOperationErrors.Internal("The changed relocation document is unavailable.");
+                var before = await previous.GetTextAsync(ct).ConfigureAwait(false);
+                var after = await projected.GetTextAsync(ct).ConfigureAwait(false);
+                if (!before.ContentEquals(after))
+                    published = published.WithDocumentText(id, after);
+            }
+        }
+        return published;
+    }
+
     /// <summary>
     /// Locate the type declaration whose containing namespace exactly matches
     /// <paramref name="fromNamespace"/>. Throws if not found or if multiple candidates exist
     /// (the caller must disambiguate via namespace).
     /// </summary>
-    private static async Task<(Document Document, CompilationUnitSyntax Root, MemberDeclarationSyntax TypeDecl, Project Project)>
+    private static async Task<(Document Document, MemberDeclarationSyntax TypeDecl, Project Project, INamedTypeSymbol Type)>
         FindTypeInNamespaceAsync(Solution solution, string typeName, string fromNamespace, CancellationToken ct)
     {
-        var matches = new List<(Document Document, CompilationUnitSyntax Root, MemberDeclarationSyntax TypeDecl, Project Project)>();
+        var matches = new List<(Document Document, MemberDeclarationSyntax TypeDecl, Project Project, INamedTypeSymbol Type)>();
         var fromKey = NamespaceNameIdentity.Of(fromNamespace);
         foreach (var project in solution.Projects)
         {
@@ -219,8 +264,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     // Class, struct, interface, record, enum and delegate declarations all relocate.
                     if (!NamespaceMemberClassifier.IsTypeLike(declaringSyntax)) continue;
                     var typeDecl = (MemberDeclarationSyntax)declaringSyntax;
-                    if (await syntaxRef.SyntaxTree.GetRootAsync(ct).ConfigureAwait(false) is not CompilationUnitSyntax root) continue;
-                    matches.Add((document, root, typeDecl, document.Project));
+                    matches.Add((document, typeDecl, document.Project, symbol));
                 }
             }
         }
@@ -278,27 +322,20 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
     }
 
     /// <summary>
-    /// Apply the namespace rewrite to the source file. Returns the projected destination document,
-    /// the moved type's identifier span, and a flag
-    /// describing whether sibling types (enums and delegates included) in
-    /// <paramref name="fromNamespace"/> remain in the solution after the move (used later to
-    /// decide whether stale <c>using</c> directives are safe to drop). Without file relocation, any
-    /// other member of the containing namespace declaration (type, enum, delegate, nested
-    /// namespace) stays in the source namespace; only the selected type moves.
+    /// Moves the selected declaration and preserves the syntax tracked by the consumer pass.
     /// </summary>
-    private static async Task<(Document Destination, TextSpan TypeIdentifier, bool SiblingTypesRemaining)> ApplyNamespaceRewriteAsync(
+    private static async Task<Document> ApplyNamespaceRewriteAsync(
         Solution solution,
         Document sourceDocument,
         CompilationUnitSyntax sourceRoot,
         MemberDeclarationSyntax typeDecl,
-        string fromNamespace,
         string toNamespace,
         string destinationFilePath,
         bool isRelocating,
         CancellationToken ct)
     {
         var containingNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()
-            ?? throw new InvalidOperationException("Cannot change namespace of a type with no enclosing namespace declaration.");
+            ?? throw InvalidOperationErrors.Internal("The selected type has no enclosing namespace declaration.");
 
         // Renaming the containing declaration in place is correct only when it is a top-level
         // declaration (its name IS the full namespace; a nested one would keep its enclosing
@@ -308,35 +345,24 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         // never force extraction.
         var canRenameInPlace = containingNs.Parent is CompilationUnitSyntax && containingNs.Members.Count == 1;
 
-        // Tally sibling types (enums and delegates included) in fromNamespace across ANY other
-        // document in the solution — used for consumer using-rewrite decisions (only drop
-        // `using Old;` if nothing remains anywhere in Old). The source document's own remaining
-        // declarations are folded in below, per path, from its updated root.
-        var siblingTypesAnywhereInFromNs = await CountSiblingTypesInNamespaceAsync(
-            solution, fromNamespace, excludeDocumentId: sourceDocument.Id, ct).ConfigureAwait(false);
-        var siblingTypesRemaining = siblingTypesAnywhereInFromNs > 0;
-
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw InvalidOperationErrors.Internal("Semantic model could not be created for the source document.");
 
         if (!isRelocating)
         {
-            var movedType = new SyntaxAnnotation();
+
             var updatedRoot = canRenameInPlace
-                ? RewriteNamespaceName(sourceRoot, containingNs, typeDecl, toNamespace, movedType, semanticModel, ct)
-                : MoveTypeIntoNewNamespaceInSameFile(sourceRoot, typeDecl, toNamespace, movedType, semanticModel, ct);
-            siblingTypesRemaining |= NamespaceMemberClassifier.DeclaresTypeLikeMemberIn(updatedRoot, fromNamespace);
+                ? RewriteNamespaceName(sourceRoot, containingNs, toNamespace, semanticModel, ct)
+                : MoveTypeIntoNewNamespaceInSameFile(sourceRoot, typeDecl, toNamespace, semanticModel, ct);
             var updatedDocument = sourceDocument.WithSyntaxRoot(updatedRoot);
             if (!canRenameInPlace)
             {
                 // Format only the synthesized namespace declarations so their layout follows editorconfig.
                 updatedDocument = await Formatter.FormatAsync(
                     updatedDocument, Formatter.Annotation, options: null, cancellationToken: ct).ConfigureAwait(false);
-                updatedRoot = await updatedDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
-                    ?? throw InvalidOperationErrors.Internal("The formatted destination syntax root is unavailable.");
             }
-            var movedDeclaration = updatedRoot.GetAnnotatedNodes(movedType).Single();
-            return (updatedDocument, NamespaceMemberClassifier.GetTypeLikeIdentifier(movedDeclaration).Span, siblingTypesRemaining);
+
+            return updatedDocument;
         }
 
         // Relocating: write a new file for the relocated type and either remove the type from the
@@ -351,14 +377,10 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         else
         {
             newSolution = solution.WithDocumentSyntaxRoot(sourceDocument.Id, removedTypeRoot);
-            // The retained file's own declarations (enums and delegates included, in any block of
-            // fromNamespace) keep that namespace populated. The cross-document count above
-            // excludes this document, so fold them in or consumers lose a `using` they still need.
-            siblingTypesRemaining |= NamespaceMemberClassifier.DeclaresTypeLikeMemberIn(removedTypeRoot, fromNamespace);
         }
 
         // Build the new compilation unit for the moved type, wrapped in the destination namespace.
-        var (newFileRoot, movedTypeIdentifier) = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace,
+        var newFileRoot = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace, newSolution.GetDocument(sourceDocument.Id) is null,
             ReceivingNamespaceFactory.RequireCSharpOptions(sourceDocument.Project.ParseOptions), semanticModel, ct);
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)!;
         var targetFileName = Path.GetFileName(destinationFilePath);
@@ -368,23 +390,20 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             SourceText.From(newFileRoot.ToFullString()),
             folders: folders,
             filePath: destinationFilePath);
-        return (newDoc, movedTypeIdentifier, siblingTypesRemaining);
+        return newDoc.WithSyntaxRoot(await ConsumerBindings.RestoreAnnotationsAsync(newFileRoot, newDoc, ct).ConfigureAwait(false));
     }
 
     private static CompilationUnitSyntax RewriteNamespaceName(
         CompilationUnitSyntax root,
         BaseNamespaceDeclarationSyntax ns,
-        MemberDeclarationSyntax typeDecl,
         string toNamespace,
-        SyntaxAnnotation movedType,
         SemanticModel semanticModel,
         CancellationToken ct)
     {
         var newName = ReceivingNamespaceFactory.CreateName(toNamespace).WithTriviaFrom(ns.Name);
         // Imports written relative to the old namespace would rebind to the new one.
         var imports = MovedDeclarationFileWriter.PreserveImportBindings(ns.Usings, semanticModel, ct);
-        var renamed = ns.ReplaceNode(typeDecl, typeDecl.WithAdditionalAnnotations(movedType))
-            .WithName(newName).WithUsings(imports);
+        var renamed = ns.WithName(newName).WithUsings(imports);
         return root.ReplaceNode(ns, renamed);
     }
 
@@ -407,7 +426,6 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         CompilationUnitSyntax root,
         MemberDeclarationSyntax typeDecl,
         string toNamespace,
-        SyntaxAnnotation movedType,
         SemanticModel semanticModel,
         CancellationToken ct)
     {
@@ -476,8 +494,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         // Append a new block-namespace declaration for the relocated type, reusing the file's own
         // line terminator for the separator and the final newline.
         var relocatedType = movedMember
-            .WithLeadingTrivia(movedMember.GetLeadingTrivia().SkipWhile(IsWhitespaceOrEndOfLine))
-            .WithAdditionalAnnotations(movedType);
+            .WithLeadingTrivia(movedMember.GetLeadingTrivia().SkipWhile(IsWhitespaceOrEndOfLine));
         var appended = SyntaxFactory.NamespaceDeclaration(ReceivingNamespaceFactory.CreateName(toNamespace))
             // The enclosing namespace scopes' imports stay with the retained declarations; the
             // moved copy gets its own so it keeps the bindings it was written against.
@@ -493,10 +510,11 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
     private static bool IsWhitespaceOrEndOfLine(SyntaxTrivia trivia) =>
         trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia);
 
-    private static (CompilationUnitSyntax Root, TextSpan TypeIdentifier) BuildMovedTypeCompilationUnit(
+    private static CompilationUnitSyntax BuildMovedTypeCompilationUnit(
         CompilationUnitSyntax sourceRoot,
         MemberDeclarationSyntax typeDecl,
         string toNamespace,
+        bool transferGlobalUsings,
         CSharpParseOptions receivingOptions,
         SemanticModel semanticModel,
         CancellationToken ct)
@@ -504,278 +522,1014 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var destinationNs = MovedDeclarationFileWriter.FrameNamespace(
             ReceivingNamespaceFactory.Create(toNamespace, receivingOptions),
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed, SyntaxFactory.CarriageReturnLineFeed));
-        return MovedDeclarationFileWriter.CreateCompilationUnit(
+        var (root, _) = MovedDeclarationFileWriter.CreateCompilationUnit(
             sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, ct);
+        if (transferGlobalUsings)
+            return root;
+
+        // Keep the complete directive pairs together through the writer's projection before
+        // removing duplicate globals. An adjacent ordinary using can own the closing trivia.
+        return root.RemoveNodes(root.Usings.Where(import => import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)),
+            SyntaxRemoveOptions.KeepExteriorTrivia | SyntaxRemoveOptions.KeepDirectives)
+            ?? throw InvalidOperationErrors.Internal("The projected destination syntax is unavailable.");
     }
 
-    /// <summary>
-    /// Count source type declarations (classes, structs, interfaces, records, enums and delegates)
-    /// that live in <paramref name="ns"/> anywhere in the solution, optionally excluding a specific
-    /// document (typically the document we just mutated, whose remaining declarations are checked
-    /// separately against its updated root).
-    /// </summary>
-    private static async Task<int> CountSiblingTypesInNamespaceAsync(
-        Solution solution, string ns, DocumentId? excludeDocumentId, CancellationToken ct)
+    private sealed record ConsumerUpdateResult(Solution Solution, IReadOnlyList<string> FallbackKeptOldUsingFiles);
+
+    private sealed class ConsumerBindings(
+        Document sourceDocument,
+        INamedTypeSymbol selectedType,
+        string destinationNamespace)
     {
-        var count = 0;
-        foreach (var project in solution.Projects)
+        private const string AnnotationKind = "NamespaceRelocationBinding";
+
+        // ImportOwner marks the global extern-qualified import of the old namespace that a short
+        // reference reaches from another file, where that extern alias is not in scope.
+        private sealed record Reference(
+            SyntaxAnnotation Annotation, string? ExternAlias, bool Short, bool TypeAlias, bool ExpressionName,
+            SyntaxAnnotation? ImportOwner);
+        private sealed record OldImport(SyntaxAnnotation Annotation, IReadOnlySet<AssemblyIdentity> Contributors, string? ExternAlias);
+        private sealed record Lookup(SyntaxAnnotation Annotation, string OriginalBinding, bool ImplicitExtension);
+        private sealed record ImportOperand(SyntaxAnnotation Annotation, TypeSyntax Syntax, IReadOnlyList<OperandPart> Parts);
+        private sealed record OperandPart(SyntaxAnnotation Annotation, string Binding, NameSyntax Qualifier);
+        private sealed record DocumentBindings(
+            List<Reference> References, List<OldImport> OldImports, List<Lookup> Lookups, List<ImportOperand> ImportOperands);
+
+        private readonly Dictionary<DocumentId, DocumentBindings> _documents = [];
+        private readonly Dictionary<(DocumentId Document, TextSpan Span), SyntaxAnnotation> _importMarkers = [];
+        private readonly string[] _sourceNamespace = NamespaceNameIdentity.Of(selectedType.ContainingNamespace).Split('.');
+        private string? _destinationPath;
+
+        public Solution Solution { get; private set; } = sourceDocument.Project.Solution;
+        public SyntaxAnnotation Declaration { get; } = new(AnnotationKind);
+
+        public static async Task<ConsumerBindings> CaptureAsync(
+            Solution original, Document source, MemberDeclarationSyntax declaration,
+            INamedTypeSymbol selectedType, string destinationNamespace, CancellationToken ct)
         {
-            // Resolve the namespace off the project's already-built compilation symbol table
-            // instead of re-parsing every document. GetTypeMembers() returns only the types
-            // directly in the namespace, matching the previous direct-namespace-member walk.
-            var compilation = await project.GetCompilationAsync(ct).ConfigureAwait(false);
-            if (compilation is null) continue;
-
-            var nsSymbol = NamespaceMemberClassifier.FindNamespaceSymbol(compilation.GlobalNamespace,
-                NamespaceNameIdentity.Of(ns).Split('.', StringSplitOptions.RemoveEmptyEntries));
-            if (nsSymbol is null) continue;
-
-            foreach (var type in nsSymbol.GetTypeMembers())
+            var bindings = new ConsumerBindings(source, selectedType, destinationNamespace);
+            var consumers = original.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(source.Project.Id)
+                .Append(source.Project.Id).ToHashSet();
+            var documents = original.Projects.Where(project => project.Language == LanguageNames.CSharp)
+                .SelectMany(project => project.Documents).Where(document => document.FilePath is not null).ToArray();
+            // Bind only documents that can reference the moved type: those that spell its name,
+            // its attribute short name or the old namespace's last segment, together with every
+            // linked view of a captured file. A captured global import or alias reaches every
+            // document of its project, so that project is captured whole.
+            var views = documents.ToLookup(document => document.FilePath!, FileSystemPath.Comparer);
+            var pending = new Queue<Document>();
+            var queued = new HashSet<DocumentId>();
+            void Enqueue(Document document)
             {
-                foreach (var syntaxRef in type.DeclaringSyntaxReferences)
+                foreach (var view in views[document.FilePath!])
                 {
-                    var document = solution.GetDocument(syntaxRef.SyntaxTree);
-                    if (document is null) continue;
-                    // A namespace symbol merges declarations across project-reference compilations;
-                    // count each source declaration once, in its owning project, and never for
-                    // metadata types (which have no declaring syntax references).
-                    if (document.Project.Id != project.Id) continue;
-                    if (excludeDocumentId is not null && document.Id == excludeDocumentId) continue;
-                    count++;
+                    if (queued.Add(view.Id))
+                        pending.Enqueue(view);
                 }
             }
-        }
-        return count;
-    }
-
-    /// <summary>
-    /// Result of the consumer-using rewrite pass.
-    /// </summary>
-    private sealed record ConsumerUpdateResult(
-        Solution Solution,
-        IReadOnlyList<string> FallbackKeptOldUsingFiles);
-
-    /// <summary>
-    /// Rewrite the imports of every document that references the relocated type or imports the
-    /// namespace it left. References are judged by binding, not by spelling: each reference site is
-    /// resolved in the updated solution, so ambient resolution, any enclosing scope's import and a
-    /// global import already count, and every <c>using</c> list (the compilation unit and each
-    /// namespace declaration) is rewritten on its own. A scope that shares an ancestor namespace
-    /// with the old location keeps its import of it.
-    /// </summary>
-    private static async Task<ConsumerUpdateResult> UpdateConsumerUsingsAsync(
-        Solution solution,
-        string typeName,
-        string fromNamespace,
-        string toNamespace,
-        bool siblingTypesRemaining,
-        CancellationToken ct)
-    {
-        var fromKey = NamespaceNameIdentity.Of(fromNamespace);
-        var toKey = NamespaceNameIdentity.Of(toNamespace);
-        var fallbackFiles = new List<string>();
-        // Every document is bound against the same snapshot; the edits are applied together after
-        // the loop, because applying one would invalidate the compilations the next one binds in.
-        var updates = new List<(DocumentId Id, CompilationUnitSyntax Root)>();
-        foreach (var project in solution.Projects)
-        {
-            foreach (var document in project.Documents)
+            foreach (var document in documents.Where(document => consumers.Contains(document.Project.Id)))
             {
                 ct.ThrowIfCancellationRequested();
-                if (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is not CompilationUnitSyntax root) continue;
-
-                // Cheap syntactic pre-filter; the semantic work below decides what is a reference.
-                var mentionsType = root.DescendantNodes().OfType<SimpleNameSyntax>()
-                    .Any(name => string.Equals(name.Identifier.ValueText, typeName, StringComparison.Ordinal));
-                var importsOld = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
-                    .Any(directive => NamespaceNameIdentity.ImportsNamespace(directive, fromKey) || IsAliasOfNamespace(directive, fromKey));
-                if (!mentionsType && !importsOld) continue;
-
-                var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
-                    ?? throw InvalidOperationErrors.Internal("Semantic model could not be created for a consumer document.");
-                var updatedRoot = AdjustImports(
-                    root, semanticModel, typeName, fromKey, toNamespace, toKey, siblingTypesRemaining, ct, out var keptFallback);
-
-                if (keptFallback && document.FilePath is not null)
+                if (document.Id == source.Id ||
+                    (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is { } candidate && bindings.MaySpellReference(candidate)))
                 {
-                    fallbackFiles.Add(document.FilePath);
+                    Enqueue(document);
+                }
+            }
+
+            var wholeProjects = new HashSet<ProjectId>();
+            while (pending.TryDequeue(out var document))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) is not CompilationUnitSyntax root)
+                    continue;
+
+                var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
+                    ?? throw InvalidOperationErrors.Internal("The consumer semantic model is unavailable.");
+                var captured = new DocumentBindings([], [], [], []);
+                var tracksGlobalImport = false;
+                var annotations = new Dictionary<SyntaxNode, List<SyntaxAnnotation>>();
+                var trackedImports = new HashSet<UsingDirectiveSyntax>();
+                SyntaxAnnotation Track(SyntaxNode node, SyntaxAnnotation? existing = null)
+                {
+                    var annotation = existing ?? new SyntaxAnnotation(AnnotationKind);
+                    if (!annotations.TryGetValue(node, out var markers))
+                        annotations.Add(node, markers = []);
+                    markers.Add(annotation);
+                    return annotation;
                 }
 
-                if (!ReferenceEquals(updatedRoot, root))
+                if (document.Id == source.Id)
+                    annotations.Add(declaration, [bindings.Declaration]);
+
+                foreach (var node in root.DescendantNodes(descendIntoTrivia: true))
                 {
-                    updates.Add((document.Id, updatedRoot));
+                    ct.ThrowIfCancellationRequested();
+                    if (node is UsingDirectiveSyntax import &&
+                        model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol is INamespaceSymbol imported &&
+                        bindings.IsOldNamespace(imported))
+                    {
+                        captured.OldImports.Add(new OldImport(Track(import, bindings.ImportMarker(document.Id, import)),
+                            NamespaceContributors(imported), ExternQualifier(import.NamespaceOrType, model, ct)));
+                        tracksGlobalImport |= import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
+                    }
+
+                    if (!IsLookup(node))
+                        continue;
+                    var symbol = ReadBinding(model, node, ct);
+                    if (symbol is null or ITypeSymbol { TypeKind: TypeKind.Error })
+                        continue;
+
+                    if (bindings.IsSelected(TypeDenotedBy(node, symbol), projected: false) && CanQualify(node))
+                    {
+                        var aliasTarget = node is SimpleNameSyntax simple && model.GetAliasInfo(simple, ct)?.Target is ITypeSymbol;
+                        var shortReference = IsShortReference(node);
+                        var externAlias = ExternQualifier(node, model, ct);
+                        SyntaxAnnotation? importOwner = null;
+                        if (externAlias is null && shortReference && !aliasTarget &&
+                            bindings.FindExternImport(node, model, ct) is { } route)
+                        {
+                            externAlias = route.Alias;
+                            // Extern aliases are file-scoped. A global import from another file is
+                            // the only route that reaches this site, so it must carry the repair.
+                            if (!IsExternAliasInScope(node, route.Alias) &&
+                                original.GetDocumentId(route.Directive.SyntaxTree) is { } owner)
+                            {
+                                importOwner = bindings.ImportMarker(owner, route.Directive);
+                            }
+                        }
+                        captured.References.Add(new Reference(Track(node), externAlias,
+                            shortReference, aliasTarget, IsExpressionName(node), importOwner));
+                        if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
+                        {
+                            trackedImports.Add(directive);
+                            tracksGlobalImport |= directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
+                        }
+                    }
+
+                    if (bindings.BindingIdentity(symbol, projected: false) is { } identity)
+                        captured.Lookups.Add(new Lookup(Track(node), identity,
+                            symbol is IMethodSymbol { ReducedFrom: { } extension } &&
+                            bindings.IsSelected(extension.ContainingType, projected: false)));
+                }
+
+                // MovedDeclarationFileWriter may synthesize a using operand from its symbol.
+                // Remember the original operand for tracked type aliases and static imports.
+                foreach (var directive in trackedImports)
+                {
+                    var parts = new List<OperandPart>();
+                    foreach (var name in directive.NamespaceOrType.DescendantNodesAndSelf().OfType<NameSyntax>().Where(IsLookup))
+                    {
+                        if (model.GetSymbolInfo(name, ct).Symbol is not INamedTypeSymbol type ||
+                            bindings.IsSelected(type, projected: false) || type.ContainingType is not null ||
+                            type.TypeKind == TypeKind.Error || RightmostName(name).Identifier.ValueText != type.Name ||
+                            ExternQualifier(name, model, ct) is not null)
+                        {
+                            continue;
+                        }
+                        var qualifier = type.ContainingNamespace.IsGlobalNamespace
+                            ? SyntaxFactory.IdentifierName("global")
+                            : SyntaxFactory.ParseName(type.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                        parts.Add(new OperandPart(Track(name), bindings.TypeIdentity(type, projected: false), qualifier));
+                    }
+                    captured.ImportOperands.Add(new ImportOperand(Track(directive), directive.NamespaceOrType, parts));
+                }
+
+                bindings._documents.Add(document.Id, captured);
+                if (tracksGlobalImport && wholeProjects.Add(document.Project.Id))
+                {
+                    foreach (var sibling in documents.Where(item => item.Project.Id == document.Project.Id))
+                        Enqueue(sibling);
+                }
+                if (annotations.Count == 0)
+                    continue;
+                var tracked = root.ReplaceNodes(annotations.Keys, (originalNode, rewritten) =>
+                    rewritten.WithAdditionalAnnotations(annotations[originalNode]));
+                // Store annotated operand descendants, including every nested selected occurrence.
+                for (var i = 0; i < captured.ImportOperands.Count; i++)
+                {
+                    var operand = captured.ImportOperands[i];
+                    var directive = (UsingDirectiveSyntax)tracked.GetAnnotatedNodes(operand.Annotation).Single();
+                    captured.ImportOperands[i] = operand with { Syntax = directive.NamespaceOrType };
+                }
+                bindings.Solution = bindings.Solution.WithDocumentSyntaxRoot(document.Id, tracked);
+            }
+            return bindings;
+        }
+
+        public static async Task<CompilationUnitSyntax> RestoreAnnotationsAsync(
+            CompilationUnitSyntax emitted, Document reparsed, CancellationToken ct)
+        {
+            var parsed = (CompilationUnitSyntax)(await reparsed.GetSyntaxRootAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("The reparsed destination syntax is unavailable."));
+            var markers = emitted.GetAnnotatedNodes(AnnotationKind)
+                .ToLookup(node => (node.RawKind, node.Span));
+            var active = parsed.DescendantNodes(descendIntoTrivia: true)
+                .Where(node => markers.Contains((node.RawKind, node.Span))).ToArray();
+            return parsed.ReplaceNodes(active, (original, rewritten) =>
+                rewritten.WithAdditionalAnnotations(markers[(original.RawKind, original.Span)]
+                    .SelectMany(node => node.GetAnnotations(AnnotationKind))));
+        }
+
+        public async Task<ConsumerUpdateResult> RepairAsync(Document destination, CancellationToken ct)
+        {
+            _destinationPath = destination.FilePath;
+            var solution = destination.Project.Solution;
+            var relevant = _documents.Where(pair => pair.Value.References.Count > 0 || pair.Value.OldImports.Count > 0 ||
+                pair.Value.Lookups.Any(lookup => lookup.ImplicitExtension))
+                .Select(pair => pair.Key).Append(sourceDocument.Id).Append(destination.Id).Distinct().ToArray();
+
+            // A projected directive can have a synthesized operand. The annotation on the
+            // directive identifies which original operand and nested sites must travel with it.
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var root = await GetRootAsync(document, ct).ConfigureAwait(false);
+                var data = GetBindings(id, destination.Id);
+                var operands = MarkedNodes(root, data.ImportOperands, item => item.Annotation)
+                    .Where(pair => pair.Node is UsingDirectiveSyntax import &&
+                        (!import.NamespaceOrType.ContainsAnnotations || !import.NamespaceOrType.IsEquivalentTo(pair.Item.Syntax)))
+                    .ToDictionary(pair => (UsingDirectiveSyntax)pair.Node, pair => pair.Item.Syntax);
+                if (operands.Count > 0)
+                {
+                    root = root.ReplaceNodes(operands.Keys, (original, rewritten) => rewritten.WithNamespaceOrType(
+                        operands[original].WithTriviaFrom(rewritten.NamespaceOrType)));
+                    solution = solution.WithDocumentSyntaxRoot(id, root);
+                }
+            }
+
+            var beforeImportCleanup = solution;
+            var remoteOwners = _documents.Values.SelectMany(data => data.References)
+                .Select(reference => reference.ImportOwner).OfType<SyntaxAnnotation>().ToHashSet();
+            var fallback = new HashSet<string>(FileSystemPath.Comparer);
+            var potentialCleanup = new List<(DocumentId Id, bool Global)>();
+            foreach (var id in relevant)
+            {
+                if (beforeImportCleanup.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                var removals = new List<UsingDirectiveSyntax>();
+                var retargets = new Dictionary<UsingDirectiveSyntax, UsingDirectiveSyntax>();
+                foreach (var (item, node) in MarkedNodes(root, GetBindings(id, destination.Id).OldImports, item => item.Annotation))
+                {
+                    var import = (UsingDirectiveSyntax)node;
+                    if (StillImportsOldNamespace(import, item, model, ct))
+                    {
+                        if (import.Alias is null && document.FilePath is { } path)
+                            fallback.Add(path);
+                        continue;
+                    }
+
+                    // Another file's short references reach the moved type only through this
+                    // extern-qualified global import, so it moves with the type instead of going.
+                    if (import.Alias is null && item.ExternAlias is { } externAlias && remoteOwners.Contains(item.Annotation))
+                    {
+                        retargets.Add(import, import.WithNamespaceOrType(
+                            WithQualifierTrivia(CreateQualifiedDestination(externAlias), import.NamespaceOrType)));
+                    }
+                    else if (import.Alias is null)
+                        removals.Add(import);
+                    else
+                    {
+                        var replacement = WithQualifierTrivia(item.ExternAlias is null ? ReceivingNamespaceFactory.CreateName(destinationNamespace)
+                            : CreateQualifiedDestination(item.ExternAlias), import.NamespaceOrType);
+                        retargets.Add(import, import.WithNamespaceOrType(replacement));
+                    }
+                }
+                if (removals.Count == 0 && retargets.Count == 0)
+                    continue;
+                potentialCleanup.Add((id, removals.Concat(retargets.Keys).Any(import => import.GlobalKeyword.RawKind != 0)));
+                if (retargets.Count > 0)
+                    root = root.ReplaceNodes(retargets.Keys, (original, _) => retargets[original]);
+                if (removals.Count > 0)
+                {
+                    var removalMarkers = removals.SelectMany(import => import.GetAnnotations(AnnotationKind)).ToHashSet();
+                    root = root.RemoveNodes(root.GetAnnotatedNodes(AnnotationKind).OfType<UsingDirectiveSyntax>()
+                        .Where(import => import.GetAnnotations(AnnotationKind).Any(removalMarkers.Contains)),
+                        SyntaxRemoveOptions.KeepExteriorTrivia) ?? throw InvalidOperationErrors.Internal("The consumer root was removed.");
+                }
+                solution = solution.WithDocumentSyntaxRoot(id, root);
+            }
+
+            solution = await ConfirmRetargetedAliasesAsync(solution, potentialCleanup.Select(change => change.Id), destination.Id, ct)
+                .ConfigureAwait(false);
+            solution = await RepairReferencesAsync(solution, relevant, destination.Id, shortReferences: false, ct)
+                .ConfigureAwait(false);
+            solution = await RepairCarriedOperandBindingsAsync(solution, destination.Id, ct).ConfigureAwait(false);
+
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                var data = GetBindings(id, destination.Id);
+                var unresolved = MarkedNodes(root, data.References, item => item.Annotation)
+                    .Where(pair => pair.Item.Short && !pair.Item.TypeAlias && !HasSelectedBinding(pair.Node, model, ct))
+                    .Select(pair => pair.Item.Annotation).ToHashSet();
+                var unresolvedExtensions = MarkedNodes(root, data.Lookups.Where(lookup => lookup.ImplicitExtension), lookup => lookup.Annotation)
+                    .Where(pair => !HasOriginalLookup(pair.Item, pair.Node, model, ct)).Select(pair => pair.Item).ToArray();
+                if (unresolved.Count == 0 && unresolvedExtensions.Length == 0)
+                    continue;
+
+                var trialRoot = root.WithUsings(root.Usings.Add(CreateDestinationImport(root)));
+                var trial = solution.WithDocumentSyntaxRoot(id, trialRoot);
+                var candidate = trial.GetDocument(id)
+                    ?? throw InvalidOperationErrors.Internal("The consumer trial document is unavailable.");
+                var (candidateRoot, candidateModel) = await GetDocumentBindingAsync(candidate, ct).ConfigureAwait(false);
+                var imported = candidateRoot.Usings.Last();
+                if (!IsDestinationNamespace(candidateModel.GetSymbolInfo(imported.NamespaceOrType, ct).Symbol) ||
+                    (!MarkedNodes(candidateRoot, data.References, item => item.Annotation).Any(pair =>
+                        unresolved.Contains(pair.Item.Annotation) && HasSelectedBinding(pair.Node, candidateModel, ct)) &&
+                    !MarkedNodes(candidateRoot, unresolvedExtensions, item => item.Annotation).Any(pair =>
+                        HasOriginalLookup(pair.Item, pair.Node, candidateModel, ct))) ||
+                    await ChangesUnrelatedBindingAsync(solution, trial, id, destination.Id, ct).ConfigureAwait(false) ||
+                    await ImportAffectsLinkedViewAsync(solution, document, destination.Id, ct).ConfigureAwait(false))
+                {
+                    continue;
+                }
+                solution = trial;
+            }
+
+            solution = await AddOwnerDestinationImportsAsync(solution, relevant, remoteOwners, destination.Id, ct)
+                .ConfigureAwait(false);
+            solution = await RepairReferencesAsync(solution, relevant, destination.Id, shortReferences: true, ct)
+                .ConfigureAwait(false);
+            // Compare import cleanup as a set. A global directive can affect every document in
+            // its project, including those that do not contain any selected reference.
+            foreach (var id in potentialCleanup.SelectMany(change => change.Global
+                ? solution.GetProject(change.Id.ProjectId)!.DocumentIds
+                : [change.Id]).Distinct())
+            {
+                if (await ChangesUnrelatedBindingAsync(beforeImportCleanup, solution, id, destination.Id, ct).ConfigureAwait(false))
+                    throw BindingConflict();
+            }
+
+            solution = await ReconcileLinkedConsumersAsync(solution, destination.Id, ct).ConfigureAwait(false);
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                var data = GetBindings(id, destination.Id);
+                var sites = MarkedNodes(root, data.References, item => item.Annotation).ToArray();
+                if (sites.Any(pair => !HasSelectedBinding(pair.Node, model, ct)) ||
+                    (id != sourceDocument.Id && id != destination.Id && sites.Length != data.References.Count) ||
+                    MarkedNodes(root, data.Lookups.Where(lookup => lookup.OriginalBinding.Contains("<selected>", StringComparison.Ordinal)),
+                        lookup => lookup.Annotation).Any(pair => !HasOriginalLookup(pair.Item, pair.Node, model, ct)))
+                {
+                    throw BindingConflict();
+                }
+            }
+            return new ConsumerUpdateResult(solution, fallback.ToArray());
+        }
+
+        private DocumentBindings GetBindings(DocumentId id, DocumentId destination) => _documents[
+            id == destination ? sourceDocument.Id : id];
+
+        private bool IsDestinationNamespace(ISymbol? symbol) =>
+            symbol is INamespaceSymbol target && NamespaceNameIdentity.Of(target) == NamespaceNameIdentity.Of(destinationNamespace) &&
+            NamespaceContributors(target).Contains(selectedType.ContainingAssembly.Identity);
+
+        private bool HasOriginalLookup(Lookup lookup, SyntaxNode node, SemanticModel model, CancellationToken ct) =>
+            ReadBinding(model, node, ct) is { } symbol && BindingIdentity(symbol, projected: true) == lookup.OriginalBinding;
+
+        private async Task<bool> ImportAffectsLinkedViewAsync(
+            Solution solution, Document document, DocumentId destination, CancellationToken ct)
+        {
+            if (document.FilePath is not { } path)
+                return false;
+            foreach (var id in solution.GetDocumentIdsWithFilePath(path))
+            {
+                if (id == document.Id || solution.GetDocument(id) is not { } view || view.Project.Language != LanguageNames.CSharp)
+                    continue;
+                var root = await GetRootAsync(view, ct).ConfigureAwait(false);
+                var import = CreateDestinationImport(root);
+                if (root.Usings.Any(existing => existing.IsEquivalentTo(import)))
+                    continue;
+                var trial = view.WithSyntaxRoot(root.WithUsings(root.Usings.Add(import)));
+                var (candidateRoot, candidateModel) = await GetDocumentBindingAsync(trial, ct).ConfigureAwait(false);
+                if (!IsDestinationNamespace(candidateModel.GetSymbolInfo(candidateRoot.Usings.Last().NamespaceOrType, ct).Symbol) ||
+                    await ChangesUnrelatedBindingAsync(solution, trial.Project.Solution, id, destination, ct).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private async Task<Solution> ConfirmRetargetedAliasesAsync(
+            Solution solution, IEnumerable<DocumentId> editedDocuments, DocumentId destination, CancellationToken ct)
+        {
+            foreach (var id in editedDocuments)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                var badAliases = MarkedNodes(root, GetBindings(id, destination).OldImports, item => item.Annotation)
+                    .Where(pair => pair.Node is UsingDirectiveSyntax { Alias: not null } import &&
+                        !IsDestinationNamespace(model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol) &&
+                        !StillImportsOldNamespace(import, pair.Item, model, ct))
+                    .ToDictionary(pair => (UsingDirectiveSyntax)pair.Node, pair => pair.Item);
+                if (badAliases.Count == 0)
+                    continue;
+                var qualified = root.ReplaceNodes(badAliases.Keys, (original, rewritten) =>
+                    rewritten.WithNamespaceOrType(WithQualifierTrivia(CreateQualifiedDestination(badAliases[original].ExternAlias),
+                        rewritten.NamespaceOrType)));
+                solution = solution.WithDocumentSyntaxRoot(id, qualified);
+            }
+            return solution;
+        }
+
+        // An alias of Old still reaches its child namespaces. A namespace import brings in only
+        // the types declared directly in Old, so it stays only while some remain, or where its
+        // scope is itself declared inside Old (the import was already redundant there).
+        private bool StillImportsOldNamespace(UsingDirectiveSyntax import, OldImport original, SemanticModel model, CancellationToken ct) =>
+            model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol is INamespaceSymbol target &&
+            NamespaceNameIdentity.Of(target) == string.Join('.', _sourceNamespace) &&
+            NamespaceContributors(target).Overlaps(original.Contributors) &&
+            (import.Alias is not null || !target.GetTypeMembers().IsEmpty || DeclaresInsideOldNamespace(import.Parent));
+
+        private bool DeclaresInsideOldNamespace(SyntaxNode? scope)
+        {
+            var oldKey = string.Join('.', _sourceNamespace);
+            return scope?.DescendantNodesAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Any(declared =>
+            {
+                var name = string.Join('.', declared.AncestorsAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Reverse()
+                    .Select(item => NamespaceNameIdentity.Of(item.Name)));
+                return name == oldKey || name.StartsWith(oldKey + ".", StringComparison.Ordinal);
+            }) == true;
+        }
+
+        private NameSyntax CreateQualifiedDestination(string? externAlias) =>
+            SyntaxFactory.ParseName((externAlias ?? "global") + "::" + ReceivingNamespaceFactory.CreateName(destinationNamespace));
+
+        private static async Task<CompilationUnitSyntax> GetRootAsync(Document document, CancellationToken ct) =>
+            (CompilationUnitSyntax)(await document.GetSyntaxRootAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("The consumer syntax root is unavailable."));
+
+        private static async Task<(CompilationUnitSyntax Root, SemanticModel Model)> GetDocumentBindingAsync(
+            Document document, CancellationToken ct) =>
+            (await GetRootAsync(document, ct).ConfigureAwait(false),
+                await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
+                    ?? throw InvalidOperationErrors.Internal("The projected consumer semantic model is unavailable."));
+
+        private static IEnumerable<(T Item, SyntaxNode Node)> MarkedNodes<T>(
+            CompilationUnitSyntax root, IEnumerable<T> items, Func<T, SyntaxAnnotation> getAnnotation)
+        {
+            var byAnnotation = items.ToDictionary(getAnnotation);
+            foreach (var node in root.GetAnnotatedNodes(AnnotationKind))
+            {
+                foreach (var annotation in node.GetAnnotations(AnnotationKind))
+                {
+                    if (byAnnotation.TryGetValue(annotation, out var item))
+                        yield return (item, node);
                 }
             }
         }
 
-        foreach (var (id, updatedRoot) in updates)
+        private bool HasSelectedBinding(SyntaxNode node, SemanticModel model, CancellationToken ct) =>
+            ReadBinding(model, node, ct) is { } symbol && IsSelected(TypeDenotedBy(node, symbol), projected: true);
+
+        private async Task<Solution> RepairReferencesAsync(
+            Solution solution, IEnumerable<DocumentId> relevant, DocumentId destination, bool shortReferences, CancellationToken ct)
         {
-            solution = solution.WithDocumentSyntaxRoot(id, updatedRoot);
-        }
-        return new ConsumerUpdateResult(solution, fallbackFiles);
-    }
-
-    /// <summary>
-    /// Ambient-resolution-aware, per-scope import rewrite. Rules:
-    /// <list type="bullet">
-    ///   <item><description>A reference site needs <c>using toNamespace</c> when, bound in the updated solution, it resolves to nothing: ambient resolution (equal to the destination or a descendant; ancestors DO need the using, C# lookup climbs ancestors only), an import in ANY enclosing scope and a <c>global using</c> in another file have all bound the sites they cover already. One import is added to the compilation unit when any site needs it and the unit does not import it.</description></item>
-    ///   <item><description>A plain <c>using fromNamespace</c> in a scope is removed ONLY if no sibling types remain in that namespace and no namespace declared inside that scope is ambient to <paramref name="fromKey"/> (avoids touching an import that was already redundant before the move).</description></item>
-    ///   <item><description>When in doubt, keep the <c>using</c> — band-aid removals risk breaking compile.</description></item>
-    /// </list>
-    /// </summary>
-    private static CompilationUnitSyntax AdjustImports(
-        CompilationUnitSyntax root,
-        SemanticModel semanticModel,
-        string typeName,
-        string fromKey,
-        string toNamespace,
-        string toKey,
-        bool siblingTypesRemaining,
-        CancellationToken ct,
-        out bool keptFallback)
-    {
-        keptFallback = false;
-        var namespaces = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().ToList();
-
-        // An alias of the old namespace dangles once nothing declares that namespace any more (a
-        // child namespace or a remaining declaration keeps it alive, and the alias then still binds).
-        var oldNamespaceGone = root.DescendantNodes().OfType<UsingDirectiveSyntax>().Any(directive => IsAliasOfNamespace(directive, fromKey))
-            && NamespaceMemberClassifier.FindNamespaceSymbol(
-                semanticModel.Compilation.GlobalNamespace, fromKey.Split('.', StringSplitOptions.RemoveEmptyEntries)) is null;
-
-        var needsNewImport = !root.Usings.Any(directive => NamespaceNameIdentity.ImportsNamespace(directive, toKey))
-            && root.DescendantNodes().OfType<SimpleNameSyntax>().Any(site => IsUnboundTypeNameSite(site, typeName, semanticModel, ct));
-
-        var rewrittenScopes = new Dictionary<BaseNamespaceDeclarationSyntax, SyntaxList<UsingDirectiveSyntax>>();
-        foreach (var scope in namespaces)
-        {
-            var usings = RewriteScopeUsings(scope.Usings, scope, fromKey, siblingTypesRemaining, ref keptFallback);
-            usings = RetargetDanglingAliases(usings, fromKey, toNamespace, oldNamespaceGone);
-            if (usings != scope.Usings) rewrittenScopes[scope] = usings;
+            var rewrites = new List<(DocumentId Id, CompilationUnitSyntax Root)>();
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                var sites = MarkedNodes(root, GetBindings(id, destination).References, item => item.Annotation)
+                    .Where(pair => pair.Item.Short == shortReferences && !pair.Item.TypeAlias &&
+                        !HasSelectedBinding(pair.Node, model, ct))
+                    .ToDictionary(pair => pair.Node, pair => pair.Item);
+                if (sites.Count > 0)
+                {
+                    rewrites.Add((id, root.ReplaceNodes(sites.Keys, (original, rewritten) =>
+                        Qualify(rewritten, sites[original]))));
+                }
+            }
+            foreach (var (id, root) in rewrites)
+                solution = solution.WithDocumentSyntaxRoot(id, root);
+            return solution;
         }
 
-        var rootUsings = RewriteScopeUsings(root.Usings, root, fromKey, siblingTypesRemaining, ref keptFallback);
-        rootUsings = RetargetDanglingAliases(rootUsings, fromKey, toNamespace, oldNamespaceGone);
-        if (needsNewImport)
+        private async Task<Solution> RepairCarriedOperandBindingsAsync(Solution solution, DocumentId destination, CancellationToken ct)
         {
-            // NOTE: SyntaxFactory.UsingDirective emits a keyword token without trailing trivia, so
-            // the `using` keyword would glue onto the namespace name (`usingChild;`). We explicitly
-            // construct the using-keyword token with a trailing space mirroring the pattern used by
-            // CrossProjectRefactoringService's namespace-declaration token construction.
-            rootUsings = rootUsings.Add(SyntaxFactory.UsingDirective(
-                    usingKeyword: SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space),
-                    staticKeyword: default,
-                    alias: null,
-                    name: ReceivingNamespaceFactory.CreateName(toNamespace),
-                    semicolonToken: SyntaxFactory.Token(SyntaxKind.SemicolonToken))
-                .WithTrailingTrivia(SyntaxFactory.EndOfLine(Environment.NewLine)));
+            var document = solution.GetDocument(destination)
+                ?? throw InvalidOperationErrors.Internal("The projected destination document is unavailable.");
+            var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+            var parts = GetBindings(destination, destination).ImportOperands.SelectMany(operand => operand.Parts);
+            var rewrites = MarkedNodes(root, parts, part => part.Annotation)
+                .Where(pair => ReadBinding(model, pair.Node, ct) is not ITypeSymbol symbol ||
+                    TypeIdentity(symbol, projected: true) != pair.Item.Binding)
+                .ToDictionary(pair => (NameSyntax)pair.Node, pair => pair.Item.Qualifier);
+            if (rewrites.Count == 0)
+                return solution;
+            root = root.ReplaceNodes(rewrites.Keys, (original, rewritten) =>
+                rewritten.CopyAnnotationsTo(QualifyName(rewritten, rewrites[original])));
+            return solution.WithDocumentSyntaxRoot(destination, root);
         }
 
-        var newRoot = rewrittenScopes.Count == 0
-            ? root
-            : root.ReplaceNodes(rewrittenScopes.Keys, (original, rewritten) => rewritten.WithUsings(rewrittenScopes[original]));
-        return rootUsings == root.Usings ? newRoot : newRoot.WithUsings(rootUsings);
-    }
+        private UsingDirectiveSyntax CreateDestinationImport(CompilationUnitSyntax root) =>
+            SyntaxFactory.UsingDirective(ReceivingNamespaceFactory.CreateName(destinationNamespace))
+                .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                .WithTrailingTrivia(DocumentEndOfLine(root));
 
-    /// <summary>
-    /// True when <paramref name="site"/> is a simple-name use of the relocated type that binds to
-    /// nothing at all (the old import no longer reaches it, and no ambient namespace, scope import or
-    /// global import supplies the destination). Generic uses (<c>Selected&lt;T&gt;</c>) are simple
-    /// names too. A name that binds to a symbol, or is ambiguous between candidates, a member-access
-    /// or qualified right-hand side, and a name inside a using directive are not such a use.
-    /// </summary>
-    private static bool IsUnboundTypeNameSite(
-        SimpleNameSyntax site, string typeName, SemanticModel semanticModel, CancellationToken ct)
-    {
-        if (!string.Equals(site.Identifier.ValueText, typeName, StringComparison.Ordinal)) return false;
-        if (site.Parent is QualifiedNameSyntax qualified && qualified.Right == site) return false;
-        if (site.Parent is AliasQualifiedNameSyntax aliasQualified && aliasQualified.Name == site) return false;
-        if (site.Parent is MemberAccessExpressionSyntax memberAccess && memberAccess.Name == site) return false;
-        if (site.Parent is MemberBindingExpressionSyntax) return false;
-        if (site.Ancestors().OfType<UsingDirectiveSyntax>().Any()) return false;
-
-        var info = semanticModel.GetSymbolInfo(site, ct);
-        return info.Symbol is null && info.CandidateSymbols.IsEmpty;
-    }
-
-    /// <summary>
-    /// Applies the old-import decision to one <c>using</c> list. Keeps the import (and flags the
-    /// fallback) while sibling types remain or the scope is itself ambient to the old namespace.
-    /// </summary>
-    private static SyntaxList<UsingDirectiveSyntax> RewriteScopeUsings(
-        SyntaxList<UsingDirectiveSyntax> usings,
-        SyntaxNode scope,
-        string fromKey,
-        bool siblingTypesRemaining,
-        ref bool keptFallback)
-    {
-        var oldImports = usings.Where(directive => NamespaceNameIdentity.ImportsNamespace(directive, fromKey)).ToList();
-        if (oldImports.Count == 0) return usings;
-
-        var ambientToOld = scope.DescendantNodesAndSelf().OfType<BaseNamespaceDeclarationSyntax>()
-            .Any(declared => IsAmbientTo(QualifiedNamespaceName(declared), fromKey));
-        if (siblingTypesRemaining || ambientToOld)
+        private static SyntaxTrivia DocumentEndOfLine(CompilationUnitSyntax root)
         {
-            // Sibling types still in the old namespace may be referenced by this scope, or the
-            // import was already redundant before the move: keep it and record it for the warning.
-            keptFallback = true;
-            return usings;
+            var endOfLine = root.DescendantTrivia().FirstOrDefault(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+            return endOfLine.RawKind == 0 ? SyntaxFactory.LineFeed : endOfLine;
         }
 
-        // Old namespace is empty after the move and this scope cannot see it ambiently: drop it.
-        return SyntaxFactory.List(usings.Where(directive => !oldImports.Contains(directive)));
-    }
-
-    /// <summary>True for <c>using A = N;</c> naming the namespace with the given key (not <c>using static</c>, which names a type).</summary>
-    private static bool IsAliasOfNamespace(UsingDirectiveSyntax directive, string namespaceKey) =>
-        directive.Alias is not null
-        && directive.StaticKeyword.IsKind(SyntaxKind.None)
-        && string.Equals(NamespaceNameIdentity.Of(directive.Name), namespaceKey, StringComparison.Ordinal);
-
-    /// <summary>
-    /// Retargets <c>using A = Old;</c> to the destination when <paramref name="oldNamespaceGone"/>:
-    /// everything the emptied namespace held now lives there, so the alias keeps its meaning.
-    /// </summary>
-    private static SyntaxList<UsingDirectiveSyntax> RetargetDanglingAliases(
-        SyntaxList<UsingDirectiveSyntax> usings, string fromKey, string toNamespace, bool oldNamespaceGone)
-    {
-        if (!oldNamespaceGone) return usings;
-        return SyntaxFactory.List(usings.Select(directive => IsAliasOfNamespace(directive, fromKey)
-            ? directive.WithName(ReceivingNamespaceFactory.CreateName(toNamespace).WithTriviaFrom(directive.Name!))
-            : directive));
-    }
-
-    /// <summary>Full dotted name of a namespace declaration, including the declarations it is nested in.</summary>
-    private static string QualifiedNamespaceName(BaseNamespaceDeclarationSyntax declaration) =>
-        string.Join('.', declaration.AncestorsAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Reverse()
-            .Select(declared => NamespaceNameIdentity.Of(declared.Name)));
-
-    /// <summary>
-    /// C# ambient-namespace resolution: a file whose namespace is <c>A.B.C</c> can resolve
-    /// symbols declared in <c>A.B.C</c>, <c>A.B</c>, <c>A</c>, and the global namespace without
-    /// any <c>using</c>. Lookup climbs ancestors only — a file in <c>A.B</c> cannot resolve
-    /// <c>A.B.C</c> symbols ambiently and still requires <c>using A.B.C;</c>. Returns
-    /// <see langword="true"/> only when the consumer's namespace equals the target or is a
-    /// strict descendant of it.
-    /// </summary>
-    private static bool IsAmbientTo(string consumerNamespace, string targetNamespace)
-    {
-        if (string.IsNullOrEmpty(consumerNamespace) || string.IsNullOrEmpty(targetNamespace))
+        /// <summary>
+        /// A short reference that reaches the old namespace only through another file's global
+        /// extern-qualified import cannot be qualified in its own file, which lacks the extern
+        /// alias. While that import must stay for the old namespace's remaining types, add the
+        /// destination beside it, as a global import of the same reference alias.
+        /// </summary>
+        private async Task<Solution> AddOwnerDestinationImportsAsync(
+            Solution solution, IReadOnlyList<DocumentId> relevant, IReadOnlySet<SyntaxAnnotation> owners,
+            DocumentId destination, CancellationToken ct)
         {
+            foreach (var owner in owners)
+            {
+                if (await CountUnresolvedOwnedSitesAsync(solution, relevant, owner, destination, ct).ConfigureAwait(false) == 0)
+                    continue;
+                (DocumentId Id, UsingDirectiveSyntax Directive, string Alias)? found = null;
+                foreach (var id in relevant)
+                {
+                    if (solution.GetDocument(id) is not { } candidate)
+                        continue;
+                    var candidateRoot = await GetRootAsync(candidate, ct).ConfigureAwait(false);
+                    foreach (var (item, node) in MarkedNodes(candidateRoot, GetBindings(id, destination).OldImports
+                        .Where(import => import.Annotation == owner), import => import.Annotation))
+                    {
+                        if (item.ExternAlias is { } alias)
+                            found = (id, (UsingDirectiveSyntax)node, alias);
+                    }
+                }
+
+                // A global import in a linked file also reaches the other project; leave such a
+                // site unresolved so the final binding check refuses the preview.
+                if (found is not { } ownerImport || solution.GetDocument(ownerImport.Id) is not { FilePath: { } path } document ||
+                    solution.GetDocumentIdsWithFilePath(path).Length > 1)
+                {
+                    continue;
+                }
+                var root = await GetRootAsync(document, ct).ConfigureAwait(false);
+                var index = root.Usings.IndexOf(ownerImport.Directive);
+                var import = SyntaxFactory.UsingDirective(CreateQualifiedDestination(ownerImport.Alias))
+                    .WithGlobalKeyword(SyntaxFactory.Token(SyntaxKind.GlobalKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithTrailingTrivia(DocumentEndOfLine(root));
+                if (index < 0 || root.Usings.Any(existing => existing.IsEquivalentTo(import)))
+                    continue;
+                var trial = solution.WithDocumentSyntaxRoot(ownerImport.Id, root.WithUsings(root.Usings.Insert(index + 1, import)));
+                var (trialRoot, trialModel) = await GetDocumentBindingAsync(
+                    trial.GetDocument(ownerImport.Id)!, ct).ConfigureAwait(false);
+                if (!IsDestinationNamespace(trialModel.GetSymbolInfo(trialRoot.Usings[index + 1].NamespaceOrType, ct).Symbol) ||
+                    await CountUnresolvedOwnedSitesAsync(trial, relevant, owner, destination, ct).ConfigureAwait(false) > 0)
+                {
+                    continue;
+                }
+                var changesUnrelated = false;
+                foreach (var id in document.Project.DocumentIds)
+                {
+                    if (await ChangesUnrelatedBindingAsync(solution, trial, id, destination, ct).ConfigureAwait(false))
+                    {
+                        changesUnrelated = true;
+                        break;
+                    }
+                }
+                if (!changesUnrelated)
+                    solution = trial;
+            }
+            return solution;
+        }
+
+        private async Task<int> CountUnresolvedOwnedSitesAsync(
+            Solution solution, IEnumerable<DocumentId> relevant, SyntaxAnnotation owner, DocumentId destination, CancellationToken ct)
+        {
+            var count = 0;
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                count += MarkedNodes(root, GetBindings(id, destination).References.Where(reference => reference.ImportOwner == owner),
+                    reference => reference.Annotation).Count(pair => !HasSelectedBinding(pair.Node, model, ct));
+            }
+            return count;
+        }
+
+
+        private SyntaxNode Qualify(SyntaxNode node, Reference reference)
+        {
+            var prefix = CreateQualifiedDestination(reference.ExternAlias);
+            SyntaxNode replacement = node switch
+            {
+                SimpleNameSyntax shortName when reference.ExpressionName => SyntaxFactory.MemberAccessExpression(
+                    SyntaxKind.SimpleMemberAccessExpression, SyntaxFactory.ParseExpression(prefix.ToString()),
+                    shortName.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
+                NameSyntax name => QualifyName(name, prefix),
+                MemberAccessExpressionSyntax member => member.WithExpression(
+                    WithQualifierTrivia(SyntaxFactory.ParseExpression(prefix.ToString()), member.Expression)),
+                AttributeSyntax attribute => attribute.WithName(QualifyName(attribute.Name, prefix)),
+                TypeCrefSyntax cref when cref.Type is NameSyntax name => cref.WithType(QualifyName(name, prefix)),
+                QualifiedCrefSyntax cref => cref.WithContainer(WithQualifierTrivia(prefix, cref.Container)),
+                NameMemberCrefSyntax cref => SyntaxFactory.QualifiedCref(prefix, cref.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
+                _ => throw InvalidOperationErrors.Internal("The selected consumer reference cannot be qualified."),
+            };
+            return node.CopyAnnotationsTo(replacement.WithTriviaFrom(node).WithoutAnnotations(AnnotationKind));
+        }
+
+        private static NameSyntax QualifyName(NameSyntax name, NameSyntax destinationPrefix)
+        {
+            var right = RightmostName(name);
+            var qualifier = destinationPrefix;
+            var separator = default(SyntaxToken);
+            switch (name)
+            {
+                case QualifiedNameSyntax qualified:
+                    qualifier = WithQualifierTrivia(qualifier, qualified.Left);
+                    separator = qualified.DotToken;
+                    break;
+                case AliasQualifiedNameSyntax alias:
+                    qualifier = WithQualifierTrivia(qualifier, alias.Alias);
+                    separator = alias.ColonColonToken;
+                    break;
+                case SimpleNameSyntax:
+                    right = right.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind);
+                    break;
+            }
+
+            if (destinationPrefix is IdentifierNameSyntax)
+            {
+                var colon = SyntaxFactory.Token(SyntaxKind.ColonColonToken).WithTriviaFrom(separator);
+                return SyntaxFactory.AliasQualifiedName((IdentifierNameSyntax)qualifier, colon, right).WithTriviaFrom(name);
+            }
+            var dot = SyntaxFactory.Token(SyntaxKind.DotToken).WithTriviaFrom(separator);
+            return SyntaxFactory.QualifiedName(qualifier, dot, right).WithTriviaFrom(name);
+        }
+
+        private static T WithQualifierTrivia<T>(T replacement, SyntaxNode original) where T : SyntaxNode
+        {
+            // Tokens that cease to exist can carry comments between namespace segments or
+            // around the alias operator. Keep that trivia in order before the original separator.
+            var inner = original.DescendantTrivia().Where(trivia => original.Span.Contains(trivia.Span));
+            return replacement.WithLeadingTrivia(original.GetLeadingTrivia())
+                .WithTrailingTrivia(SyntaxFactory.TriviaList(inner).AddRange(original.GetTrailingTrivia()));
+        }
+
+        private static SimpleNameSyntax RightmostName(NameSyntax name) => name switch
+        {
+            QualifiedNameSyntax qualified => qualified.Right,
+            AliasQualifiedNameSyntax alias => alias.Name,
+            SimpleNameSyntax simple => simple,
+            _ => throw InvalidOperationErrors.Internal("The selected qualified type has no simple name."),
+        };
+
+        private async Task<bool> ChangesUnrelatedBindingAsync(
+            Solution before, Solution after, DocumentId id, DocumentId destination, CancellationToken ct)
+        {
+            if (before.GetDocument(id) is not { } previous || after.GetDocument(id) is not { } next ||
+                (id != destination && !_documents.ContainsKey(id)))
+            {
+                return false;
+            }
+            var (previousRoot, previousModel) = await GetDocumentBindingAsync(previous, ct).ConfigureAwait(false);
+            var (nextRoot, nextModel) = await GetDocumentBindingAsync(next, ct).ConfigureAwait(false);
+            var lookups = GetBindings(id, destination).Lookups;
+            var previousByAnnotation = MarkedNodes(previousRoot, lookups, item => item.Annotation).ToLookup(pair => pair.Item.Annotation);
+            foreach (var (lookup, node) in MarkedNodes(nextRoot, lookups, item => item.Annotation))
+            {
+                var binding = ReadBinding(nextModel, node, ct);
+                if (binding is not null && BindingIdentity(binding, projected: true) == lookup.OriginalBinding)
+                    continue;
+                var beforeBindings = previousByAnnotation[lookup.Annotation].Select(pair => ReadBinding(previousModel, pair.Node, ct));
+                if (beforeBindings.Any(symbol => symbol is not null &&
+                    BindingIdentity(symbol, projected: true) == lookup.OriginalBinding))
+                {
+                    return true;
+                }
+            }
             return false;
         }
-        if (string.Equals(consumerNamespace, targetNamespace, StringComparison.Ordinal))
+
+        private async Task<Solution> ReconcileLinkedConsumersAsync(Solution projection, DocumentId destination, CancellationToken ct)
         {
-            return true;
+            var groups = Solution.Projects.SelectMany(project => project.Documents)
+                .Where(document => document.FilePath is not null)
+                .GroupBy(document => document.FilePath!, FileSystemPath.Comparer)
+                .Where(group => group.Count() > 1);
+            foreach (var group in groups)
+            {
+                var originalDocuments = group.ToArray();
+                var originalText = await originalDocuments[0].GetTextAsync(ct).ConfigureAwait(false);
+                var changesByDocument = new Dictionary<DocumentId, IReadOnlyList<TextChange>>();
+                var sharedEdits = new HashSet<TextChange>();
+                foreach (var original in originalDocuments)
+                {
+                    if (projection.GetDocument(original.Id) is not { } updated)
+                        throw LinkedBindingConflict();
+                    var oldTree = await original.GetSyntaxTreeAsync(ct).ConfigureAwait(false);
+                    var projectedTree = await updated.GetSyntaxTreeAsync(ct).ConfigureAwait(false);
+                    if (projectedTree is null || oldTree is null)
+                        continue;
+                    var changes = projectedTree.GetChanges(oldTree);
+                    changesByDocument.Add(updated.Id, changes.ToArray());
+                    foreach (var change in changes)
+                    {
+                        if (sharedEdits.Contains(change))
+                            continue;
+                        if (sharedEdits.Any(existing => existing.Span.IntersectsWith(change.Span)))
+                            throw LinkedBindingConflict();
+                        sharedEdits.Add(change);
+                    }
+                }
+                if (sharedEdits.Count == 0)
+                    continue;
+
+                var orderedEdits = sharedEdits.OrderBy(change => change.Span.Start).ToArray();
+                var mergedText = originalText.WithChanges(orderedEdits);
+                foreach (var original in originalDocuments)
+                {
+                    if (!changesByDocument.TryGetValue(original.Id, out var localEdits))
+                        continue;
+                    var updated = projection.GetDocument(original.Id)!;
+                    var activeText = await updated.GetTextAsync(ct).ConfigureAwait(false);
+                    if (activeText.ContentEquals(mergedText))
+                        continue;
+
+                    // Coordinates of the extra, nonoverlapping edits in this view's current text.
+                    var extras = orderedEdits.Except(localEdits).Select(change => new TextChange(
+                        TextSpan.FromBounds(Translate(change.Span.Start, localEdits, asEnd: true),
+                            Translate(change.Span.End, localEdits, asEnd: true)), change.NewText ?? "")).ToArray();
+                    var candidate = updated.WithText(mergedText);
+                    var oldRoot = await GetRootAsync(updated, ct).ConfigureAwait(false);
+                    var newRoot = await GetRootAsync(candidate, ct).ConfigureAwait(false);
+                    var bySpan = newRoot.DescendantNodes(descendIntoTrivia: true).ToLookup(node => node.Span);
+                    var markers = new Dictionary<SyntaxNode, List<SyntaxAnnotation>>();
+                    foreach (var node in oldRoot.GetAnnotatedNodes(AnnotationKind))
+                    {
+                        var span = TextSpan.FromBounds(Translate(node.SpanStart, extras, asEnd: false),
+                            Translate(node.Span.End, extras, asEnd: true));
+                        var matches = bySpan[span];
+                        var match = matches.FirstOrDefault(item => item.RawKind == node.RawKind)
+                            ?? matches.FirstOrDefault(item => IsLookup(node) && IsLookup(item));
+                        if (match is null)
+                            throw LinkedBindingConflict();
+                        if (!markers.TryGetValue(match, out var annotations))
+                            markers.Add(match, annotations = []);
+                        annotations.AddRange(node.GetAnnotations(AnnotationKind));
+                    }
+
+                    newRoot = newRoot.ReplaceNodes(markers.Keys, (originalNode, rewritten) =>
+                        rewritten.WithAdditionalAnnotations(markers[originalNode]));
+                    var proposed = candidate.WithSyntaxRoot(newRoot).Project.Solution;
+                    if (await ChangesUnrelatedBindingAsync(projection, proposed, original.Id, destination, ct).ConfigureAwait(false))
+                        throw LinkedBindingConflict();
+                    projection = proposed;
+                }
+            }
+            return projection;
         }
-        // Consumer's namespace is a strict descendant of the target (e.g. consumer A.B.C sees A.B).
-        // Note: a consumer that is an ANCESTOR of the target (e.g. consumer A.B referencing a type
-        // in A.B.C) is NOT ambient — C# lookup climbs ancestors, it does not descend — so the
-        // consumer still needs `using A.B.C;`.
-        if (consumerNamespace.StartsWith(targetNamespace + ".", StringComparison.Ordinal))
+
+        private static int Translate(int position, IEnumerable<TextChange> changes, bool asEnd)
         {
-            return true;
+            var delta = 0;
+            foreach (var change in changes)
+            {
+                if (change.Span.End < position || change.Span.End == position && (!asEnd || !change.Span.IsEmpty))
+                    delta += (change.NewText?.Length ?? 0) - change.Span.Length;
+                else if (change.Span.Start < position)
+                    return change.Span.Start + delta + (asEnd ? change.NewText?.Length ?? 0 : 0);
+            }
+            return position + delta;
         }
-        return false;
+
+        private static PublicInvalidOperationException LinkedBindingConflict() =>
+            new("The namespace change could not preserve every binding in a linked consumer file.");
+
+        private static PublicInvalidOperationException BindingConflict() =>
+            new("The namespace change could not preserve every consumer binding. Choose another destination namespace.");
+
+        private static bool IsLookup(SyntaxNode node) => node switch
+        {
+            // The full name binds its rightmost type or member in the complete context.
+            SimpleNameSyntax simple when simple.Parent is QualifiedNameSyntax qualified && qualified.Right == simple => false,
+            SimpleNameSyntax simple when simple.Parent is AliasQualifiedNameSyntax alias && (alias.Name == simple || alias.Alias == simple) => false,
+            SimpleNameSyntax simple when simple.Parent is MemberAccessExpressionSyntax member && member.Name == simple => false,
+            SimpleNameSyntax simple when simple.Parent is NameMemberCrefSyntax cref && cref.Name == simple => false,
+            SimpleNameSyntax simple when simple.Parent is AttributeSyntax attribute && attribute.Name == simple => false,
+            TypeSyntax type when type.Parent is AttributeSyntax attribute && attribute.Name == type => false,
+            TypeSyntax type when type.Parent is TypeCrefSyntax => false,
+            MemberCrefSyntax member when member.Parent is QualifiedCrefSyntax => false,
+            NameSyntax name when name.Parent is BaseNamespaceDeclarationSyntax => false,
+            TypeSyntax or MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or InvocationExpressionSyntax or
+                AttributeSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax or CrefSyntax => true,
+            _ => false,
+        };
+
+        private static ISymbol? ReadBinding(SemanticModel model, SyntaxNode node, CancellationToken ct)
+        {
+            var symbol = model.GetSymbolInfo(node, ct).Symbol;
+            return symbol ?? (node is TupleTypeSyntax or ArrayTypeSyntax or NullableTypeSyntax
+                ? model.GetTypeInfo(node, ct).Type
+                : null);
+        }
+
+        private static ITypeSymbol? TypeDenotedBy(SyntaxNode node, ISymbol symbol) => symbol switch
+        {
+            ITypeSymbol type => type,
+            IMethodSymbol { MethodKind: MethodKind.Constructor } constructor when node is AttributeSyntax
+                => constructor.ContainingType,
+            _ => null,
+        };
+
+        private static bool CanQualify(SyntaxNode node) => node is NameSyntax or MemberAccessExpressionSyntax or AttributeSyntax or
+            TypeCrefSyntax or NameMemberCrefSyntax or QualifiedCrefSyntax { Member: NameMemberCrefSyntax { Parameters: null } };
+
+        private static bool IsExpressionName(SyntaxNode node) =>
+            node is SimpleNameSyntax && (node.Parent is ArgumentSyntax ||
+                node.Parent is MemberAccessExpressionSyntax member && member.Expression == node);
+
+        private static bool IsShortReference(SyntaxNode node) => node switch
+        {
+            SimpleNameSyntax or NameMemberCrefSyntax { Name: SimpleNameSyntax } or TypeCrefSyntax { Type: SimpleNameSyntax } or
+                AttributeSyntax { Name: SimpleNameSyntax } => !node.Ancestors().Any(ancestor => ancestor is UsingDirectiveSyntax),
+            _ => false,
+        };
+
+
+        private (string Alias, UsingDirectiveSyntax Directive)? FindExternImport(SyntaxNode node, SemanticModel model, CancellationToken ct)
+        {
+            foreach (var scope in model.GetImportScopes(node.SpanStart, ct))
+            {
+                foreach (var import in scope.Imports)
+                {
+                    if (import.NamespaceOrType is not INamespaceSymbol target || !IsOldNamespace(target) ||
+                        import.DeclaringSyntaxReference?.GetSyntax(ct).FirstAncestorOrSelf<UsingDirectiveSyntax>() is not { } directive)
+                    {
+                        continue;
+                    }
+                    var usingModel = model.Compilation.GetSemanticModel(directive.SyntaxTree);
+                    if (ExternQualifier(directive.NamespaceOrType, usingModel, ct) is { } qualifier)
+                        return (qualifier, directive);
+                }
+            }
+            return null;
+        }
+
+        private SyntaxAnnotation ImportMarker(DocumentId document, UsingDirectiveSyntax directive)
+        {
+            if (!_importMarkers.TryGetValue((document, directive.Span), out var marker))
+                _importMarkers.Add((document, directive.Span), marker = new SyntaxAnnotation(AnnotationKind));
+            return marker;
+        }
+
+        private static bool IsExternAliasInScope(SyntaxNode node, string alias) =>
+            node.Ancestors().Any(scope => (scope switch
+            {
+                CompilationUnitSyntax unit => unit.Externs,
+                BaseNamespaceDeclarationSyntax declaration => declaration.Externs,
+                _ => default,
+            }).Any(directive => directive.Identifier.ValueText == alias));
+
+        private static string? ExternQualifier(SyntaxNode node, SemanticModel model, CancellationToken ct)
+        {
+            var seenAliases = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            while (true)
+            {
+                var left = LeftmostName(node);
+                if (left is not IdentifierNameSyntax name ||
+                    model.GetAliasInfo(name, ct) is not { } alias || !seenAliases.Add(alias))
+                {
+                    return null;
+                }
+
+                var declaration = alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct);
+                if (declaration is ExternAliasDirectiveSyntax)
+                    return name.Identifier.Text;
+                if (declaration?.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not { } usingDirective)
+                    return null;
+
+                model = model.Compilation.GetSemanticModel(usingDirective.SyntaxTree);
+                node = usingDirective.NamespaceOrType;
+            }
+        }
+
+        private static SyntaxNode LeftmostName(SyntaxNode node) => node switch
+        {
+            QualifiedNameSyntax qualified => LeftmostName(qualified.Left),
+            MemberAccessExpressionSyntax member => LeftmostName(member.Expression),
+            AttributeSyntax attribute => LeftmostName(attribute.Name),
+            TypeCrefSyntax cref => LeftmostName(cref.Type),
+            NameMemberCrefSyntax cref => LeftmostName(cref.Name),
+            QualifiedCrefSyntax cref => LeftmostName(cref.Container),
+            AliasQualifiedNameSyntax alias => alias.Alias,
+            _ => node,
+        };
+
+        private bool IsSelected(ITypeSymbol? symbol, bool projected)
+        {
+            if (symbol is not INamedTypeSymbol { TypeKind: not TypeKind.Error } named)
+                return false;
+            var definition = named.OriginalDefinition;
+            return definition.Name == selectedType.Name && definition.Arity == selectedType.Arity &&
+                definition.ContainingType is null && Equals(definition.ContainingAssembly?.Identity, selectedType.ContainingAssembly.Identity) &&
+                NamespaceNameIdentity.Of(definition.ContainingNamespace) == (projected
+                    ? NamespaceNameIdentity.Of(destinationNamespace)
+                    : NamespaceNameIdentity.Of(selectedType.ContainingNamespace)) &&
+                definition.DeclaringSyntaxReferences.Any(reference => FileSystemPath.Comparer.Equals(
+                    reference.SyntaxTree.FilePath, projected ? _destinationPath : sourceDocument.FilePath));
+        }
+
+        // Syntactic pre-filter for the semantic capture. A reference to the moved type spells its
+        // name (or attribute short name) or reaches it through an import that names the old
+        // namespace; an alias declared elsewhere is global and captures its whole project.
+        private bool MaySpellReference(SyntaxNode root)
+        {
+            const string attributeSuffix = "Attribute";
+            var name = selectedType.Name;
+            var shortName = name.Length > attributeSuffix.Length && name.EndsWith(attributeSuffix, StringComparison.Ordinal)
+                ? name[..^attributeSuffix.Length]
+                : null;
+            var lastSegment = _sourceNamespace[^1];
+            return root.DescendantTokens(descendIntoTrivia: true).Any(token => token.IsKind(SyntaxKind.IdentifierToken) &&
+                (token.ValueText == name || token.ValueText == shortName || token.ValueText == lastSegment));
+        }
+
+        private bool IsOldNamespace(INamespaceSymbol symbol)
+        {
+            var assembly = symbol.ConstituentNamespaces.FirstOrDefault(part =>
+                Equals(part.ContainingAssembly?.Identity, selectedType.ContainingAssembly.Identity))?.ContainingAssembly;
+            if (assembly is null)
+                return false;
+            var original = NamespaceMemberClassifier.FindNamespaceSymbol(assembly.GlobalNamespace, _sourceNamespace);
+            return original is not null && symbol.ConstituentNamespaces.Any(part =>
+                SymbolEqualityComparer.Default.Equals(part, original));
+        }
+
+        private static HashSet<AssemblyIdentity> NamespaceContributors(INamespaceSymbol symbol) =>
+            symbol.ConstituentNamespaces.Select(part => part.ContainingAssembly?.Identity).OfType<AssemblyIdentity>().ToHashSet();
+
+        // Keys describe compiler symbols, including the mapped declaration within a constructed
+        // type, reduced extension method, overload signature or type owned by the moved declaration.
+        private string? BindingIdentity(ISymbol symbol, bool projected) => symbol switch
+        {
+            ITypeSymbol type => TypeIdentity(type, projected),
+            IMethodSymbol method => MethodIdentity(method, projected),
+            IPropertySymbol property => $"{TypeIdentity(property.ContainingType, projected)}.property {property.MetadataName}(" +
+                string.Join(",", property.Parameters.Select(parameter => ParameterIdentity(parameter, projected))) +
+                $"):{TypeIdentity(property.Type, projected)}",
+            IFieldSymbol field => $"{TypeIdentity(field.ContainingType, projected)}.field {field.MetadataName}:{TypeIdentity(field.Type, projected)}",
+            IEventSymbol @event => $"{TypeIdentity(@event.ContainingType, projected)}.event {@event.MetadataName}:{TypeIdentity(@event.Type, projected)}",
+            ILocalSymbol local => $"local {local.Name}:{TypeIdentity(local.Type, projected)}",
+            IParameterSymbol parameter => $"parameter {parameter.Name}:{ParameterIdentity(parameter, projected)}",
+            _ => null,
+        };
+
+        private string MethodIdentity(IMethodSymbol method, bool projected)
+        {
+            var definition = (method.ReducedFrom ?? method).OriginalDefinition;
+            var owner = definition.ContainingType is { } type ? TypeIdentity(type, projected) : "";
+            var parameters = string.Join(",", definition.Parameters.Select(parameter => ParameterIdentity(parameter, projected)));
+            var arguments = string.Join(",", method.TypeArguments.Select(argument => TypeIdentity(argument, projected)));
+            return $"{owner}.method {definition.MetadataName}\x60{definition.Arity}({parameters})<{arguments}>:" +
+                $"{TypeIdentity(method.ContainingType, projected)}:{TypeIdentity(method.ReturnType, projected)}";
+        }
+
+        private string ParameterIdentity(IParameterSymbol parameter, bool projected) =>
+            $"{parameter.RefKind} {TypeIdentity(parameter.Type, projected)}";
+
+        private string TypeIdentity(ITypeSymbol? symbol, bool projected) => symbol switch
+        {
+            null => "",
+            IArrayTypeSymbol array => $"{TypeIdentity(array.ElementType, projected)}[{array.Rank}]",
+            IPointerTypeSymbol pointer => $"{TypeIdentity(pointer.PointedAtType, projected)}*",
+            IFunctionPointerTypeSymbol pointer => MethodIdentity(pointer.Signature, projected),
+            ITypeParameterSymbol parameter => $"{parameter.TypeParameterKind}#{parameter.Ordinal}",
+            INamedTypeSymbol named => NamedTypeIdentity(named, projected),
+            _ => symbol.TypeKind.ToString(),
+        };
+
+        private string NamedTypeIdentity(INamedTypeSymbol symbol, bool projected)
+        {
+            var definition = symbol.OriginalDefinition;
+            var key = IsSelected(definition, projected) ? "<selected>" : definition.MetadataName;
+            if (definition.ContainingType is not null)
+                key = $"{TypeIdentity(symbol.ContainingType, projected)}.{key}";
+            else if (key != "<selected>")
+            {
+                var source = string.Join("|", definition.Locations.Where(location => location.IsInSource)
+                    .Select(location => location.SourceTree?.FilePath).Distinct(FileSystemPath.Comparer));
+                key = $"[{definition.ContainingAssembly?.Identity}|{source}] {NamespaceNameIdentity.Of(definition.ContainingNamespace)}.{key}";
+            }
+            return symbol.Arity == 0 || symbol.IsUnboundGenericType ? key :
+                key + "<" + string.Join(",", symbol.TypeArguments.Select(argument => TypeIdentity(argument, projected))) + ">";
+        }
     }
 }
