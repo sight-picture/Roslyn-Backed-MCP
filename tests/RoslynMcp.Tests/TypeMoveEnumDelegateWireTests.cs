@@ -111,123 +111,113 @@ public sealed class TypeMoveEnumDelegateWireTests : IsolatedWorkspaceTestBase
             }));
         });
 
-        try
+        var loaded = await harness.Client.CallToolAsync("workspace_load",
+            new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
+            cancellationToken: CancellationToken.None);
+        Assert.AreNotEqual(true, loaded.IsError);
+        var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
+        var previewArguments = new Dictionary<string, object?>
         {
-            var loaded = await harness.Client.CallToolAsync("workspace_load",
-                new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
-                cancellationToken: CancellationToken.None);
-            Assert.AreNotEqual(true, loaded.IsError);
-            var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
-            var previewArguments = new Dictionary<string, object?>
-            {
-                ["workspaceId"] = id,
-                ["typeName"] = "WireSelected",
-                ["fromNamespace"] = "Old",
-                ["toNamespace"] = "New",
-            };
-            var previewReply = await harness.Client.CallToolAsync("change_type_namespace_preview", previewArguments,
-                cancellationToken: CancellationToken.None);
-            var token = JsonNode.Parse(previewReply.Content.OfType<TextContentBlock>().Single().Text)!["previewToken"]!.GetValue<string>();
-            var applyArguments = new Dictionary<string, object?> { ["previewToken"] = token };
-            await harness.Client.CallToolAsync("rename_apply", applyArguments, cancellationToken: CancellationToken.None);
+            ["workspaceId"] = id,
+            ["typeName"] = "WireSelected",
+            ["fromNamespace"] = "Old",
+            ["toNamespace"] = "New",
+        };
+        var previewReply = await harness.Client.CallToolAsync("change_type_namespace_preview", previewArguments,
+            cancellationToken: CancellationToken.None);
+        var token = JsonNode.Parse(previewReply.Content.OfType<TextContentBlock>().Single().Text)!["previewToken"]!.GetValue<string>();
+        var applyArguments = new Dictionary<string, object?> { ["previewToken"] = token };
+        await harness.Client.CallToolAsync("rename_apply", applyArguments, cancellationToken: CancellationToken.None);
 
-            var incoming = requests.Select(message => JsonNode.Parse(message)!.AsObject()).ToArray();
-            var outgoing = harness.RawServerMessages.Select(message => JsonNode.Parse(message)!.AsObject()).ToArray();
-            JsonObject ResponseFor(JsonNode request) => outgoing.Single(response => JsonNode.DeepEquals(request["id"], response["id"]));
-            JsonObject CheckCall(string tool, Dictionary<string, object?> expectedArguments)
-            {
-                var request = incoming.Single(message => message["method"]?.GetValue<string>() == "tools/call" &&
-                    message["params"]?["name"]?.GetValue<string>() == tool);
-                Assert.AreEqual("2.0", request["jsonrpc"]!.GetValue<string>());
-                Assert.IsNotNull(request["id"]);
-                var parameters = request["params"]!.AsObject();
-                Assert.IsTrue(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(expectedArguments), parameters["arguments"]));
-                var response = ResponseFor(request);
-                Assert.AreEqual("2.0", response["jsonrpc"]!.GetValue<string>());
-                if (version == "2026-07-28")
-                {
-                    var meta = parameters["_meta"]!.AsObject();
-                    Assert.AreEqual(version, meta["io.modelcontextprotocol/protocolVersion"]!.GetValue<string>());
-                    Assert.IsNotNull(meta["io.modelcontextprotocol/clientInfo"]);
-                    Assert.IsNotNull(meta["io.modelcontextprotocol/clientCapabilities"]);
-                    Assert.IsNotNull(response["result"]!["_meta"]!["io.modelcontextprotocol/serverInfo"]);
-                }
-                var result = response["result"]!.AsObject();
-                CollectionAssert.AreEquivalent(version == "2026-07-28" ? new[] { "content", "resultType", "_meta" } : new[] { "content" },
-                    result.Select(pair => pair.Key).ToArray());
-                var text = result["content"]!.AsArray().Single()!.AsObject();
-                CollectionAssert.AreEquivalent(new[] { "type", "text" }, text.Select(pair => pair.Key).ToArray());
-                Assert.AreEqual("text", text["type"]!.GetValue<string>());
-                return SuccessPayload(response, version);
-            }
-
+        var incoming = requests.Select(message => JsonNode.Parse(message)!.AsObject()).ToArray();
+        var outgoing = harness.RawServerMessages.Select(message => JsonNode.Parse(message)!.AsObject()).ToArray();
+        JsonObject ResponseFor(JsonNode request) => outgoing.Single(response => JsonNode.DeepEquals(request["id"], response["id"]));
+        JsonObject CheckCall(string tool, Dictionary<string, object?> expectedArguments)
+        {
+            var request = incoming.Single(message => message["method"]?.GetValue<string>() == "tools/call" &&
+                message["params"]?["name"]?.GetValue<string>() == tool);
+            Assert.AreEqual("2.0", request["jsonrpc"]!.GetValue<string>());
+            Assert.IsNotNull(request["id"]);
+            var parameters = request["params"]!.AsObject();
+            Assert.IsTrue(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(expectedArguments), parameters["arguments"]));
+            var response = ResponseFor(request);
+            Assert.AreEqual("2.0", response["jsonrpc"]!.GetValue<string>());
             if (version == "2026-07-28")
             {
-                var discovery = incoming.Single(message => message["method"]?.GetValue<string>() == "server/discover");
-                Assert.IsNotNull(ResponseFor(discovery)["result"]);
-                Assert.IsFalse(incoming.Any(message => message["method"]?.GetValue<string>() == "initialize"));
+                var meta = parameters["_meta"]!.AsObject();
+                Assert.AreEqual(version, meta["io.modelcontextprotocol/protocolVersion"]!.GetValue<string>());
+                Assert.IsNotNull(meta["io.modelcontextprotocol/clientInfo"]);
+                Assert.IsNotNull(meta["io.modelcontextprotocol/clientCapabilities"]);
+                Assert.IsNotNull(response["result"]!["_meta"]!["io.modelcontextprotocol/serverInfo"]);
             }
-            else
-            {
-                var initialize = incoming.Single(message => message["method"]?.GetValue<string>() == "initialize");
-                Assert.AreEqual(version, initialize["params"]!["protocolVersion"]!.GetValue<string>());
-                Assert.AreEqual(version, ResponseFor(initialize)["result"]!["protocolVersion"]!.GetValue<string>());
-                Assert.IsTrue(incoming.Any(message => message["method"]?.GetValue<string>() == "notifications/initialized"));
-            }
-
-            var preview = CheckCall("change_type_namespace_preview", previewArguments);
-            CollectionAssert.AreEquivalent(new[] { "previewToken", "description", "changes", "warnings", "callsiteUpdates", "guidanceMessage", "_meta" },
-                preview.Select(pair => pair.Key).ToArray());
-            Assert.AreEqual(token, preview["previewToken"]!.GetValue<string>());
-            Assert.IsFalse(string.IsNullOrWhiteSpace(preview["description"]!.GetValue<string>()));
-            var changes = preview["changes"]!.AsArray();
-            Assert.IsNotEmpty(changes);
-            foreach (var item in changes)
-            {
-                var change = item!.AsObject();
-                CollectionAssert.AreEquivalent(new[] { "filePath", "unifiedDiff" }, change.Select(pair => pair.Key).ToArray());
-                Assert.IsFalse(string.IsNullOrWhiteSpace(change["filePath"]!.GetValue<string>()));
-                Assert.IsFalse(string.IsNullOrWhiteSpace(change["unifiedDiff"]!.GetValue<string>()));
-            }
-            Assert.IsNull(preview["warnings"]);
-            Assert.IsNull(preview["callsiteUpdates"]);
-            Assert.IsNull(preview["guidanceMessage"]);
-            AssertGateMetadata(preview["_meta"]!.AsObject(), read: true);
-
-            var applied = CheckCall("rename_apply", applyArguments);
-            CollectionAssert.AreEquivalent(new[] { "success", "appliedFiles", "error", "mutatedSymbol", "_meta" },
-                applied.Select(pair => pair.Key).ToArray());
-            Assert.IsTrue(applied["success"]!.GetValue<bool>());
-            Assert.IsNull(applied["error"]);
-            Assert.IsNull(applied["mutatedSymbol"]);
-            AssertGateMetadata(applied["_meta"]!.AsObject(), read: false);
-            CollectionAssert.AreEquivalent(new[] { sourcePath, consumerPath },
-                applied["appliedFiles"]!.AsArray().Select(file => file!.GetValue<string>()).ToArray(),
-                "Stable apply must persist exactly the moved declaration and the repaired cross-project consumer.");
-
-            StringAssert.Contains(await File.ReadAllTextAsync(consumerPath), "New.WireSelected");
-            await workspace.LoadAsync(CancellationToken.None);
-            var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
-            var app = solution.Projects.Single(project => project.Name == "SampleApp");
-            var lib = solution.Projects.Single(project => project.Name == "SampleLib");
-            var compilation = await app.GetCompilationAsync();
-            var consumer = compilation!.GetTypeByMetadataName("WireConsumer");
-            var field = (Microsoft.CodeAnalysis.IFieldSymbol)consumer!.GetMembers("Value").Single();
-            var projectedType = compilation.GetTypeByMetadataName("New.WireSelected");
-            Assert.IsNotNull(projectedType);
-            Assert.AreEqual(lib.AssemblyName, projectedType.ContainingAssembly.Name);
-            Assert.IsTrue(Microsoft.CodeAnalysis.SymbolEqualityComparer.Default.Equals(projectedType, field.Type));
-            Assert.IsFalse(compilation.GetDiagnostics().Any(diagnostic =>
-                diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error &&
-                diagnostic.Location.SourceTree?.FilePath == consumerPath));
+            var result = response["result"]!.AsObject();
+            CollectionAssert.AreEquivalent(version == "2026-07-28" ? new[] { "content", "resultType", "_meta" } : new[] { "content" },
+                result.Select(pair => pair.Key).ToArray());
+            var text = result["content"]!.AsArray().Single()!.AsObject();
+            CollectionAssert.AreEquivalent(new[] { "type", "text" }, text.Select(pair => pair.Key).ToArray());
+            Assert.AreEqual("text", text["type"]!.GetValue<string>());
+            return SuccessPayload(response, version);
         }
-        finally
+
+        if (version == "2026-07-28")
         {
-            foreach (var request in requests)
-                Console.WriteLine($"OBSERVED-REQUEST era={version} frame={request}");
-            foreach (var response in harness.RawServerMessages)
-                Console.WriteLine($"OBSERVED-RESPONSE era={version} frame={response}");
+            var discovery = incoming.Single(message => message["method"]?.GetValue<string>() == "server/discover");
+            Assert.IsNotNull(ResponseFor(discovery)["result"]);
+            Assert.IsFalse(incoming.Any(message => message["method"]?.GetValue<string>() == "initialize"));
         }
+        else
+        {
+            var initialize = incoming.Single(message => message["method"]?.GetValue<string>() == "initialize");
+            Assert.AreEqual(version, initialize["params"]!["protocolVersion"]!.GetValue<string>());
+            Assert.AreEqual(version, ResponseFor(initialize)["result"]!["protocolVersion"]!.GetValue<string>());
+            Assert.IsTrue(incoming.Any(message => message["method"]?.GetValue<string>() == "notifications/initialized"));
+        }
+
+        var preview = CheckCall("change_type_namespace_preview", previewArguments);
+        CollectionAssert.AreEquivalent(new[] { "previewToken", "description", "changes", "warnings", "callsiteUpdates", "guidanceMessage", "_meta" },
+            preview.Select(pair => pair.Key).ToArray());
+        Assert.AreEqual(token, preview["previewToken"]!.GetValue<string>());
+        Assert.IsFalse(string.IsNullOrWhiteSpace(preview["description"]!.GetValue<string>()));
+        var changes = preview["changes"]!.AsArray();
+        Assert.IsNotEmpty(changes);
+        foreach (var item in changes)
+        {
+            var change = item!.AsObject();
+            CollectionAssert.AreEquivalent(new[] { "filePath", "unifiedDiff" }, change.Select(pair => pair.Key).ToArray());
+            Assert.IsFalse(string.IsNullOrWhiteSpace(change["filePath"]!.GetValue<string>()));
+            Assert.IsFalse(string.IsNullOrWhiteSpace(change["unifiedDiff"]!.GetValue<string>()));
+        }
+        Assert.IsNull(preview["warnings"]);
+        Assert.IsNull(preview["callsiteUpdates"]);
+        Assert.IsNull(preview["guidanceMessage"]);
+        AssertGateMetadata(preview["_meta"]!.AsObject(), read: true);
+
+        var applied = CheckCall("rename_apply", applyArguments);
+        CollectionAssert.AreEquivalent(new[] { "success", "appliedFiles", "error", "mutatedSymbol", "_meta" },
+            applied.Select(pair => pair.Key).ToArray());
+        Assert.IsTrue(applied["success"]!.GetValue<bool>());
+        Assert.IsNull(applied["error"]);
+        Assert.IsNull(applied["mutatedSymbol"]);
+        AssertGateMetadata(applied["_meta"]!.AsObject(), read: false);
+        CollectionAssert.AreEquivalent(new[] { sourcePath, consumerPath },
+            applied["appliedFiles"]!.AsArray().Select(file => file!.GetValue<string>()).ToArray(),
+            "Stable apply must persist exactly the moved declaration and the repaired cross-project consumer.");
+
+        StringAssert.Contains(await File.ReadAllTextAsync(consumerPath), "New.WireSelected");
+        await workspace.LoadAsync(CancellationToken.None);
+        var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var app = solution.Projects.Single(project => project.Name == "SampleApp");
+        var lib = solution.Projects.Single(project => project.Name == "SampleLib");
+        var compilation = await app.GetCompilationAsync();
+        var consumer = compilation!.GetTypeByMetadataName("WireConsumer");
+        var field = (Microsoft.CodeAnalysis.IFieldSymbol)consumer!.GetMembers("Value").Single();
+        var projectedType = compilation.GetTypeByMetadataName("New.WireSelected");
+        Assert.IsNotNull(projectedType);
+        Assert.AreEqual(lib.AssemblyName, projectedType.ContainingAssembly.Name);
+        Assert.IsTrue(Microsoft.CodeAnalysis.SymbolEqualityComparer.Default.Equals(projectedType, field.Type));
+        Assert.IsFalse(compilation.GetDiagnostics().Any(diagnostic =>
+            diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error &&
+            diagnostic.Location.SourceTree?.FilePath == consumerPath));
     }
 
     private static void AssertGateMetadata(JsonObject metadata, bool read)
