@@ -17,3 +17,7 @@
 
 - L1, pre-existing, P2. At `99474fbf79baef179956977650eea2ade9a5d49f`, the read fixture can bypass `releaseFirst` and both joins on wait or assertion failure. The build fixture can await its `FirstInvocationStarted` signal indefinitely when the actual build fails or cancels before the fake is entered. The fake decrement is bypassed on cancellation. Source evidence only, no regression run.
 - `timing-test-reaudit-wave` tracks the timeout observations. `test-fixture-primary-cleanup-preservation` tracks workspace close and directory deletion. This row owns the distinct test operation lifetimes.
+
+## Notes
+
+Source screen on `bfb8ab63bdce9ea6840fc4792b14275673a63b0a` found deterministic failure shapes through a disposed real GatedCommandExecutor (already-faulted build before runner entry) and a real WorkspaceExecutionGate rate-limiting the second read while the first is held. No prospective regression was executed. Additional pre-existing same-mechanism test owners are inventoried in `test-operation-entry-observation-companions`. Before selecting, establish a complete combined plan or independently correct fixture slices with their sanctioned remainder and dependency coverage. Keep actual overlap/serialization and all budgets. Test-only scope does not change the stable wire.
