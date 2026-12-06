@@ -1,3 +1,5 @@
+using System.Text;
+
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -51,37 +53,32 @@ public sealed class InstallLayerRefreshContractTests
     }
 
     [TestMethod]
-    [DataRow("4.1.2", "4.1.2", 0, DisplayName = "both layers current")]
-    [DataRow("4.1.1", "4.1.2", 1, DisplayName = "layer 1 stale")]
-    [DataRow("4.1.2", "4.1.1", 1, DisplayName = "layer 2 stale")]
+    [DataRow("4.1.2", "4.1.2", "4.1.2", null, DisplayName = "both layers current")]
+    [DataRow("5.2.0-preview.1", "5.2.0-preview.1", "5.2.0-preview.1", null, DisplayName = "both prerelease layers current")]
+    [DataRow("4.1.2", "4.1.1", "4.1.2", "Layer 1 (global tool) is at 4.1.1, expected 4.1.2", DisplayName = "layer 1 stale")]
+    [DataRow("4.1.2", "4.1.2", "4.1.1", "has no 4.1.2 directory; found: 4.1.1", DisplayName = "layer 2 stale")]
     public async Task VerifyInstallLayers_FailsWhenEitherLayerLagsTheRelease(
+        string expectedVersion,
         string layer1Version,
         string cachedVersion,
-        int expectedExitCode)
+        string? expectedFailure)
     {
-        const string expectedVersion = "4.1.2";
-        var cacheRoot = Path.Combine(
-            Path.GetTempPath(),
-            $"roslynmcp-install-layers-{Guid.NewGuid():N}");
+        var cacheRoot = CreateCacheRootWith(cachedVersion);
         try
         {
-            var versionDirectory = Path.Combine(cacheRoot, cachedVersion, ".claude-plugin");
-            Directory.CreateDirectory(versionDirectory);
-            File.WriteAllText(
-                Path.Combine(versionDirectory, "plugin.json"),
-                $"{{\"version\":\"{cachedVersion}\"}}");
-
             var result = await RunVerifierAsync(expectedVersion, cacheRoot, layer1Version);
 
-            Assert.AreEqual(expectedExitCode, result.ExitCode, result.AllOutput);
-            if (expectedExitCode != 0)
+            if (expectedFailure is null)
             {
+                Assert.AreEqual(0, result.ExitCode, result.AllOutput);
+                StringAssert.Contains(result.AllOutput, $"Install layers current at {expectedVersion}:");
+            }
+            else
+            {
+                Assert.AreEqual(1, result.ExitCode, result.AllOutput);
                 StringAssert.Contains(result.AllOutput, "INSTALL LAYER DRIFT DETECTED");
-                var staleLayer = layer1Version == expectedVersion ? "Layer 2" : "Layer 1";
-                StringAssert.Contains(
-                    result.AllOutput,
-                    staleLayer,
-                    "The failure must name which layer is stale.");
+                StringAssert.Contains(result.AllOutput, expectedFailure);
+                Assert.IsFalse(result.AllOutput.Contains(layer1Version == expectedVersion ? "Layer 1" : "Layer 2", StringComparison.Ordinal), result.AllOutput);
             }
         }
         finally
@@ -94,24 +91,217 @@ public sealed class InstallLayerRefreshContractTests
     public async Task VerifyInstallLayers_FailsWhenLayer2RetainsAStaleVersionDirectory()
     {
         const string expectedVersion = "4.1.2";
-        var cacheRoot = Path.Combine(
-            Path.GetTempPath(),
-            $"roslynmcp-install-layers-{Guid.NewGuid():N}");
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
         try
         {
             // The updater prunes old directories; a leftover means the refresh did not complete.
-            Directory.CreateDirectory(Path.Combine(cacheRoot, expectedVersion));
             Directory.CreateDirectory(Path.Combine(cacheRoot, "4.1.1"));
 
             var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
 
             Assert.AreEqual(1, result.ExitCode, result.AllOutput);
-            StringAssert.Contains(result.AllOutput, "stale version directories");
+            StringAssert.Contains(result.AllOutput, "INSTALL LAYER DRIFT DETECTED");
+            StringAssert.Contains(result.AllOutput, "Layer 2 (plugin cache) still holds stale version directories: 4.1.1");
+            Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+            Assert.IsFalse(result.AllOutput.Contains("plugin.json", StringComparison.Ordinal), result.AllOutput);
         }
         finally
         {
             TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
         }
+    }
+
+    [TestMethod]
+    [DataRow(false, "is missing", DisplayName = "manifest is missing")]
+    [DataRow(true, "is not a file", DisplayName = "manifest path is a directory")]
+    public async Task VerifyInstallLayers_RequiresAManifestFile(bool directoryAtManifestPath, string reason)
+    {
+        const string expectedVersion = "5.2.0";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            File.Delete(manifestPath);
+            if (directoryAtManifestPath)
+            {
+                Directory.CreateDirectory(manifestPath);
+            }
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            AssertManifestFailure(result, manifestPath, expectedVersion, reason);
+            Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task VerifyInstallLayers_ReportsUnreadableManifest()
+    {
+        const string expectedVersion = "5.2.0";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            using var stream = File.Open(manifestPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            AssertManifestFailure(result, manifestPath, expectedVersion, "could not be read");
+            Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("""{"version":"manifest-parse-fixture-9351" trailing}""", "is not valid JSON", "manifest-parse-fixture-9351", DisplayName = "malformed JSON")]
+    [DataRow("""{"version":"manifest-encoding-fixture-7651\uD800"}""", "is not valid JSON", "manifest-encoding-fixture-7651", DisplayName = "invalid string encoding")]
+    [DataRow("", "is not valid JSON", null, DisplayName = "empty manifest")]
+    [DataRow("""{}""", "must have exactly one top-level 'version' property", null, DisplayName = "missing version")]
+    [DataRow("""{"Version":"5.2.0"}""", "must have exactly one top-level 'version' property", null, DisplayName = "wrong version property case")]
+    [DataRow("""{"version":"5.2.0","version":"5.2.0"}""", "must have exactly one top-level 'version' property", null, DisplayName = "duplicate version")]
+    [DataRow("""{"version":null}""", "version must be a nonblank string", null, DisplayName = "null version")]
+    [DataRow("""{"version":""}""", "version must be a nonblank string", null, DisplayName = "empty version")]
+    [DataRow("""{"version":" \t"}""", "version must be a nonblank string", null, DisplayName = "blank version")]
+    [DataRow("""{"version":5.2}""", "version must be a nonblank string", null, DisplayName = "numeric version")]
+    [DataRow("""{"version":["5.2.0"]}""", "version must be a nonblank string", null, DisplayName = "array version")]
+    [DataRow("""[{"version":"5.2.0"}]""", "must contain a JSON object", null, DisplayName = "array root")]
+    [DataRow("""{"version":"manifest-version-fixture-7139\r\nline"}""", "has an unverifiable version", "manifest-version-fixture-7139", DisplayName = "version with control characters")]
+    [DataRow("""{"version":"5.2.\u00AD0"}""", "has an unverifiable version", "5.2.\u00AD0", DisplayName = "symbol ignored by linguistic equality")]
+    [DataRow("""{"version":"5.1.0\n"}""", "has an unverifiable version", "5.1.0", DisplayName = "numeric version with terminal newline")]
+    public async Task VerifyInstallLayers_ReportsUnverifiableManifest(
+        string manifest,
+        string reason,
+        string? undisclosedValue)
+    {
+        const string expectedVersion = "5.2.0";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            File.WriteAllText(manifestPath, manifest);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            if (undisclosedValue is not null)
+            {
+                AssertManifestValueIsUndisclosed(result, undisclosedValue);
+                AssertManifestValueIsUndisclosed(result, manifest);
+            }
+
+            AssertManifestFailure(result, manifestPath, expectedVersion, reason);
+            Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task VerifyInstallLayers_RejectsUndecodableManifestBytes()
+    {
+        const string expectedVersion = "5.2.0";
+        const string sentinel = "manifest-byte-fixture-7621";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            File.WriteAllBytes(manifestPath,
+            [
+                .. "{\"description\":\""u8,
+                .. Encoding.UTF8.GetBytes(sentinel),
+                0xFF,
+                .. "\",\"version\":\"5.2.0\"}"u8,
+            ]);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            AssertManifestValueIsUndisclosed(result, sentinel);
+            AssertManifestFailure(result, manifestPath, expectedVersion, "is not valid JSON");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("utf-8", "EFBBBF", "5.2.0-preview.1", DisplayName = "UTF-8 BOM")]
+    [DataRow("utf-16", "FFFE", "5.2.0-preview.1", DisplayName = "UTF-16 LE BOM")]
+    [DataRow("utf-16BE", "FEFF", "5.2.0-preview.1", DisplayName = "UTF-16 BE BOM")]
+    [DataRow("utf-32", "FFFE0000", "5.2.0-preview.1", DisplayName = "UTF-32 LE BOM")]
+    [DataRow("utf-32BE", "0000FEFF", "5.2.0-preview.1", DisplayName = "UTF-32 BE BOM")]
+    [DataRow("utf-8", "", "5.2.0-PREVIEW.1", DisplayName = "prerelease manifest matches case-insensitively")]
+    public async Task VerifyInstallLayers_AcceptsValidManifestEncodingsAndPrereleaseCasing(
+        string encodingName,
+        string bomHex,
+        string manifestVersion)
+    {
+        const string expectedVersion = "5.2.0-preview.1";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            var manifest = Encoding.GetEncoding(encodingName).GetBytes($"{{\"version\":\"{manifestVersion}\"}}");
+            File.WriteAllBytes(manifestPath, [.. Convert.FromHexString(bomHex), .. manifest]);
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            Assert.AreEqual(0, result.ExitCode, result.AllOutput);
+            StringAssert.Contains(result.AllOutput, $"Install layers current at {expectedVersion}:");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    [TestMethod]
+    public async Task VerifyInstallLayers_ReportsStaleNumericManifestVersion()
+    {
+        const string expectedVersion = "5.2.0";
+        var cacheRoot = CreateCacheRootWith(expectedVersion);
+        try
+        {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            File.WriteAllText(manifestPath, """{"version":"5.1.0"}""");
+
+            var result = await RunVerifierAsync(expectedVersion, cacheRoot, expectedVersion);
+
+            Assert.AreEqual(1, result.ExitCode, result.AllOutput);
+            StringAssert.Contains(result.AllOutput, "INSTALL LAYER DRIFT DETECTED");
+            StringAssert.Contains(result.AllOutput, "Layer 2 cached plugin.json reports 5.1.0, expected 5.2.0.");
+            Assert.IsFalse(result.AllOutput.Contains("Layer 1", StringComparison.Ordinal), result.AllOutput);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(cacheRoot);
+        }
+    }
+
+    private static void AssertManifestFailure(
+        PwshScriptResult result,
+        string manifestPath,
+        string expectedVersion,
+        string reason)
+    {
+        Assert.AreEqual(1, result.ExitCode, result.AllOutput);
+        StringAssert.Contains(result.AllOutput, $"INSTALL LAYER DRIFT DETECTED (expected {expectedVersion})");
+        StringAssert.Contains(result.AllOutput, $"Layer 2 cached plugin.json at '{manifestPath}' {reason}. Expected version {expectedVersion}.");
+    }
+
+    private static void AssertManifestValueIsUndisclosed(PwshScriptResult result, string value)
+    {
+        Assert.IsFalse(result.StdOut.Contains(value, StringComparison.Ordinal), result.StdOut);
+        Assert.IsFalse(result.StdErr.Contains(value, StringComparison.Ordinal), result.StdErr);
+        Assert.IsFalse(result.AllOutput.Contains(value, StringComparison.Ordinal), result.AllOutput);
     }
 
     [TestMethod]
@@ -139,7 +329,9 @@ public sealed class InstallLayerRefreshContractTests
 
     [TestMethod]
     [TestCategory("Process")]
-    public async Task VerifyInstallLayers_FailedToolQuery_ReportsUnverifiableRatherThanNotInstalled()
+    [DataRow(false, DisplayName = "failed tool query with valid manifest")]
+    [DataRow(true, DisplayName = "failed tool query with invalid manifest")]
+    public async Task VerifyInstallLayers_FailedToolQuery_ReportsUnverifiableRatherThanNotInstalled(bool invalidManifest)
     {
         // A failed 'dotnet tool list' proves nothing about what is installed. Reporting
         // "is not installed" sends the caller to 'just tool-update', which cannot fix a
@@ -150,13 +342,29 @@ public sealed class InstallLayerRefreshContractTests
         var stubDirectory = CreateFailingDotnetStub();
         try
         {
+            var manifestPath = GetManifestPath(cacheRoot, expectedVersion);
+            if (invalidManifest)
+            {
+                File.WriteAllText(manifestPath, "{");
+            }
+
             var result = await RunVerifierWithStubbedDotnetAsync(expectedVersion, cacheRoot, stubDirectory);
 
             Assert.AreEqual(1, result.ExitCode, result.AllOutput);
             StringAssert.Contains(
                 result.AllOutput,
-                "could not be determined",
+                "Layer 1 (global tool) could not be determined",
                 "A failed query must be reported as unverifiable.");
+            if (invalidManifest)
+            {
+                AssertManifestFailure(result, manifestPath, expectedVersion, "is not valid JSON");
+            }
+            else
+            {
+                StringAssert.Contains(result.AllOutput, "INSTALL LAYER DRIFT DETECTED");
+                Assert.IsFalse(result.AllOutput.Contains("Layer 2", StringComparison.Ordinal), result.AllOutput);
+            }
+
             Assert.IsFalse(
                 result.AllOutput.Contains("is not installed", StringComparison.Ordinal),
                 $"A failed query must never be reported as absence. Output:{Environment.NewLine}{result.AllOutput}");
@@ -185,6 +393,8 @@ public sealed class InstallLayerRefreshContractTests
                 result.AllOutput,
                 "is not installed",
                 "A successful query that lists no package is genuine absence.");
+            StringAssert.Contains(result.AllOutput, "INSTALL LAYER DRIFT DETECTED");
+            Assert.IsFalse(result.AllOutput.Contains("Layer 2", StringComparison.Ordinal), result.AllOutput);
             Assert.IsFalse(
                 result.AllOutput.Contains("could not be determined", StringComparison.Ordinal),
                 $"A successful query must not be reported as unverifiable. Output:{Environment.NewLine}{result.AllOutput}");
@@ -200,10 +410,15 @@ public sealed class InstallLayerRefreshContractTests
     {
         var cacheRoot = Path.Combine(
             Path.GetTempPath(),
-            $"roslynmcp-install-layers-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(Path.Combine(cacheRoot, version));
+            $"roslynmcp-install-layers-[{Guid.NewGuid():N}]");
+        var manifestPath = GetManifestPath(cacheRoot, version);
+        Directory.CreateDirectory(Path.GetDirectoryName(manifestPath)!);
+        File.WriteAllText(manifestPath, $"{{\"version\":\"{version}\"}}");
         return cacheRoot;
     }
+
+    private static string GetManifestPath(string cacheRoot, string version) =>
+        Path.Combine(cacheRoot, version, ".claude-plugin", "plugin.json");
 
     private static string CreateFailingDotnetStub() => CreateDotnetStub(
         exitCode: 1,

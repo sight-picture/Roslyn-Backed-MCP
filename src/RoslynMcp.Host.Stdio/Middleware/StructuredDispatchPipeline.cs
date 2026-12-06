@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
@@ -63,6 +64,19 @@ internal static class StructuredDispatchPipeline
             context.Params.Arguments = LspSourceLocationArgumentNormalizer.Normalize(
                 toolName,
                 context.Params.Arguments);
+        }
+
+        var toolCollection = context.Services?
+            .GetService<IOptions<McpServerOptions>>()?
+            .Value
+            .ToolCollection;
+        if (toolCollection is { Count: > 0 } &&
+            context.MatchedPrimitive is not McpServerTool &&
+            !UnknownArgumentDetector.IsRegistered(context, toolName))
+        {
+            throw new McpProtocolException(
+                $"Unknown tool '{toolName}'.",
+                McpErrorCode.InvalidParams);
         }
 
         // Compare the caller's own argument names with the tool's advertised schema once, after

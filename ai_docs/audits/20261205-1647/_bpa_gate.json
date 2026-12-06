@@ -1,0 +1,10 @@
+{
+  "mode": "gate",
+  "verdict": "fresh",
+  "flags": [],
+  "rules": 57,
+  "spec_revision": "2026-07-28",
+  "last_verified": "2026-12-04",
+  "age_days": 1,
+  "problems": []
+}

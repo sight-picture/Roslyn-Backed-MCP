@@ -1,0 +1,74 @@
+{
+  "audit_run": {
+    "id": "20261205-1647",
+    "scope": "mcp",
+    "since": "full",
+    "repo": "Roslyn-Backed-MCP",
+    "commit": "bc9b64fcd94831fd0a784be26358b4ed7d374da6",
+    "server_audited": "5.2.0.0 (stdio harness at HEAD checkout)",
+    "started_at": "2026-12-05T22:47:00Z",
+    "finished_at": "2026-12-05T22:55:00Z",
+    "tiers_run": [1, 2],
+    "parallel_subagents": 0
+  },
+  "findings": [
+    {
+      "fingerprint": "30f8f1ae50dbf99091b97157804412248a8bdf6d",
+      "title": "BP-T-07: Return JSON-RPC -32602 for unknown tool names",
+      "severity": "Medium",
+      "category": "Functional",
+      "sizing": "S",
+      "status": "open",
+      "confidence": "high",
+      "tier": 1,
+      "anchors": [
+        "src/RoslynMcp.Host.Stdio/Middleware/StructuredCallToolFilter.cs",
+        "ai_docs/audits/20261205-1647/raw/008_unknown_tool.json"
+      ],
+      "evidence": [
+        "ai_docs/audits/20261205-1647/raw/008_unknown_tool.json",
+        "ai_docs/audits/20261205-1647/08_mcp_bpa.md"
+      ],
+      "description": "Modern MCP expects unknown or malformed tool requests at the JSON-RPC layer (-32602). The checkout stdio harness called tools/call with a nonexistent name and received a successful JSON-RPC result with isError true and category InternalError plus a correlationId, which models the failure as an internal server fault instead of an invalid request. That misclassification can trigger retry/escalation paths meant for real defects.",
+      "repro": "1. Build and run RoslynMcp.Host.Stdio from HEAD. 2. Send modern tools/call for name definitely_not_a_roslyn_tool_xyz with empty arguments. 3. Observe JSON-RPC result with isError InternalError instead of error code -32602.",
+      "acceptance": [
+        "Unknown tool names over modern 2026-07-28 wire return JSON-RPC -32602 (or documented isError-only contract with an ADR if intentionally deferred)",
+        "Hermetic wire test covers unknown tool name and asserts the wire shape",
+        "mcp-surface-audit harness capture 008_unknown_tool.json passes on rerun"
+      ],
+      "suggested_approach": "Intercept unknown tool names before SDK dispatch maps them to generic exceptions; map to InvalidRequest (-32602) per MCP tools spec. Add ToolCallErrorWireContractTests coverage mirroring workspace_load missing-parameter behavior.",
+      "dependencies": [],
+      "backlog_id": "unknown-tool-jsonrpc-32602",
+      "first_seen_run": "20261205-1647",
+      "check": "C7"
+    },
+    {
+      "fingerprint": "b2e7d1c0a8162538490d1e2f3a4b5c6d7e8f9a0b2",
+      "title": "BP-M-02: MCPB manifest tool list stale vs live catalog",
+      "severity": "Low",
+      "category": "Gap",
+      "sizing": "S",
+      "status": "open",
+      "confidence": "high",
+      "tier": 0,
+      "anchors": [
+        "manifest.json:25"
+      ],
+      "evidence": [
+        "manifest.json",
+        "ai_docs/audits/20261205-1647/raw/004_tools_list.json",
+        "ai_docs/audits/20261205-1647/06_mcp_manifest.md"
+      ],
+      "description": "manifest.json advertises eight static tools and omits tools_generated while the live server exposes 171 tools and 20 prompts. Claude Code does not load this file, but it ships in the plugin payload and misstates the surface for MCPB-oriented consumers.",
+      "acceptance": [
+        "manifest.json removed or regenerated with tools_generated true and accurate counts",
+        "Decision recorded per existing mcpb-manifest-stale-or-retire acceptance"
+      ],
+      "suggested_approach": "Execute backlog row mcpb-manifest-stale-or-retire (retire or regenerate with tools_generated).",
+      "dependencies": ["mcpb-manifest-stale-or-retire"],
+      "backlog_id": "mcpb-manifest-stale-or-retire",
+      "first_seen_run": "20260924-1305",
+      "check": "C5"
+    }
+  ]
+}
