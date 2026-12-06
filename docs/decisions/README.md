@@ -47,3 +47,4 @@ Numbering runs 0001 to 0050 with 42 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0047](0047-remove-client-roots-narrowing.md) | Remove client-advertised MCP Roots narrowing; `ROSLYNMCP_SANCTIONED_ROOTS` is sole boundary | Accepted 2026-11-29 |
 | [0048](0048-transfer-repository-to-sight-picture-org.md) | Repository moves to the `sight-picture` org; registry namespace becomes `io.github.sight-picture/*`, NuGet id unchanged | Accepted 2026-12-04 |
 | [0049](0049-cross-project-public-refusal-detail.md) | Cross-project preview refusals give corrective detail without echoing request values | Accepted 2026-12-04 |
+| [0050](0050-retire-tool-surface-consolidation.md) | Planned preview/apply tool merges retired; ADR 0009 buckets remain the rule for any future proposal | Accepted 2026-12-05 |
