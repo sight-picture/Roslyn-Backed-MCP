@@ -335,7 +335,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         CancellationToken ct)
     {
         var containingNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()
-            ?? throw new InvalidOperationException("Cannot change namespace of a type with no enclosing namespace declaration.");
+            ?? throw InvalidOperationErrors.Internal("The selected type has no enclosing namespace declaration.");
 
         // Renaming the containing declaration in place is correct only when it is a top-level
         // declaration (its name IS the full namespace; a nested one would keep its enclosing
