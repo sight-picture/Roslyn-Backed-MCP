@@ -31,7 +31,9 @@ The server ships as a Claude Code plugin. Plugin-specific documentation:
 - [setup.md](setup.md) § *Claude Code Plugin* — packaging, local dev, and validation commands
 - [product-contract.md](product-contract.md) § *Claude Code Plugin Surface* — how bundled skills relate to the MCP tool tiers
 
-Plugin source files: `.claude-plugin/`, `skills/`, `hooks/`, `.claude-plugin/mcp.json`
+Plugin source files: `.claude-plugin/` (the published plugin descriptor `plugin.json` and its shipped MCP server entry `.claude-plugin/mcp.json`), `skills/`, `hooks/`
+
+Runtime registration is the installer's own client configuration: the plugin install, or a user- or session-scoped MCP server entry (see [setup.md](setup.md#claude-code-plugin)). The repository root has no `.mcp.json`: it is gitignored and never shipped.
 
 ## Related
 

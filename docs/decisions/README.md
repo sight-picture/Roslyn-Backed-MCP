@@ -2,7 +2,7 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0049 with 41 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0050 with 42 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
@@ -14,7 +14,7 @@ Numbering runs 0001 to 0049 with 41 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0006](0006-modelcontextprotocol-2-2-servicing.md) | ModelContextProtocol 2.1.0 to 2.2.0 servicing, stdio-only, non-breaking | Accepted 2026-08-24 |
 | [0007](0007-tasks-extension-compatibility.md) | Tasks extension: exact version-pair adoption, per-request opt-in, synchronous fallback, finite retention | Accepted 2026-09-04; version pair amended by 0031 (now 2.3.0) |
 | [0008](0008-workspace-id-optional-adoption.md) | Optional `workspaceId` adoption, NO-GO expansion decision, recheck trigger | Accepted 2026-09-04 |
-| [0009](0009-tool-surface-policy.md) | Tool consolidation risk buckets and compatibility aliases | Accepted 2026-09-04 |
+| [0009](0009-tool-surface-policy.md) | Tool consolidation risk buckets and compatibility aliases | Accepted 2026-09-04; consolidation retired by 0050 |
 | [0010](0010-validation-verdict-completeness.md) | Incomplete compilation verdicts and retryable test-phase timeouts | Accepted 2026-09-15 |
 | [0011](0011-v5-major-release-contract.md) | The 5.0.0 contract: alias removal, nullable `LocationDto` end span, error categories; indexes the nine earlier breaking ADRs | Accepted 2026-10-28 |
 | [0012](0012-editorconfig-write-workspace-boundary.md) | Editorconfig writes bounded to the loaded workspace; ancestor-config migration | Accepted; shipped 5.0.0 |
@@ -47,3 +47,4 @@ Numbering runs 0001 to 0049 with 41 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0047](0047-remove-client-roots-narrowing.md) | Remove client-advertised MCP Roots narrowing; `ROSLYNMCP_SANCTIONED_ROOTS` is sole boundary | Accepted 2026-11-29 |
 | [0048](0048-transfer-repository-to-sight-picture-org.md) | Repository moves to the `sight-picture` org; registry namespace becomes `io.github.sight-picture/*`, NuGet id unchanged | Accepted 2026-12-04 |
 | [0049](0049-cross-project-public-refusal-detail.md) | Cross-project preview refusals give corrective detail without echoing request values | Accepted 2026-12-04 |
+| [0050](0050-retire-tool-surface-consolidation.md) | Planned preview/apply tool merges retired; ADR 0009 buckets remain the rule for any future proposal | Accepted 2026-12-05 |
