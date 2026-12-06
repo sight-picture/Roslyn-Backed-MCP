@@ -542,7 +542,11 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
     {
         private const string AnnotationKind = "NamespaceRelocationBinding";
 
-        private sealed record Reference(SyntaxAnnotation Annotation, string? ExternAlias, bool Short, bool TypeAlias, bool ExpressionName);
+        // ImportOwner marks the global extern-qualified import of the old namespace that a short
+        // reference reaches from another file, where that extern alias is not in scope.
+        private sealed record Reference(
+            SyntaxAnnotation Annotation, string? ExternAlias, bool Short, bool TypeAlias, bool ExpressionName,
+            SyntaxAnnotation? ImportOwner);
         private sealed record OldImport(SyntaxAnnotation Annotation, IReadOnlySet<AssemblyIdentity> Contributors, string? ExternAlias);
         private sealed record Lookup(SyntaxAnnotation Annotation, string OriginalBinding, bool ImplicitExtension);
         private sealed record ImportOperand(SyntaxAnnotation Annotation, TypeSyntax Syntax, IReadOnlyList<OperandPart> Parts);
@@ -551,6 +555,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             List<Reference> References, List<OldImport> OldImports, List<Lookup> Lookups, List<ImportOperand> ImportOperands);
 
         private readonly Dictionary<DocumentId, DocumentBindings> _documents = [];
+        private readonly Dictionary<(DocumentId Document, TextSpan Span), SyntaxAnnotation> _importMarkers = [];
         private readonly string[] _sourceNamespace = NamespaceNameIdentity.Of(selectedType.ContainingNamespace).Split('.');
         private string? _destinationPath;
 
@@ -582,9 +587,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 var captured = new DocumentBindings([], [], [], []);
                 var annotations = new Dictionary<SyntaxNode, List<SyntaxAnnotation>>();
                 var trackedImports = new HashSet<UsingDirectiveSyntax>();
-                SyntaxAnnotation Track(SyntaxNode node)
+                SyntaxAnnotation Track(SyntaxNode node, SyntaxAnnotation? existing = null)
                 {
-                    var annotation = new SyntaxAnnotation(AnnotationKind);
+                    var annotation = existing ?? new SyntaxAnnotation(AnnotationKind);
                     if (!annotations.TryGetValue(node, out var markers))
                         annotations.Add(node, markers = []);
                     markers.Add(annotation);
@@ -601,7 +606,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol is INamespaceSymbol imported &&
                         bindings.IsOldNamespace(imported))
                     {
-                        captured.OldImports.Add(new OldImport(Track(import), NamespaceContributors(imported), ExternQualifier(import.NamespaceOrType, model, ct)));
+                        captured.OldImports.Add(new OldImport(Track(import, bindings.ImportMarker(document.Id, import)),
+                            NamespaceContributors(imported), ExternQualifier(import.NamespaceOrType, model, ct)));
                     }
 
                     if (!IsLookup(node))
@@ -615,10 +621,21 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         var aliasTarget = node is SimpleNameSyntax simple && model.GetAliasInfo(simple, ct)?.Target is ITypeSymbol;
                         var shortReference = IsShortReference(node);
                         var externAlias = ExternQualifier(node, model, ct);
-                        if (externAlias is null && shortReference && !aliasTarget)
-                            externAlias = bindings.FindExternImport(node, model, ct);
+                        SyntaxAnnotation? importOwner = null;
+                        if (externAlias is null && shortReference && !aliasTarget &&
+                            bindings.FindExternImport(node, model, ct) is { } route)
+                        {
+                            externAlias = route.Alias;
+                            // Extern aliases are file-scoped. A global import from another file is
+                            // the only route that reaches this site, so it must carry the repair.
+                            if (!IsExternAliasInScope(node, route.Alias) &&
+                                original.GetDocumentId(route.Directive.SyntaxTree) is { } owner)
+                            {
+                                importOwner = bindings.ImportMarker(owner, route.Directive);
+                            }
+                        }
                         captured.References.Add(new Reference(Track(node), externAlias,
-                            shortReference, aliasTarget, IsExpressionName(node)));
+                            shortReference, aliasTarget, IsExpressionName(node), importOwner));
                         if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
                             trackedImports.Add(directive);
                     }
@@ -711,6 +728,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             }
 
             var beforeImportCleanup = solution;
+            var remoteOwners = _documents.Values.SelectMany(data => data.References)
+                .Select(reference => reference.ImportOwner).OfType<SyntaxAnnotation>().ToHashSet();
             var fallback = new HashSet<string>(FileSystemPath.Comparer);
             var potentialCleanup = new List<(DocumentId Id, bool Global)>();
             foreach (var id in relevant)
@@ -719,7 +738,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     continue;
                 var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
                 var removals = new List<UsingDirectiveSyntax>();
-                var aliases = new Dictionary<UsingDirectiveSyntax, UsingDirectiveSyntax>();
+                var retargets = new Dictionary<UsingDirectiveSyntax, UsingDirectiveSyntax>();
                 foreach (var (item, node) in MarkedNodes(root, GetBindings(id, destination.Id).OldImports, item => item.Annotation))
                 {
                     var import = (UsingDirectiveSyntax)node;
@@ -730,20 +749,27 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         continue;
                     }
 
-                    if (import.Alias is null)
+                    // Another file's short references reach the moved type only through this
+                    // extern-qualified global import, so it moves with the type instead of going.
+                    if (import.Alias is null && item.ExternAlias is { } externAlias && remoteOwners.Contains(item.Annotation))
+                    {
+                        retargets.Add(import, import.WithNamespaceOrType(
+                            WithQualifierTrivia(CreateQualifiedDestination(externAlias), import.NamespaceOrType)));
+                    }
+                    else if (import.Alias is null)
                         removals.Add(import);
                     else
                     {
                         var replacement = WithQualifierTrivia(item.ExternAlias is null ? ReceivingNamespaceFactory.CreateName(destinationNamespace)
                             : CreateQualifiedDestination(item.ExternAlias), import.NamespaceOrType);
-                        aliases.Add(import, import.WithNamespaceOrType(replacement));
+                        retargets.Add(import, import.WithNamespaceOrType(replacement));
                     }
                 }
-                if (removals.Count == 0 && aliases.Count == 0)
+                if (removals.Count == 0 && retargets.Count == 0)
                     continue;
-                potentialCleanup.Add((id, removals.Concat(aliases.Keys).Any(import => import.GlobalKeyword.RawKind != 0)));
-                if (aliases.Count > 0)
-                    root = root.ReplaceNodes(aliases.Keys, (original, _) => aliases[original]);
+                potentialCleanup.Add((id, removals.Concat(retargets.Keys).Any(import => import.GlobalKeyword.RawKind != 0)));
+                if (retargets.Count > 0)
+                    root = root.ReplaceNodes(retargets.Keys, (original, _) => retargets[original]);
                 if (removals.Count > 0)
                 {
                     var removalMarkers = removals.SelectMany(import => import.GetAnnotations(AnnotationKind)).ToHashSet();
@@ -793,6 +819,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 solution = trial;
             }
 
+            solution = await AddOwnerDestinationImportsAsync(solution, relevant, remoteOwners, destination.Id, ct)
+                .ConfigureAwait(false);
             solution = await RepairReferencesAsync(solution, relevant, destination.Id, shortReferences: true, ct)
                 .ConfigureAwait(false);
             // Compare import cleanup as a set. A global directive can affect every document in
@@ -957,14 +985,96 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             return solution.WithDocumentSyntaxRoot(destination, root);
         }
 
-        private UsingDirectiveSyntax CreateDestinationImport(CompilationUnitSyntax root)
+        private UsingDirectiveSyntax CreateDestinationImport(CompilationUnitSyntax root) =>
+            SyntaxFactory.UsingDirective(ReceivingNamespaceFactory.CreateName(destinationNamespace))
+                .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                .WithTrailingTrivia(DocumentEndOfLine(root));
+
+        private static SyntaxTrivia DocumentEndOfLine(CompilationUnitSyntax root)
         {
             var endOfLine = root.DescendantTrivia().FirstOrDefault(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
-            if (endOfLine.RawKind == 0)
-                endOfLine = SyntaxFactory.LineFeed;
-            return SyntaxFactory.UsingDirective(ReceivingNamespaceFactory.CreateName(destinationNamespace))
-                .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-                .WithTrailingTrivia(endOfLine);
+            return endOfLine.RawKind == 0 ? SyntaxFactory.LineFeed : endOfLine;
+        }
+
+        /// <summary>
+        /// A short reference that reaches the old namespace only through another file's global
+        /// extern-qualified import cannot be qualified in its own file, which lacks the extern
+        /// alias. While that import must stay for the old namespace's remaining types, add the
+        /// destination beside it, as a global import of the same reference alias.
+        /// </summary>
+        private async Task<Solution> AddOwnerDestinationImportsAsync(
+            Solution solution, IReadOnlyList<DocumentId> relevant, IReadOnlySet<SyntaxAnnotation> owners,
+            DocumentId destination, CancellationToken ct)
+        {
+            foreach (var owner in owners)
+            {
+                if (await CountUnresolvedOwnedSitesAsync(solution, relevant, owner, destination, ct).ConfigureAwait(false) == 0)
+                    continue;
+                (DocumentId Id, UsingDirectiveSyntax Directive, string Alias)? found = null;
+                foreach (var id in relevant)
+                {
+                    if (solution.GetDocument(id) is not { } candidate)
+                        continue;
+                    var candidateRoot = await GetRootAsync(candidate, ct).ConfigureAwait(false);
+                    foreach (var (item, node) in MarkedNodes(candidateRoot, GetBindings(id, destination).OldImports
+                        .Where(import => import.Annotation == owner), import => import.Annotation))
+                    {
+                        if (item.ExternAlias is { } alias)
+                            found = (id, (UsingDirectiveSyntax)node, alias);
+                    }
+                }
+
+                // A global import in a linked file also reaches the other project; leave such a
+                // site unresolved so the final binding check refuses the preview.
+                if (found is not { } ownerImport || solution.GetDocument(ownerImport.Id) is not { FilePath: { } path } document ||
+                    solution.GetDocumentIdsWithFilePath(path).Length > 1)
+                {
+                    continue;
+                }
+                var root = await GetRootAsync(document, ct).ConfigureAwait(false);
+                var index = root.Usings.IndexOf(ownerImport.Directive);
+                var import = SyntaxFactory.UsingDirective(CreateQualifiedDestination(ownerImport.Alias))
+                    .WithGlobalKeyword(SyntaxFactory.Token(SyntaxKind.GlobalKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithTrailingTrivia(DocumentEndOfLine(root));
+                if (index < 0 || root.Usings.Any(existing => existing.IsEquivalentTo(import)))
+                    continue;
+                var trial = solution.WithDocumentSyntaxRoot(ownerImport.Id, root.WithUsings(root.Usings.Insert(index + 1, import)));
+                var (trialRoot, trialModel) = await GetDocumentBindingAsync(
+                    trial.GetDocument(ownerImport.Id)!, ct).ConfigureAwait(false);
+                if (!IsDestinationNamespace(trialModel.GetSymbolInfo(trialRoot.Usings[index + 1].NamespaceOrType, ct).Symbol) ||
+                    await CountUnresolvedOwnedSitesAsync(trial, relevant, owner, destination, ct).ConfigureAwait(false) > 0)
+                {
+                    continue;
+                }
+                var changesUnrelated = false;
+                foreach (var id in document.Project.DocumentIds)
+                {
+                    if (await ChangesUnrelatedBindingAsync(solution, trial, id, destination, ct).ConfigureAwait(false))
+                    {
+                        changesUnrelated = true;
+                        break;
+                    }
+                }
+                if (!changesUnrelated)
+                    solution = trial;
+            }
+            return solution;
+        }
+
+        private async Task<int> CountUnresolvedOwnedSitesAsync(
+            Solution solution, IEnumerable<DocumentId> relevant, SyntaxAnnotation owner, DocumentId destination, CancellationToken ct)
+        {
+            var count = 0;
+            foreach (var id in relevant)
+            {
+                if (solution.GetDocument(id) is not { } document)
+                    continue;
+                var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+                count += MarkedNodes(root, GetBindings(id, destination).References.Where(reference => reference.ImportOwner == owner),
+                    reference => reference.Annotation).Count(pair => !HasSelectedBinding(pair.Node, model, ct));
+            }
+            return count;
         }
 
 
@@ -1207,7 +1317,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         };
 
 
-        private string? FindExternImport(SyntaxNode node, SemanticModel model, CancellationToken ct)
+        private (string Alias, UsingDirectiveSyntax Directive)? FindExternImport(SyntaxNode node, SemanticModel model, CancellationToken ct)
         {
             foreach (var scope in model.GetImportScopes(node.SpanStart, ct))
             {
@@ -1220,11 +1330,26 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     }
                     var usingModel = model.Compilation.GetSemanticModel(directive.SyntaxTree);
                     if (ExternQualifier(directive.NamespaceOrType, usingModel, ct) is { } qualifier)
-                        return qualifier;
+                        return (qualifier, directive);
                 }
             }
             return null;
         }
+
+        private SyntaxAnnotation ImportMarker(DocumentId document, UsingDirectiveSyntax directive)
+        {
+            if (!_importMarkers.TryGetValue((document, directive.Span), out var marker))
+                _importMarkers.Add((document, directive.Span), marker = new SyntaxAnnotation(AnnotationKind));
+            return marker;
+        }
+
+        private static bool IsExternAliasInScope(SyntaxNode node, string alias) =>
+            node.Ancestors().Any(scope => (scope switch
+            {
+                CompilationUnitSyntax unit => unit.Externs,
+                BaseNamespaceDeclarationSyntax declaration => declaration.Externs,
+                _ => default,
+            }).Any(directive => directive.Identifier.ValueText == alias));
 
         private static string? ExternQualifier(SyntaxNode node, SemanticModel model, CancellationToken ct)
         {

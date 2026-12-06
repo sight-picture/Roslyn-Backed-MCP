@@ -991,6 +991,56 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         }
     }
 
+    /// <summary>
+    /// A consumer that sees the old namespace only through another file's
+    /// <c>global using Dep::Old;</c> has no <c>extern alias Dep</c> of its own, so a
+    /// <c>Dep::New.Selected</c> qualifier cannot bind there. The repair belongs to the owning
+    /// global import: it is retargeted when the old namespace empties, and gains a
+    /// <c>global using Dep::New;</c> sibling while other types still need the old one.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "old namespace empties")]
+    [DataRow(true, DisplayName = "old namespace keeps a sibling")]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalExternImportFromAnotherFile(bool keepSibling)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        await WriteFixtureFileAsync(workspace, "SampleApp", "Imports.cs", "extern alias Dep;\nglobal using Dep::Old;\n");
+        var consumer = "public class Consumer\n{\n    public Selected? Value;\n" +
+            (keepSibling ? "    public Keep? Control;\n" : "") + "}\n";
+        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { }" + (keepSibling ? " public class Keep { }" : ""),
+            consumer, consumerProject: "SampleApp", relocate: false);
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs", "SampleApp");
+        Assert.AreEqual(consumer, (await model.SyntaxTree.GetTextAsync()).ToString(),
+            "The consumer has no extern alias in scope, so its own text must not change.");
+        var compilation = model.Compilation;
+        var dependency = compilation.References.Single(reference => reference.Properties.Aliases.Contains("Dep"));
+        var aliasAssembly = (IAssemblySymbol)compilation.GetAssemblyOrModuleSymbol(dependency)!;
+        var owner = compilation.GetTypeByMetadataName("Consumer")!;
+        Assert.IsTrue(SymbolEqualityComparer.Default.Equals(aliasAssembly.GetTypeByMetadataName("New.Selected"),
+            ((IFieldSymbol)owner.GetMembers("Value").Single()).Type));
+        if (keepSibling)
+        {
+            Assert.IsTrue(SymbolEqualityComparer.Default.Equals(aliasAssembly.GetTypeByMetadataName("Old.Keep"),
+                ((IFieldSymbol)owner.GetMembers("Control").Single()).Type));
+        }
+
+        var imports = await RelocationModelAsync(modified, "Imports.cs", "SampleApp");
+        var importsText = (await imports.SyntaxTree.GetTextAsync()).ToString();
+        var expected = keepSibling
+            ? "extern alias Dep;\nglobal using Dep::Old;\nglobal using Dep::New;\n"
+            : "extern alias Dep;\nglobal using Dep::New;\n";
+        Assert.AreEqual(expected, importsText);
+        var errors = await CompileErrorsInAsync(modified, model.SyntaxTree.FilePath, imports.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+    }
+
     [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, false)]
