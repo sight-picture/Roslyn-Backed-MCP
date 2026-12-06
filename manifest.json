@@ -22,14 +22,6 @@
   "compatibility": {
     "platforms": ["win32", "darwin", "linux"]
   },
-  "tools": [
-    { "name": "workspace_load", "description": "Load a .sln, .slnx, or .csproj file into the workspace for semantic analysis" },
-    { "name": "symbol_search", "description": "Search for symbols by name pattern across the loaded workspace" },
-    { "name": "find_references", "description": "Find all references to a symbol across the entire solution" },
-    { "name": "go_to_definition", "description": "Find the definition location of a symbol" },
-    { "name": "project_diagnostics", "description": "Get compiler diagnostics for the workspace" },
-    { "name": "rename_preview", "description": "Preview a rename refactoring" },
-    { "name": "build_workspace", "description": "Run dotnet build for the loaded workspace" },
-    { "name": "test_run", "description": "Run dotnet test for the workspace or a selected project" }
-  ]
+  "tools_generated": true,
+  "prompts_generated": true
 }
