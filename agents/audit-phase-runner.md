@@ -29,7 +29,7 @@ Only these phases may be delegated:
 | Phase 3 | Deep symbol analysis | `symbol_search`, `symbol_info`, `type_hierarchy`, `find_implementations`, `find_references` |
 | Phase 4 | Flow analysis | `analyze_data_flow`, `analyze_control_flow`, `get_operations`, `trace_exception_flow` |
 | Phase 8 | Build and test validation | `build_workspace`, `test_related_files`, `test_run`, validation bundle |
-| Phase 8b | Concurrency stress | read fan-out, sequential baselines, bounded read/write probes |
+| Phase 8b | Concurrency stress | read fan-out and sequential baselines (8b.0–8b.2); writer probes and lifecycle stress stay with the orchestrator |
 
 All other phases stay inline with the orchestrator. Phase 6 refactoring and any preview/apply chain are forbidden in this runner because they are workspace-version-sensitive and must stay in the main audit context.
 
