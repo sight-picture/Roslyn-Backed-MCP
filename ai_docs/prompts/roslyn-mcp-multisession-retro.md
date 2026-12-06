@@ -33,6 +33,8 @@ Both harnesses are in scope. Each reaches the server through different plumbing 
 
 **Report path** — `ai_docs/reports/<UTC YYYYMMDDTHHMMSSZ>_<cwd-basename slugified [a-z0-9-]>_roslyn-mcp-multisession-retro.md` in this repo (create `ai_docs/reports/` if absent). Write once, at the end.
 
+**Size budget** — keep the routed report near 25k tokens (about 100 KB). When the full report would exceed it, write the §0 detail tables, §1, §2, §2a and §2b verbatim to a companion `<same UTC timestamp>_roslyn-mcp-retro-evidence.md` beside the report (never a name ending `_roslyn-mcp-multisession-retro.md` or `_roslyn-mcp-retro.md`: `eng/stage-review-inbox.ps1` stages those suffixes as reports). The report keeps the frontmatter, a §0 per-source coverage table, a one-line stub per moved section linking into the companion, and §3–§5 with every `2a#…` / `2b#…` evidence tag linked to its companion anchor.
+
 ---
 
 ## 0a. Normalize
@@ -124,4 +126,4 @@ Brief. Cover: phase mix per harness; sample balance and whether it biases the fi
 
 ## 6. Confirm and stop
 
-Print the report path and one summary line (window; sessions scanned and included per source; repos; phase mix; 2a issues by attribution; 2b gaps; §4 findings). If a source was degraded, print a second line naming it. Then stop: no commit, branch, PR, or backlog write.
+Print the report path (and the companion path when split) and one summary line (window; sessions scanned and included per source; repos; phase mix; 2a issues by attribution; 2b gaps; §4 findings). If a source was degraded, print a second line naming it. Then stop: no commit, branch, PR, or backlog write.
