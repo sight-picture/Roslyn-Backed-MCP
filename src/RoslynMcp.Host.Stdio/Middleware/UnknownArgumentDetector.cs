@@ -33,6 +33,13 @@ internal static class UnknownArgumentDetector
     /// <see langword="null"/> when every name is declared, the tool cannot be resolved, or its
     /// schema carries no <c>properties</c> object.
     /// </summary>
+    /// <summary>
+    /// Returns whether <paramref name="toolName"/> resolves to a tool in the active
+    /// <see cref="McpServerOptions.ToolCollection"/> for this request.
+    /// </summary>
+    internal static bool IsRegistered(RequestContext<CallToolRequestParams> context, string toolName) =>
+        ResolveTool(context, toolName) is not null;
+
     internal static IReadOnlyList<UnknownArgumentDto>? Detect(
         RequestContext<CallToolRequestParams> context,
         string toolName)
