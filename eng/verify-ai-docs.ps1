@@ -104,6 +104,103 @@ else {
     }
 }
 
+# retired-root-mcp-doc-index-audit-sync: root .mcp.json is gitignored and never shipped; the only
+# shipped MCP descriptor is .claude-plugin/mcp.json. Docs outside dated history must not list it as
+# a plugin source, claim it present or shipped, or record it as declaring servers. The rules carry
+# their own required unsafe and safe examples so loosening or over-tightening them fails the gate.
+$rootMcpConfigClaimRules = @(
+    @{
+        Pattern = '(?im)\bplugin\s+source\s+files?\b[^\r\n]*(?<![\w./-])\.mcp\.json'
+        Description = 'root .mcp.json listed as a plugin source'
+        Examples = @('Plugin source files: `.claude-plugin/`, `skills/`, `hooks/`, `.mcp.json`')
+    },
+    @{
+        Pattern = '(?im)(?:\b(?:repo(?:sitory)?[- ])?root\s+`?\.mcp\.json`?|(?<![\w./-])`?\.mcp\.json`?\s*\((?:repo(?:sitory)?\s+)?root\))(?:(?![;\r\n]|\.\s).){0,80}?(?<!\b(?:not|never|no\s+longer)\s+)\b(?:present|tracked|committed|shipped|ships|bundled|declares?)\b'
+        Description = 'root .mcp.json claimed present or shipped'
+        Examples = @(
+            'The repo-root `.mcp.json` is shipped with the plugin.',
+            '| `.mcp.json` (repo root) | tracked, shipped |'
+        )
+    },
+    @{
+        Pattern = '(?im)(?:\bdeclared\b[^\r\n]{0,40}\bin\s+`?(?<![\w./-])\.mcp\.json|^\|\s*`?\.mcp\.json`?\s*\|\s*present\s*\|)'
+        Description = 'root .mcp.json recorded as declaring servers'
+        Examples = @(
+            '- **MCP servers declared:** `roslyn` in `.mcp.json`',
+            '| .mcp.json | present | Declares `roslyn`; AGENTS bootstrap distinguishes declared config from live availability. |'
+        )
+    }
+)
+
+foreach ($rootMcpRule in $rootMcpConfigClaimRules) {
+    foreach ($example in $rootMcpRule.Examples) {
+        if (-not [regex]::IsMatch($example, $rootMcpRule.Pattern)) {
+            $issues.Add("Root MCP config guard does not reject its required unsafe example: $($rootMcpRule.Description) -> $example")
+        }
+    }
+}
+
+$safeRootMcpConfigExamples = @(
+    '- **MCP servers declared:** none (root `.mcp.json` is gitignored, `.gitignore:539`; not shipped; `AGENTS.md` correctly has no MCP Bootstrap).',
+    '| .mcp.json | not-used | Gitignored, absent; declared servers: none. |',
+    '| `.mcp.json` (repo root) | gitignored, not shipped | Optional local file; examples in [README Per-Client Config](../../../README.md#per-client-config) and `docs/mcp-json-examples/`. |',
+    '- MCP client registration: the plugin''s `.claude-plugin/mcp.json` or user/session-scoped client config. Root `.mcp.json` is gitignored and not shipped; tracked `.cursor/mcp.json` and `.vscode/mcp.json` register a bare `roslynmcp` command.',
+    'The shipped `.claude-plugin/mcp.json` descriptor is distinct from external user/session-scoped registrations; the repository ships no root `.mcp.json`. The plugin layer is pure orchestration.',
+    '| Claude Code (CLI + IDE extensions) | `.mcp.json` (project root) or `~/.claude.json` (user scope, `claude mcp add -s user`) | **Tested** |',
+    'drop a project-scope `.mcp.json` at your repo root with literal `env` values',
+    '| [mcp-json-examples/README.md](mcp-json-examples/README.md) | Copy-ready `.mcp.json` examples: [minimal](mcp-json-examples/minimal.mcp.json), [dnx](mcp-json-examples/dnx.mcp.json) |',
+    'Plugin source files: `.claude-plugin/` (the published plugin descriptor `plugin.json` and its shipped MCP server entry `.claude-plugin/mcp.json`), `skills/`, `hooks/`',
+    'Runtime registration is the installer''s own client configuration: the plugin install, or a user- or session-scoped MCP server entry (see [setup.md](setup.md#claude-code-plugin)). The repository root has no `.mcp.json`: it is gitignored and never shipped.'
+)
+foreach ($safeExample in $safeRootMcpConfigExamples) {
+    foreach ($rootMcpRule in $rootMcpConfigClaimRules) {
+        if ([regex]::IsMatch($safeExample, $rootMcpRule.Pattern)) {
+            $issues.Add("Root MCP config guard rejects a required safe example: $($rootMcpRule.Description) -> $safeExample")
+        }
+    }
+}
+
+# Dated history (changelog, decisions, reports, audits, plans, item records) legitimately records
+# what was true on a past date, and explicitly dated bullets do the same.
+$rootMcpConfigHistoryPrefixes = @(
+    'CHANGELOG.md',
+    'changelog.d/',
+    'docs/decisions/',
+    'ai_docs/reports/',
+    'ai_docs/audits/',
+    'ai_docs/audit-reports/',
+    'audit-reports/',
+    'ai_docs/plans/',
+    'ai_docs/items/'
+)
+$rootMcpConfigDatedLinePattern = '^\s*[-*]\s+\*\*\d{4}-\d{2}-\d{2}'
+foreach ($markdownFile in $markdownFiles) {
+    $relativeMarkdownPath = [System.IO.Path]::GetRelativePath($RepoRoot, $markdownFile.FullName).Replace('\', '/')
+    $isDatedHistory = $false
+    foreach ($historyPrefix in $rootMcpConfigHistoryPrefixes) {
+        if ($relativeMarkdownPath -eq $historyPrefix -or $relativeMarkdownPath.StartsWith($historyPrefix, [System.StringComparison]::Ordinal)) {
+            $isDatedHistory = $true
+            break
+        }
+    }
+    if ($isDatedHistory) { continue }
+
+    $markdownLineNumber = 0
+    foreach ($markdownLine in [System.IO.File]::ReadAllLines($markdownFile.FullName)) {
+        $markdownLineNumber++
+        if ([regex]::IsMatch($markdownLine, $rootMcpConfigDatedLinePattern)) { continue }
+        foreach ($rootMcpRule in $rootMcpConfigClaimRules) {
+            if ([regex]::IsMatch($markdownLine, $rootMcpRule.Pattern)) {
+                $issues.Add("Root MCP config claim outside dated history: ${relativeMarkdownPath}:${markdownLineNumber} ($($rootMcpRule.Description))")
+            }
+        }
+    }
+}
+
+if ($gitFilesRaw -contains '.mcp.json') {
+    $issues.Add('Root .mcp.json is tracked or no longer gitignored; it must stay absent from the repository (.gitignore).')
+}
+
 $prReconcilerRelativePath = '.claude/agents/pr-reconciler.md'
 $prReconcilerPath = Join-Path $RepoRoot $prReconcilerRelativePath
 $backlogAddendaRelativePath = 'ai_docs/prompts/backlog-sweep-addenda.md'
