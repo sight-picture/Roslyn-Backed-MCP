@@ -65,7 +65,7 @@ Fixed output slots in the report; capture in real time.
 8. **Operator diagnostic access.** RoslynMcp does not publish operational logs through `notifications/message`. Record whether operator-controlled stderr is available to the run (`yes` / `no`). The server also writes a local JSON-lines log by default; when `server_info` reports `observability.sink` = `file`, record `observability.logFile` and whether the run can read it (`yes` / `no`), and use it as a second diagnostic source. If neither is available, rely on public correlation identifiers and do not label that client limitation as a protocol defect.
 9. **`evaluate_csharp` stalls — neutral diagnosis only.** The server applies a script timeout (default 10 s, env `ROSLYNMCP_SCRIPT_TIMEOUT_SECONDS`). A healthy call finishes or errors within budget + grace. Multi-minute freezes that only clear on user message: **cause = unknown — operator triages from MCP stderr, the server log file named by `server_info.observability.logFile`, and client logs.** Agents cannot reliably attribute these from inside the loop; do not speculate server-vs-client-vs-transport.
 10. **Always emit text per turn.** Every assistant turn emits at least one sentence describing what is being dispatched. Empty tool-only turns read as silent stalls.
-11. **Phases run sequentially.** Parallel within a phase for independent reads; never start phase N+1 before phase N is persisted to the draft.
+11. **Phases run sequentially.** Parallel within a phase for independent reads; never start phase N+1 before phase N is persisted to the draft. Exception: Phase 0.5 runner dispatches start when their *Starts after* condition holds; persist each returned summary before the phase that consumes it.
 12. **Output budget per turn.** When cumulative tool-result size passes ~250 KB, persist and start a new turn. Usual culprits: `compile_check`, `project_diagnostics`, `list_analyzers`, `get_namespace_dependencies`, `get_msbuild_properties`. Use pagination (`offset`, `limit`, `severity`, `file`). The `workspace_*` summary payloads (default) keep per-phase heartbeats at ~500 B; request `verbose=true` only when you need the full project tree.
 13. **Workspace heartbeat.** Call `workspace_list` before each new phase. If the workspace is gone, reload from the recorded entrypoint — do not march on against a dead workspace.
 14. **Experimental promotion signal (per call).** For every experimental tool/resource/prompt exercised, record one line in the draft: (a) correct result, (b) schema accurate, (c) error path actionable on at least one negative probe, (d) preview→apply round-trip clean where applicable, (e) latency observation and input scale, including any over-reference **FLAG**. Apply the latency promotion criterion at Final surface closure using all comparable groups from all phases.
@@ -88,14 +88,17 @@ Execute phases in the order stated in the *Phase order* line above: **-1 → 0 �
 
 ### Phase 0.5: Subagent dispatch plan
 
-This orchestrator delegates log-heavy read-side phases to the `roslyn-mcp:audit-phase-runner` plugin agent via the **Subagent dispatch groups** defined in `prompts/phases/setup-and-analysis.md`. The dispatch groups are:
+This orchestrator dispatches the read-side phases the `roslyn-mcp:audit-phase-runner` plugin agent accepts, one phase per runner call, per the **Runner dispatches** table in `prompts/phases/setup-and-analysis.md`:
 
-- **Group A** (read-side diagnostics and metrics): phases 1, 2
-- **Group B** (symbol and flow analysis on selected types/methods): phases 3, 4
-- **Group C** (build, test, concurrency): phases 7, 8, 8b
+- **RD1** — runner `phase` `1` (diagnostics)
+- **RD2** — runner `phase` `2` (metrics)
+- **RD3** — runner `phase` `3` (symbol analysis; after RD2)
+- **RD4** — runner `phase` `4` (flow analysis; after RD2)
+- **RD5** — runner `phase` `8` (build and test; after Phases 6 and 7; step 1 `workspace_reload` stays inline)
+- **RD6** — runner `phase` `8b` (concurrency reads 8b.0–8b.2; after RD5; 8b.3–8b.6 stay inline)
 
-**Orchestrator-owned phases** (never delegated): Phase 6 **setup** and teardown of the disposable worktree remain in this orchestrator. The try/finally discipline for the worktree must live in this single surviving caller — a crashed runner subagent must not leak an open worktree. All preview/apply chains in Phase 6 stay inline.
+**Orchestrator-owned phases** (never delegated): every other phase runs inline. Phase 6 **setup** and teardown of the disposable worktree remain in this orchestrator. The try/finally discipline for the worktree must live in this single surviving caller — a crashed runner subagent must not leak an open worktree. All preview/apply chains (Phases 6, 7, 9, 10, 12, 13 and the 8b.3 / 8b.5 writer probes) stay inline.
 
-See `prompts/phases/setup-and-analysis.md` for the full Phase 0.5 dispatch plan with group tables, timeout budgets, and runner handoff protocol.
+See `prompts/phases/setup-and-analysis.md` for the full Phase 0.5 dispatch plan: start conditions, parallel safety, the per-call brief and the completion gate.
 
 ### Phase 1: (full instructions in prompts/phases/setup-and-analysis.md)
