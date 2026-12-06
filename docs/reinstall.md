@@ -102,7 +102,7 @@ you type prompts to the assistant.
 **First-time install:**
 
 ```text
-/plugin marketplace add darylmcd/Roslyn-Backed-MCP
+/plugin marketplace add sight-picture/Roslyn-Backed-MCP
 /plugin install roslyn-mcp@roslyn-mcp-marketplace
 ```
 
@@ -116,7 +116,7 @@ you type prompts to the assistant.
 What each command does:
 
 - `/plugin marketplace update` re-fetches the marketplace's git repo
-  (`darylmcd/Roslyn-Backed-MCP`) into
+  (`sight-picture/Roslyn-Backed-MCP`) into
   `~/.claude/plugins/marketplaces/roslyn-mcp-marketplace/`.
 - `/plugin install` re-clones the plugin contents into the cache directory
   and rewrites `~/.claude/plugins/installed_plugins.json` with the new commit
@@ -128,7 +128,7 @@ doesn't have the plugin slash-command parser. Use **Option A** instead.
 ## Full sequence after a code change
 
 1. **Push your change to GitHub `main`.** The plugin marketplace only sees commits that are
-   on `main` of `darylmcd/Roslyn-Backed-MCP` — local-only changes are invisible
+   on `main` of `sight-picture/Roslyn-Backed-MCP` — local-only changes are invisible
    to the marketplace. Use `/land` (or your normal PR + merge flow) first.
 2. **Optional: rebuild the standalone global tool** when you use Option A:
 
@@ -183,10 +183,11 @@ NuGet; retry the first plugin launch after indexing completes.
 - **The global-tool uninstall reports that files are in use.** Close the owning
   session, or rerun with the exact owned PID and start-time identity shown above.
   Do not use name-wide `taskkill` or `killall`; unrelated MCP sessions may be active.
-- **An `*_apply` call is rejected.** Preview-token enforcement is server-side:
-  call the matching `*_preview` first and pass its unexpired token. The plugin
-  advisory post-apply hooks only remind you to run a compile check after applies (see
-  [`hooks/hooks.json`](../hooks/hooks.json)).
+- **The server rejects a preview token.** Preview-token enforcement is
+  server-side for preview-backed apply tools. Run the corresponding preview
+  again in the same server session and workspace, then pass the new token to
+  the apply tool. The plugin's advisory post-apply hook reminds you to verify
+  after the apply sequence. See [`hooks/hooks.json`](../hooks/hooks.json).
 
 ## Related docs
 

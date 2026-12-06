@@ -1,0 +1,8 @@
+Return JSON-RPC InvalidParams for unknown tools/call names.
+
+The structured-call pipeline now rejects names absent from the active tool
+collection before SDK dispatch, and protocol-shaped MCP exceptions pass through
+the result projector unchanged. Adds UnknownToolWireTests for both wire eras.
+
+manifest.json sets tools_generated/prompts_generated instead of a stale static
+tool list; release-policy documents that choice.
