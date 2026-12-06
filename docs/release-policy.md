@@ -18,7 +18,8 @@ A release is production-ready when all of the following are true:
 
 - Stable tools, prompts, and resources keep backward-compatible request and response shapes within a release line, except as Corrections And Security Removals allows.
 - Experimental entries may change faster and can be promoted, renamed, or removed in a future minor release.
-- Preview/apply token semantics are stable only within one running server instance and workspace version.
+- Preview/apply tokens from the solution-snapshot preview stores are stable only within one running server instance and workspace version.
+- Composite preview tokens (redeemed by `apply_composite`) are not bound to the workspace version, in memory or persisted: workspace lifecycle, target-file fingerprints ([ADR 0033](decisions/0033-composite-preview-source-fingerprints.md)) and the preview TTL govern them, and each token redeems once. With `ROSLYNMCP_PREVIEW_PERSIST_DIR` set, composite records are also written to disk, bound to the loaded solution path ([ADR 0032](decisions/0032-persisted-composite-token-workspace-identity.md)). Redemption by another server process is not yet a supported client contract: it awaits two-host evidence (`composite-token-cross-host-closeout` in `ai_docs/backlog.md`), and ADR 0033 records a residual window for edits made before the preview's snapshot.
 - Protocol-version-specific fields, methods, capabilities, and error codes must be selected from the
   negotiated or request-scoped protocol context. Product version is never a protocol-version proxy.
 - Correcting a non-conforming stable wire shape, or changing a stable error category or published
