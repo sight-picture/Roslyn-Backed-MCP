@@ -64,6 +64,29 @@ public sealed class TestFixturePreparationContractTests
     }
 
     [TestMethod]
+    [TestCategory("Process")]
+    [DoNotParallelize]
+    public async Task DocumentedCommand_RestoresShardDiscoveryFixtureProjectAsync()
+    {
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var shardFixtureRoot = Path.Combine(repositoryRoot, "tests", "RoslynMcp.ShardDiscoveryFixtures");
+        var assetsPath = Path.Combine(shardFixtureRoot, "obj", "project.assets.json");
+        TestFixtureFileSystem.DeleteDirectoryIfExists(Path.Combine(shardFixtureRoot, "obj"));
+        TestFixtureFileSystem.DeleteDirectoryIfExists(Path.Combine(shardFixtureRoot, "bin"));
+        Assert.IsFalse(File.Exists(assetsPath), "The regression must begin without shard-discovery fixture restore state.");
+
+        var result = await PwshScriptRunner.RunAsync(
+            ["-NoProfile", "-File", Path.Combine(repositoryRoot, "eng", "prepare-test-fixtures.ps1")],
+            workingDirectory: repositoryRoot,
+            timeout: _processTimeout,
+            description: "documented test fixture preparation");
+
+        Assert.AreEqual(0, result.ExitCode, $"stdout={result.StdOut}{Environment.NewLine}stderr={result.StdErr}");
+        Assert.IsTrue(File.Exists(assetsPath), "prepare-test-fixtures.ps1 must restore RoslynMcp.ShardDiscoveryFixtures.");
+        StringAssert.Contains(result.StdOut, "RoslynMcp.ShardDiscoveryFixtures");
+    }
+
+    [TestMethod]
     public void DirectTestJustAndReleaseValidation_UseOnePreparationOwner()
     {
         var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();

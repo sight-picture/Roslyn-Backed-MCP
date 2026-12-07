@@ -28,4 +28,17 @@ foreach ($solution in $solutions) {
     }
 }
 
+$shardDiscoveryFixture = Join-Path $resolvedRepoRoot 'tests' 'RoslynMcp.ShardDiscoveryFixtures' 'RoslynMcp.ShardDiscoveryFixtures.csproj'
+if (-not (Test-Path -LiteralPath $shardDiscoveryFixture -PathType Leaf)) {
+    throw "Shard discovery fixture project does not exist: $shardDiscoveryFixture"
+}
+
+$relativeShardFixturePath = [System.IO.Path]::GetRelativePath($resolvedRepoRoot, $shardDiscoveryFixture)
+Write-Host "Preparing shard discovery fixture: $relativeShardFixturePath"
+$global:LASTEXITCODE = 0
+& dotnet restore $shardDiscoveryFixture --nologo
+if ($LASTEXITCODE -ne 0) {
+    throw "Shard discovery fixture restore failed for '$relativeShardFixturePath' with exit code $LASTEXITCODE."
+}
+
 Write-Host "Prepared $($solutions.Count) owned sample solution(s)."
