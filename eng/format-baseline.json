@@ -7,10 +7,10 @@
     "IMPORTS"
   ],
   "totals": {
-    "findingCount": 84,
-    "fileCount": 80,
+    "findingCount": 86,
+    "fileCount": 82,
     "countsByDiagnosticId": {
-      "FINALNEWLINE": 1,
+      "FINALNEWLINE": 3,
       "IDE1006": 10,
       "IMPORTS": 73
     }
@@ -164,6 +164,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "src/RoslynMcp.Host.Stdio/Tools/DisambiguationResponsePager.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
@@ -716,6 +726,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/DisambiguationResponsePagerTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
