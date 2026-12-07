@@ -70,7 +70,8 @@ builder.Services.AddRoslynMcpHostServices(
     BindExecutionGateOptions(),
     BindSecurityOptions(),
     BindScriptingServiceOptions(),
-    ReferenceResponsePager.FromEnvironment(ReadEnv(ReferenceResponsePager.EnvironmentVariableName)));
+    ReferenceResponsePager.FromEnvironment(ReadEnv(ReferenceResponsePager.EnvironmentVariableName)),
+    DisambiguationResponsePager.FromEnvironment(ReadEnv(DisambiguationResponsePager.EnvironmentVariableName)));
 builder.Services.AddSingleton(observabilityOptions);
 builder.Services.AddSingleton<IServerObservabilitySink>(_ => observabilityOptions.Sink switch
 {
