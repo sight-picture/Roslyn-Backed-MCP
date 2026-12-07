@@ -47,6 +47,7 @@
     { "class": "RoslynMcp.Tests.Skills.ArchiveOldReportsScriptTests", "reason": "Seeds and walks a synthetic reports tree under a temp root." },
     { "class": "RoslynMcp.Tests.Skills.AuditPhaseRunnerHandoffTests", "reason": "Reads skills/ and agents/ Markdown and the plugin manifest, all code tier." },
     { "class": "RoslynMcp.Tests.Skills.ChangedFormatGateScriptTests", "reason": "Runs the changed-file formatter gate in temp git repositories; the Markdown it names is a probe file written there." },
+    { "class": "RoslynMcp.Tests.Skills.DecisionIndexGateScriptTests", "reason": "Runs eng/decision-index-validation.ps1 in temp git fixture repos with synthetic docs/decisions Markdown." },
     { "class": "RoslynMcp.Tests.Skills.DocumentationGateScriptTests", "reason": "Feeds the link and path-leak validators synthetic Markdown inside temp fixture directories." },
     { "class": "RoslynMcp.Tests.Skills.ExperimentalAgeAuditScriptTests", "reason": "Works in a temp git repository it creates; the Markdown it names is committed there." },
     { "class": "RoslynMcp.Tests.Skills.McpServerStressSkillFrontmatterTests", "reason": "Reads .claude/skills/mcp-server-stress/SKILL.md, which is code tier." },

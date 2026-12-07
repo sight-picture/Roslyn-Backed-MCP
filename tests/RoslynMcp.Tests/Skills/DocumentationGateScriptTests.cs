@@ -40,6 +40,38 @@ public sealed class DocumentationGateScriptTests
     }
 
     [TestMethod]
+    public async Task MarkdownLinks_ParenthesizedFilename_ResolvesBalancedParensAsync()
+    {
+        var fixture = Path.Combine(TestTempRoot.Current, "DocumentationGate", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(fixture, "a(b).md"), "# Existing parenthesized target\n");
+            var contentPath = Path.Combine(fixture, "input.md");
+            await File.WriteAllTextAsync(contentPath, "[ok](a(b).md)\n[missing](z(z).md)\n![image](a(b).md)\n");
+            var driver = Path.Combine(fixture, "probe.ps1");
+            await File.WriteAllTextAsync(
+                driver,
+                "$ErrorActionPreference = 'Stop'\n. $args[0]\n$result = @(Get-MarkdownLinkIssue -Files ([System.IO.FileInfo]::new($args[1])))\nConvertTo-Json -InputObject $result -Compress\n");
+            var contract = Path.Combine(TestFixtureFileSystem.FindRepositoryRoot(), "eng", "markdown-link-validation.ps1");
+            var result = await PwshScriptRunner.RunAsync(
+                ["-NoProfile", "-NonInteractive", "-File", driver, contract, contentPath],
+                workingDirectory: fixture,
+                timeout: TimeSpan.FromSeconds(30),
+                description: "markdown link parenthesis contract");
+            Assert.AreEqual(0, result.ExitCode, result.AllOutput);
+            var issues = JsonSerializer.Deserialize<string[]>(result.StdOut) ?? [];
+            Assert.HasCount(1, issues, string.Join(Environment.NewLine, issues));
+            StringAssert.Contains(issues[0], "z(z).md");
+            Assert.IsFalse(issues[0].Contains("a(b", StringComparison.Ordinal));
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixture);
+        }
+    }
+
+    [TestMethod]
     public async Task MarkdownLinks_MissingAbsolutePath_RemainsAnErrorAsync()
     {
         var missing = Path.Combine(TestTempRoot.Current, Guid.NewGuid().ToString("N"), "missing.md");
