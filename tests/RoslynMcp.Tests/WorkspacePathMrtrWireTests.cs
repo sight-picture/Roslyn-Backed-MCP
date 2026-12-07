@@ -826,72 +826,97 @@ public sealed class WorkspacePathMrtrWireTests
 
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task LegacySession_CancelledDuringElicitation_SurfacesProtocolCancellation_NotToolError()
+    public Task LegacySession_CancelledDuringElicitation_SurfacesProtocolCancellation_NotToolError() =>
+        RunLegacyElicitationCancellationAsync(HeldCall.AwaitEntryAsync);
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task LegacySession_StartupTimeout_SettlesCallAndDispatchBeforeDisposal()
+    {
+        var settled = false;
+
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunLegacyElicitationCancellationAsync(
+            HeldCall.FailAfterEntryAsync,
+            (call, dispatch) => settled = call.IsCompleted && dispatch.Exited.IsCompleted));
+
+        Assert.IsTrue(settled, "The held tool call and its server dispatch must end before disposal.");
+    }
+
+    private static async Task RunLegacyElicitationCancellationAsync(
+        Func<Task, Task> awaitStartup,
+        Action<Task, FirstDispatch>? beforeDisposal = null)
     {
         var requestReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pendingElicitation =
             new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatch = new FirstDispatch();
 
-        await using var harness = await CreateHarnessAsync(
+        var harness = await CreateHarnessAsync(
             protocolVersion: "2025-11-25",
             elicitationHandler: (_, _) =>
             {
                 requestReceived.TrySetResult();
                 return new ValueTask<ElicitResult>(pendingElicitation.Task);
-            });
+            },
+            dispatch: dispatch);
 
-        try
-        {
-            var prior = harness.RawServerMessages.Count;
-            using var cts = new CancellationTokenSource();
-            var call = harness.Client.CallToolAsync(_toolName, cancellationToken: cts.Token);
+        var prior = harness.RawServerMessages.Count;
+        using var cts = new CancellationTokenSource();
+        var call = harness.Client.CallToolAsync(_toolName, cancellationToken: cts.Token).AsTask();
 
-            // Only cancel once the elicitation genuinely reached the client, so the adapter's
-            // legacy ElicitAsync await is the thing observing cancellation (non-vacuous; same
-            // discipline as SymbolDisambiguationElicitationTests).
-            await requestReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await cts.CancelAsync();
-
-            OperationCanceledException? caught = null;
-            try
+        await FixtureCleanupScope.RunAsync(
+            async () =>
             {
-                var result = await call;
-                Assert.Fail(
-                    "Expected protocol cancellation, but the call completed with " +
-                    $"isError={result.IsError}. A cancelled elicitation must never be " +
-                    "converted into a tool result.");
-            }
-            catch (OperationCanceledException ex)
-            {
-                // The SDK surfaces TaskCanceledException; catch the base class manually.
-                caught = ex;
-            }
+                // Only cancel once the elicitation genuinely reached the client, so the adapter's
+                // legacy ElicitAsync await is the thing observing cancellation (non-vacuous).
+                await awaitStartup(requestReceived.Task);
+                await cts.CancelAsync();
 
-            Assert.IsNotNull(caught);
+                OperationCanceledException? caught = null;
+                try
+                {
+                    var result = await call;
+                    Assert.Fail(
+                        "Expected protocol cancellation, but the call completed with " +
+                        $"isError={result.IsError}. A cancelled elicitation must never be " +
+                        "converted into a tool result.");
+                }
+                catch (OperationCanceledException ex)
+                {
+                    // The SDK surfaces TaskCanceledException; catch the base class manually.
+                    caught = ex;
+                }
 
-            // Release the (now moot) elicitation and prove the server survived the cancelled
-            // round trip; this also gives a deterministic wire boundary for the assertion below.
-            pendingElicitation.TrySetResult(AcceptedPathResult());
-            var followUp = await harness.Client.CallToolAsync(
-                _toolName,
-                cancellationToken: CancellationToken.None);
-            Assert.IsFalse(followUp.IsError is true,
-                "The server must stay healthy after a cancelled elicitation round trip.");
+                Assert.IsNotNull(caught);
 
-            foreach (var result in FindNewResults(harness.RawServerMessages, prior))
-            {
-                Assert.IsFalse(
-                    result.TryGetProperty("isError", out var isError) && isError.GetBoolean(),
-                    "Cancellation must reach the SDK as OperationCanceledException — never be " +
-                    $"downgraded to a tool-error envelope. Saw: {result.GetRawText()}");
-            }
-        }
-        finally
-        {
+                // The client's cancellation precedes the server's. Release the (now moot)
+                // elicitation only after the server left the cancelled request, then prove the
+                // server survived it; this also gives a deterministic wire boundary below.
+                await dispatch.Exited.WaitAsync(HeldCall.Bound);
+                pendingElicitation.TrySetResult(AcceptedPathResult());
+                var followUp = await harness.Client.CallToolAsync(
+                    _toolName,
+                    cancellationToken: CancellationToken.None);
+                Assert.IsFalse(followUp.IsError is true,
+                    "The server must stay healthy after a cancelled elicitation round trip.");
+
+                foreach (var result in FindNewResults(harness.RawServerMessages, prior))
+                {
+                    Assert.IsFalse(
+                        result.TryGetProperty("isError", out var isError) && isError.GetBoolean(),
+                        "Cancellation must reach the SDK as OperationCanceledException — never be " +
+                        $"downgraded to a tool-error envelope. Saw: {result.GetRawText()}");
+                }
+            },
+            () => new ValueTask(cts.CancelAsync()),
+            () => HeldCall.JoinAsync(call),
+            dispatch.SettleAsync,
             // Never leave the client's elicitation handler pending — an unanswered handler
             // wedges McpClient.DisposeAsync forever (see InMemoryMcpClientServerHarness remarks).
-            pendingElicitation.TrySetResult(new ElicitResult { Action = "cancel" });
-        }
+            CleanupFailureCollector.FromAction(
+                () => pendingElicitation.TrySetResult(new ElicitResult { Action = "cancel" })),
+            CleanupFailureCollector.FromAction(() => beforeDisposal?.Invoke(call, dispatch)),
+            harness.DisposeAsync);
     }
 
     [TestMethod]
@@ -940,7 +965,27 @@ public sealed class WorkspacePathMrtrWireTests
     [DataRow("missing-id")]
     [DataRow("cancellation")]
     [Timeout(30_000, CooperativeCancellation = true)]
-    public async Task AutoLoadFailure_DoesNotDispatchOriginalOrPatchWorkspaceId(string outcome)
+    public Task AutoLoadFailure_DoesNotDispatchOriginalOrPatchWorkspaceId(string outcome) =>
+        RunAutoLoadFailureAsync(outcome, HeldCall.AwaitEntryAsync);
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task AutoLoad_StartupTimeout_SettlesCallAndDispatchBeforeDisposal()
+    {
+        var settled = false;
+
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunAutoLoadFailureAsync(
+            "cancellation",
+            HeldCall.FailAfterEntryAsync,
+            (call, dispatch) => settled = call.IsCompleted && dispatch.Exited.IsCompleted));
+
+        Assert.IsTrue(settled, "The held tool call and its server dispatch must end before disposal.");
+    }
+
+    private static async Task RunAutoLoadFailureAsync(
+        string outcome,
+        Func<Task, Task> awaitStartup,
+        Action<Task, FirstDispatch>? beforeDisposal = null)
     {
         var (root, solution, source) = CreateDiscoverableSolution();
         var behavior = outcome == "missing-id"
@@ -950,45 +995,57 @@ public sealed class WorkspacePathMrtrWireTests
             failureDetail: null,
             expectedLoadPath: solution,
             loadBehavior: behavior);
-        try
-        {
-            await using var harness = await CreateHarnessAsync(
-                protocolVersion: null,
-                elicitationHandler: (_, _) => ValueTask.FromResult(new ElicitResult { Action = "decline" }),
-                sanctionedRoot: root,
-                enableElicitation: false);
-            using var cts = new CancellationTokenSource();
-            var call = harness.Client.CallToolAsync(
-                _workspaceStatusToolName,
-                new Dictionary<string, object?> { ["filePath"] = source },
-                cancellationToken: cts.Token);
 
-            if (behavior == SyntheticLoadBehavior.WaitForCancellation)
+        await FixtureCleanupScope.RunAsync(
+            async () =>
             {
-                await SyntheticWorkspaceLoadTools.WaitForLoadStartAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(10));
-                await cts.CancelAsync();
-                await Assert.ThrowsAsync<OperationCanceledException>(async () => await call);
-            }
-            else
-            {
-                var result = await call;
-                Assert.IsTrue(result.IsError is true,
-                    "A load response without workspaceId must fall through without inventing identity.");
-                Assert.IsFalse(((TextContentBlock)result.Content![0]).Text.Contains(
-                    _syntheticWorkspaceId,
-                    StringComparison.Ordinal));
-            }
+                var dispatch = new FirstDispatch();
+                var harness = await CreateHarnessAsync(
+                    protocolVersion: null,
+                    elicitationHandler: (_, _) => ValueTask.FromResult(new ElicitResult { Action = "decline" }),
+                    sanctionedRoot: root,
+                    enableElicitation: false,
+                    dispatch: dispatch);
+                using var cts = new CancellationTokenSource();
+                var call = harness.Client.CallToolAsync(
+                    _workspaceStatusToolName,
+                    new Dictionary<string, object?> { ["filePath"] = source },
+                    cancellationToken: cts.Token).AsTask();
 
-            Assert.AreEqual(1, SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount);
-            Assert.AreEqual(0, SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount,
-                "Cancellation or a missing load id must not dispatch the original tool.");
-        }
-        finally
-        {
-            SyntheticWorkspaceLoadTools.ResetWorkspaceStatusProbe(failureDetail: null);
-            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
-        }
+                await FixtureCleanupScope.RunAsync(
+                    async () =>
+                    {
+                        if (behavior == SyntheticLoadBehavior.WaitForCancellation)
+                        {
+                            await awaitStartup(SyntheticWorkspaceLoadTools.WaitForLoadStartAsync());
+                            await cts.CancelAsync();
+                            await Assert.ThrowsAsync<OperationCanceledException>(async () => await call);
+                        }
+                        else
+                        {
+                            var result = await call;
+                            Assert.IsTrue(result.IsError is true,
+                                "A load response without workspaceId must fall through without inventing identity.");
+                            Assert.IsFalse(((TextContentBlock)result.Content![0]).Text.Contains(
+                                _syntheticWorkspaceId,
+                                StringComparison.Ordinal));
+                        }
+
+                        // The counters are final only once the server has left the request.
+                        await dispatch.Exited.WaitAsync(HeldCall.Bound);
+                        Assert.AreEqual(1, SyntheticWorkspaceLoadTools.WorkspaceLoadDispatchCount);
+                        Assert.AreEqual(0, SyntheticWorkspaceLoadTools.WorkspaceStatusDispatchCount,
+                            "Cancellation or a missing load id must not dispatch the original tool.");
+                    },
+                    () => new ValueTask(cts.CancelAsync()),
+                    () => HeldCall.JoinAsync(call),
+                    dispatch.SettleAsync,
+                    CleanupFailureCollector.FromAction(() => beforeDisposal?.Invoke(call, dispatch)),
+                    harness.DisposeAsync);
+            },
+            CleanupFailureCollector.FromAction(
+                () => SyntheticWorkspaceLoadTools.ResetWorkspaceStatusProbe(failureDetail: null)),
+            CleanupFailureCollector.FromAction(() => TestFixtureFileSystem.DeleteDirectoryIfExists(root)));
     }
 
     // ── plumbing ─────────────────────────────────────────────────────────────
@@ -1029,7 +1086,8 @@ public sealed class WorkspacePathMrtrWireTests
         Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> elicitationHandler,
         IWorkspaceManager? workspaceManager = null,
         string? sanctionedRoot = null,
-        bool enableElicitation = true)
+        bool enableElicitation = true,
+        FirstDispatch? dispatch = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(workspaceManager ?? new FailClosedWorkspaceManagerStub());
@@ -1047,8 +1105,11 @@ public sealed class WorkspacePathMrtrWireTests
                 };
             })
             .WithTools<SyntheticWorkspaceLoadTools>()
-            .WithRequestFilters(static filters =>
-                filters.AddCallToolFilter(StructuredCallToolFilter.Create));
+            .WithRequestFilters(filters => filters.AddCallToolFilter(next =>
+            {
+                var structured = StructuredCallToolFilter.Create(next);
+                return dispatch is null ? structured : dispatch.Observe(structured);
+            }));
         var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<McpServerOptions>>().Value;
 
@@ -1101,6 +1162,46 @@ public sealed class WorkspacePathMrtrWireTests
             "The MRTR protocol signal must never leak into a client-facing envelope.");
         Assert.IsFalse(text.Contains("   at ", StringComparison.Ordinal),
             "Stack frames must never leak into a client-facing envelope.");
+    }
+
+    /// <summary>
+    /// Observes the server's side of the first tool call. A client-side cancellation completes
+    /// before the server leaves the request, so a completed client call does not prove that.
+    /// </summary>
+    private sealed class FirstDispatch
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Exited => _exited.Task;
+
+        public McpRequestHandler<CallToolRequestParams, CallToolResult> Observe(
+            McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
+            async (context, cancellationToken) =>
+            {
+                if (!_entered.TrySetResult())
+                {
+                    return await next(context, cancellationToken);
+                }
+
+                try
+                {
+                    return await next(context, cancellationToken);
+                }
+                finally
+                {
+                    _exited.SetResult();
+                }
+            };
+
+        /// <summary>Waits for a dispatch that started; one that never did has nothing to settle.</summary>
+        public async ValueTask SettleAsync()
+        {
+            if (_entered.Task.IsCompleted)
+            {
+                await Exited.WaitAsync(HeldCall.Bound);
+            }
+        }
     }
 
     [McpServerToolType]

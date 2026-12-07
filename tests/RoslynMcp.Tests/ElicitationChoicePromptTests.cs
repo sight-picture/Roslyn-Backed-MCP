@@ -440,14 +440,32 @@ public sealed class ElicitationChoicePromptTests
 
     [TestMethod]
     [Timeout(15_000, CooperativeCancellation = true)]
-    public async Task TryElicitChoiceCoreAsync_CancelledWhileRequestInFlight_PropagatesCancellation()
+    public Task TryElicitChoiceCoreAsync_CancelledWhileRequestInFlight_PropagatesCancellation() =>
+        RunInFlightChoiceAsync(HeldCall.AwaitEntryAsync);
+
+    [TestMethod]
+    [Timeout(15_000, CooperativeCancellation = true)]
+    public async Task TryElicitChoiceCoreAsync_StartupTimeout_SettlesCallBeforeDisposal()
+    {
+        var settled = false;
+
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunInFlightChoiceAsync(
+            HeldCall.FailAfterEntryAsync,
+            call => settled = call.IsCompleted));
+
+        Assert.IsTrue(settled, "The held choice call must end before disposal.");
+    }
+
+    private static async Task RunInFlightChoiceAsync(
+        Func<Task, Task> awaitStartup,
+        Action<Task>? beforeDisposal = null)
     {
         // The non-vacuous variant of the test above: the elicitation/create request genuinely
         // reaches the client (RequestReceived below only completes from inside the client's own
         // handler), the client then never answers, and only THEN is the caller's token cancelled.
         // This pins that a real MCP client going unresponsive mid-elicitation cannot wedge the
         // server: the await unblocks and the caller's WorkspaceExecutionGate slot is released.
-        await using var harness = await CreateServerWithControllableElicitationAsync(CancellationToken.None);
+        var harness = await CreateServerWithControllableElicitationAsync(CancellationToken.None);
 
         using var cts = new CancellationTokenSource();
 
@@ -460,38 +478,46 @@ public sealed class ElicitationChoicePromptTests
             onExpectedFailure: null,
             cts.Token);
 
-        // Cancelling only after this completes is what makes the test non-vacuous — before it,
-        // the request may still be sitting in the transport rather than truly in flight. Bounded
-        // well inside the [Timeout] above so a regression here fails fast instead of hanging.
-        await harness.RequestReceived.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.IsFalse(call.IsCompleted,
-            "The client's elicitation handler is deliberately unanswered, so TryElicitChoiceAsync " +
-            "must still be pending at the moment cancellation is requested — otherwise this test " +
-            "would be vacuously asserting the pre-cancelled path again.");
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                // Cancelling only after this completes is what makes the test non-vacuous — before
+                // it, the request may still be sitting in the transport rather than truly in
+                // flight. Bounded well inside the [Timeout] above so a regression fails fast.
+                await awaitStartup(harness.RequestReceived);
+                Assert.IsFalse(call.IsCompleted,
+                    "The client's elicitation handler is deliberately unanswered, so TryElicitChoiceAsync " +
+                    "must still be pending at the moment cancellation is requested — otherwise this test " +
+                    "would be vacuously asserting the pre-cancelled path again.");
 
-        await cts.CancelAsync();
+                await cts.CancelAsync();
 
-        OperationCanceledException? caught = null;
-        try
-        {
-            var result = await call;
-            Assert.Fail(
-                "Expected TryElicitChoiceAsync to throw when its token was cancelled with the " +
-                $"request in flight, but it returned {(result is null ? "null" : $"\"{result}\"")} " +
-                "instead — an unresponsive client plus a cancelled caller must never be reported " +
-                "as a user decline.");
-        }
-        catch (OperationCanceledException ex)
-        {
-            // The SDK surfaces TaskCanceledException here, so catch the base class manually
-            // (ThrowsExactlyAsync<OperationCanceledException> would reject the subclass).
-            caught = ex;
-        }
+                OperationCanceledException? caught = null;
+                try
+                {
+                    var result = await call;
+                    Assert.Fail(
+                        "Expected TryElicitChoiceAsync to throw when its token was cancelled with the " +
+                        $"request in flight, but it returned {(result is null ? "null" : $"\"{result}\"")} " +
+                        "instead — an unresponsive client plus a cancelled caller must never be reported " +
+                        "as a user decline.");
+                }
+                catch (OperationCanceledException ex)
+                {
+                    // The SDK surfaces TaskCanceledException here, so catch the base class manually
+                    // (ThrowsExactlyAsync<OperationCanceledException> would reject the subclass).
+                    caught = ex;
+                }
 
-        Assert.IsNotNull(caught,
-            "Cancelling while an elicitation/create request is genuinely in flight must surface " +
-            "as OperationCanceledException out of TryElicitChoiceAsync, so the caller unwinds and " +
-            "releases its WorkspaceExecutionGate slot instead of hanging until process restart.");
+                Assert.IsNotNull(caught,
+                    "Cancelling while an elicitation/create request is genuinely in flight must surface " +
+                    "as OperationCanceledException out of TryElicitChoiceAsync, so the caller unwinds and " +
+                    "releases its WorkspaceExecutionGate slot instead of hanging until process restart.");
+            },
+            () => new ValueTask(cts.CancelAsync()),
+            () => HeldCall.JoinAsync(call),
+            CleanupFailureCollector.FromAction(() => beforeDisposal?.Invoke(call)),
+            harness.DisposeAsync);
     }
 
     /// <summary>
