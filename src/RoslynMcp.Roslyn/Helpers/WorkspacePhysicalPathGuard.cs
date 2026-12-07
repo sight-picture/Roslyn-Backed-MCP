@@ -50,11 +50,14 @@ internal static class WorkspacePhysicalPathGuard
         }
     }
 
-    internal static void EnsurePhysicalPath(string? path)
+    internal static void EnsurePhysicalPath(string? path) =>
+        EnsurePhysicalPath(path, string.IsNullOrWhiteSpace(path) ? null : PhysicalPathResolver.Resolve(path));
+
+    internal static void EnsurePhysicalPath(string? path, string? physicalPath)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
 
-        var physicalPath = PhysicalPathResolver.Resolve(path);
+        physicalPath ??= PhysicalPathResolver.Resolve(path);
         if (FileSystemPath.Comparer.Equals(path, physicalPath)) return;
 
         throw new InvalidOperationException(
