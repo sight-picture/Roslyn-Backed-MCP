@@ -2,15 +2,17 @@
   "schemaVersion": 1,
   "command": "dotnet format RoslynMcp.slnx --verify-no-changes --no-restore",
   "diagnosticIds": [
+    "ENDOFLINE",
     "FINALNEWLINE",
     "IDE1006",
     "IMPORTS"
   ],
   "totals": {
-    "findingCount": 84,
-    "fileCount": 80,
+    "findingCount": 358,
+    "fileCount": 83,
     "countsByDiagnosticId": {
-      "FINALNEWLINE": 1,
+      "ENDOFLINE": 272,
+      "FINALNEWLINE": 3,
       "IDE1006": 10,
       "IMPORTS": 73
     }
@@ -459,6 +461,16 @@
       }
     },
     {
+      "path": "src/RoslynMcp.Roslyn/Services/AtomicFileWriter.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
+      }
+    },
+    {
       "path": "src/RoslynMcp.Roslyn/Services/BuildService.cs",
       "findingCount": 1,
       "diagnosticIds": [
@@ -506,6 +518,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs",
+      "findingCount": 272,
+      "diagnosticIds": [
+        "ENDOFLINE"
+      ],
+      "countsByDiagnosticId": {
+        "ENDOFLINE": 272
       }
     },
     {
@@ -706,6 +728,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/BulkLowRoslynBClusterIntegrationTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
