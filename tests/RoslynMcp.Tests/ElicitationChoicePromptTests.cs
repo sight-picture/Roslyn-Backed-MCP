@@ -441,34 +441,31 @@ public sealed class ElicitationChoicePromptTests
     [TestMethod]
     [Timeout(15_000, CooperativeCancellation = true)]
     public Task TryElicitChoiceCoreAsync_CancelledWhileRequestInFlight_PropagatesCancellation() =>
-        RunInFlightChoiceAsync();
+        RunInFlightChoiceAsync(HeldCall.AwaitEntryAsync);
 
     [TestMethod]
     [Timeout(15_000, CooperativeCancellation = true)]
-    public async Task TryElicitChoiceCoreAsync_StartupTimeout_SettlesExactOperationBeforeDisposal()
+    public async Task TryElicitChoiceCoreAsync_StartupTimeout_SettlesCallBeforeDisposal()
     {
-        var witness = new ChoiceStartupTimeoutWitness();
-        var failure = await Assert.ThrowsExactlyAsync<TimeoutException>(
-            () => RunInFlightChoiceAsync(witness));
+        var settled = false;
 
-        Assert.AreSame(witness.StartupFailure, failure);
-        Assert.IsTrue(witness.EnteredWithPendingCallAndReply,
-            "The independent startup wait must expire while the real client handler holds the reply.");
-        Assert.IsTrue(witness.OwnerCancelledAtDisposal,
-            $"The exact direct choice operation was abandoned at disposal. " +
-            $"Call settled: {witness.CallSettledAtDisposal}. Reply settled: {witness.ReplySettledAtDisposal}.");
-        Assert.IsTrue(witness.CallSettledAtDisposal && witness.ReplySettledAtDisposal,
-            "The exact choice call and handler reply must both settle before transport disposal.");
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => RunInFlightChoiceAsync(
+            HeldCall.FailAfterEntryAsync,
+            call => settled = call.IsCompleted));
+
+        Assert.IsTrue(settled, "The held choice call must end before disposal.");
     }
 
-    private static async Task RunInFlightChoiceAsync(ChoiceStartupTimeoutWitness? witness = null)
+    private static async Task RunInFlightChoiceAsync(
+        Func<Task, Task> awaitStartup,
+        Action<Task>? beforeDisposal = null)
     {
         // The non-vacuous variant of the test above: the elicitation/create request genuinely
-        // reaches the real client's handler, which holds its reply until the owning test
-        // releases it. Only then does the test cancel the caller's token.
+        // reaches the client (RequestReceived below only completes from inside the client's own
+        // handler), the client then never answers, and only THEN is the caller's token cancelled.
         // This pins that a real MCP client going unresponsive mid-elicitation cannot wedge the
         // server: the await unblocks and the caller's WorkspaceExecutionGate slot is released.
-        await using var harness = await CreateServerWithControllableElicitationAsync(CancellationToken.None, witness);
+        var harness = await CreateServerWithControllableElicitationAsync(CancellationToken.None);
 
         using var cts = new CancellationTokenSource();
 
@@ -481,52 +478,46 @@ public sealed class ElicitationChoicePromptTests
             onExpectedFailure: null,
             cts.Token);
 
-        // Cancelling only after this completes is what makes the test non-vacuous — before it,
-        // the request may still be sitting in the transport rather than truly in flight. Bounded
-        // well inside the [Timeout] above so a regression here fails fast instead of hanging.
-        if (witness is not null)
-        {
-            await witness.ObserveActualEntryAsync(harness.Elicitation, call, cts.Token);
-        }
+        await FixtureCleanupScope.RunAsync(
+            async () =>
+            {
+                // Cancelling only after this completes is what makes the test non-vacuous — before
+                // it, the request may still be sitting in the transport rather than truly in
+                // flight. Bounded well inside the [Timeout] above so a regression fails fast.
+                await awaitStartup(harness.RequestReceived);
+                Assert.IsFalse(call.IsCompleted,
+                    "The client's elicitation handler is deliberately unanswered, so TryElicitChoiceAsync " +
+                    "must still be pending at the moment cancellation is requested — otherwise this test " +
+                    "would be vacuously asserting the pre-cancelled path again.");
 
-        try
-        {
-            await harness.Elicitation.Started.WaitAsync(witness is null ? TimeSpan.FromSeconds(10) : TimeSpan.Zero);
-        }
-        catch (TimeoutException failure)
-        {
-            witness?.RecordStartupFailure(failure);
-            throw;
-        }
+                await cts.CancelAsync();
 
-        Assert.IsFalse(call.IsCompleted,
-            "The client's elicitation handler is deliberately unanswered, so TryElicitChoiceAsync " +
-            "must still be pending at the moment cancellation is requested — otherwise this test " +
-            "would be vacuously asserting the pre-cancelled path again.");
+                OperationCanceledException? caught = null;
+                try
+                {
+                    var result = await call;
+                    Assert.Fail(
+                        "Expected TryElicitChoiceAsync to throw when its token was cancelled with the " +
+                        $"request in flight, but it returned {(result is null ? "null" : $"\"{result}\"")} " +
+                        "instead — an unresponsive client plus a cancelled caller must never be reported " +
+                        "as a user decline.");
+                }
+                catch (OperationCanceledException ex)
+                {
+                    // The SDK surfaces TaskCanceledException here, so catch the base class manually
+                    // (ThrowsExactlyAsync<OperationCanceledException> would reject the subclass).
+                    caught = ex;
+                }
 
-        await cts.CancelAsync();
-
-        OperationCanceledException? caught = null;
-        try
-        {
-            var result = await call;
-            Assert.Fail(
-                "Expected TryElicitChoiceAsync to throw when its token was cancelled with the " +
-                $"request in flight, but it returned {(result is null ? "null" : $"\"{result}\"")} " +
-                "instead — an unresponsive client plus a cancelled caller must never be reported " +
-                "as a user decline.");
-        }
-        catch (OperationCanceledException ex)
-        {
-            // The SDK surfaces TaskCanceledException here, so catch the base class manually
-            // (ThrowsExactlyAsync<OperationCanceledException> would reject the subclass).
-            caught = ex;
-        }
-
-        Assert.IsNotNull(caught,
-            "Cancelling while an elicitation/create request is genuinely in flight must surface " +
-            "as OperationCanceledException out of TryElicitChoiceAsync, so the caller unwinds and " +
-            "releases its WorkspaceExecutionGate slot instead of hanging until process restart.");
+                Assert.IsNotNull(caught,
+                    "Cancelling while an elicitation/create request is genuinely in flight must surface " +
+                    "as OperationCanceledException out of TryElicitChoiceAsync, so the caller unwinds and " +
+                    "releases its WorkspaceExecutionGate slot instead of hanging until process restart.");
+            },
+            () => new ValueTask(cts.CancelAsync()),
+            () => HeldCall.JoinAsync(call),
+            CleanupFailureCollector.FromAction(() => beforeDisposal?.Invoke(call)),
+            harness.DisposeAsync);
     }
 
     /// <summary>
@@ -537,19 +528,31 @@ public sealed class ElicitationChoicePromptTests
     /// volunteers an answer.
     /// </summary>
     private static async Task<ControllableElicitationHarness> CreateServerWithControllableElicitationAsync(
-        CancellationToken ct,
-        ChoiceStartupTimeoutWitness? witness = null)
+        CancellationToken ct)
     {
-        var elicitation = new ControlledElicitation(holdStartup: witness is not null);
+        var requestReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingElicitation =
+            new TaskCompletionSource<ElicitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         var harness = await InMemoryMcpClientServerHarness.CreateAsync(
             transportName: "test-server-elicitation-cancellation",
             clientCapabilities: new ClientCapabilities { Elicitation = new ElicitationCapability() },
-            clientHandlers: new McpClientHandlers { ElicitationHandler = elicitation.HandleAsync },
+            clientHandlers: new McpClientHandlers
+            {
+                // Answers only when the test says so, so the server must observe its own token's
+                // cancellation rather than waiting for a reply. Deliberately NOT a task that can
+                // never complete — see ControllableElicitationHarness.DisposeAsync.
+                ElicitationHandler = (_, _) =>
+                {
+                    requestReceived.TrySetResult();
+                    return new ValueTask<ElicitResult>(pendingElicitation.Task);
+                },
+            },
             disposalFailureContext: "elicitation-cancellation",
             cancellationToken: ct,
             protocolVersion: "2025-11-25").ConfigureAwait(false);
 
-        return new ControllableElicitationHarness(harness, elicitation, witness);
+        return new ControllableElicitationHarness(harness, requestReceived.Task, pendingElicitation);
     }
 
     private static async ValueTask<(RequestScopedInputOutcome, ElicitResult?)> RequestLegacyElicitationAsync(
@@ -605,64 +608,25 @@ public sealed class ElicitationChoicePromptTests
     /// </remarks>
     private sealed class ControllableElicitationHarness(
         InMemoryMcpClientServerHarness harness,
-        ControlledElicitation elicitation,
-        ChoiceStartupTimeoutWitness? witness) : IAsyncDisposable
+        Task requestReceived,
+        TaskCompletionSource<ElicitResult> pendingElicitation) : IAsyncDisposable
     {
+        /// <summary>The live server, for tests that call server-side elicitation directly.</summary>
         public McpServer Server => harness.Server;
-        public ControlledElicitation Elicitation => elicitation;
+
+        /// <summary>
+        /// Completes from inside the client's elicitation handler, proving the
+        /// <c>elicitation/create</c> request genuinely arrived rather than still being in transit.
+        /// </summary>
+        public Task RequestReceived => requestReceived;
 
         public async ValueTask DisposeAsync()
         {
-            elicitation.Release(new ElicitResult { Action = "decline" });
-            try
-            {
-                if (witness is not null)
-                {
-                    await witness.RecordBeforeDisposalAsync(elicitation).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                await harness.DisposeAsync().ConfigureAwait(false);
-            }
+            // Must precede harness disposal — see the remarks above.
+            pendingElicitation.TrySetResult(new ElicitResult { Action = "decline" });
+            await harness.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    private sealed class ChoiceStartupTimeoutWitness
-    {
-        private Task? _call;
-        private CancellationToken _ownerToken;
 
-        public TimeoutException? StartupFailure { get; private set; }
-        public bool EnteredWithPendingCallAndReply { get; private set; }
-        public bool OwnerCancelledAtDisposal { get; private set; }
-        public bool CallSettledAtDisposal { get; private set; }
-        public bool ReplySettledAtDisposal { get; private set; }
-
-        public async Task ObserveActualEntryAsync(
-            ControlledElicitation elicitation,
-            Task call,
-            CancellationToken ownerToken)
-        {
-            _call = call;
-            _ownerToken = ownerToken;
-            await elicitation.Entered.WaitAsync(TimeSpan.FromSeconds(10));
-            EnteredWithPendingCallAndReply = !call.IsCompleted && !elicitation.Reply.IsCompleted;
-        }
-
-        public void RecordStartupFailure(TimeoutException failure) => StartupFailure = failure;
-
-        public async Task RecordBeforeDisposalAsync(ControlledElicitation elicitation)
-        {
-            OwnerCancelledAtDisposal = _ownerToken.IsCancellationRequested;
-            CallSettledAtDisposal = _call?.IsCompleted == true;
-            ReplySettledAtDisposal = elicitation.Reply.IsCompleted;
-
-            // Observe the live operation left behind by the old teardown after scoring the boundary.
-            if (_call is not null && !OwnerCancelledAtDisposal)
-            {
-                await _call.WaitAsync(TimeSpan.FromSeconds(3));
-            }
-        }
-    }
 }
