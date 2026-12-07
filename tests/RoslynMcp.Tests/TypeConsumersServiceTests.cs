@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Logging;
+using RoslynMcp.Roslyn.Services;
+
 namespace RoslynMcp.Tests;
 
 // donotparallelize-audit-wave-31: [DoNotParallelize] removed. The class reads the assembly-shared
@@ -21,6 +24,22 @@ public sealed class TypeConsumersServiceTests : SharedWorkspaceTestBase
 
     [ClassCleanup]
     public static void ClassCleanup() => DisposeServices();
+
+    [TestMethod]
+    public async Task FindTypeConsumers_DebugLog_OmitsRawTypeQuery()
+    {
+        var logger = new ListLogger<TypeConsumersService>();
+        var service = new TypeConsumersService(WorkspaceManager, new CompilationCache(WorkspaceManager), logger);
+        const string typeQuery = "SampleLib.IAnimal";
+        await service.FindTypeConsumersAsync(WorkspaceId, typeQuery, limit: 10, CancellationToken.None);
+
+        var entry = logger.Entries.Single(e => e.Level == LogLevel.Debug);
+        StringAssert.Contains(entry.Message, "TypeConsumersService.FindTypeConsumersAsync");
+        Assert.DoesNotContain(typeQuery, entry.Message);
+        Assert.AreEqual(WorkspaceId, entry.State.Single(p => p.Key == "WorkspaceId").Value);
+        Assert.AreEqual(typeQuery.Length, entry.State.Single(p => p.Key == "TypeQueryLength").Value);
+        Assert.AreEqual(10, entry.State.Single(p => p.Key == "Limit").Value);
+    }
 
     [TestMethod]
     public async Task FindTypeConsumers_IAnimal_RollsUpByFile_ClassifiesUsingInheritCtorLocal()
