@@ -1192,6 +1192,31 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Revert_SolutionSnapshot_ProjectReferenceAliasChange_FailsClosed(bool embedInteropTypes)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var preApply = WorkspaceManager.GetCurrentSolution(workspaceId);
+        var consumer = preApply.Projects.Single(project => project.Name == "SampleApp");
+        var target = preApply.Projects.Single(project => project.Name == "SampleLib");
+        var baseline = consumer.ProjectReferences.Single(reference => reference.ProjectId == target.Id);
+        var applied = preApply.WithProjectReferences(
+            consumer.Id,
+            [new ProjectReference(target.Id, ["reviewed-alias"], embedInteropTypes)]);
+        var manager = new CapturingWorkspaceManager(WorkspaceManager, applied);
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+        undo.CaptureBeforeApply(workspaceId, "reference metadata", preApply, fileSnapshots: null);
+
+        Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None));
+        Assert.IsNull(manager.AppliedSolution, "Alias/embed drift must fail closed before TryApplyChanges.");
+        Assert.IsNotNull(undo.GetLastOperation(workspaceId));
+        Assert.IsTrue(baseline.Aliases.IsEmpty, "Fixture baseline reference has no aliases.");
+        CollectionAssert.AreEqual(new[] { "reviewed-alias" }, applied.GetProject(consumer.Id)!.ProjectReferences.Single().Aliases.ToArray());
+    }
+
+    [TestMethod]
     public async Task Revert_SolutionSnapshot_ParseOptionsDiffer_FailsClosed()
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);

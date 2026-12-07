@@ -910,7 +910,11 @@ public sealed class UndoService : IUndoService, IDisposable
         foreach (var reference in project.ProjectReferences)
         {
             var target = solutionProjects.Values.FirstOrDefault(p => p.Id == reference.ProjectId);
-            keys.Add("project:" + (target is null ? reference.ProjectId.ToString() : ProjectKey(target)));
+            var aliases = string.Join(",", reference.Aliases.DefaultIfEmpty("global").Order(StringComparer.Ordinal));
+            keys.Add(
+                "project:" + (target is null ? reference.ProjectId.ToString() : ProjectKey(target))
+                + "|aliases:" + aliases
+                + "|embed:" + reference.EmbedInteropTypes);
         }
 
         foreach (var reference in project.MetadataReferences)
@@ -957,8 +961,8 @@ public sealed class UndoService : IUndoService, IDisposable
                 var oldText = await TryQueueDiskRestoreAsync(oldDoc, currentDoc, ownedFiles, diskRestores, cancellationToken).ConfigureAwait(false);
                 if (oldText is null) continue;
 
-                // undo-restore-source-kind: the reviewed pre-apply SourceCodeKind is part of what an
-                // apply may have changed; restore it with the text (mirrors RefactoringService rebase).
+                // undo-restore-source-kind: proven by UndoServiceTests.RevertAsync_SolutionSnapshot_RestoresPreApplySourceCodeKind.
+                // The reviewed pre-apply SourceCodeKind is part of what an apply may have changed; restore it with the text.
                 if (currentDoc is not null && currentDoc.SourceCodeKind != oldDoc.SourceCodeKind)
                 {
                     targetSolution = targetSolution.WithDocumentSourceCodeKind(docId, oldDoc.SourceCodeKind);
