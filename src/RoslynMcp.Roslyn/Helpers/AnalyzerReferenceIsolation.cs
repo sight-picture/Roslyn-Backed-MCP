@@ -1013,7 +1013,15 @@ internal static class AnalyzerReferenceIsolation
             {
                 return context.LoadFromAssemblyPath(ShadowCopy(dependencyPath));
             }
-            catch (Exception ex) when (ex is IOException or BadImageFormatException or FileLoadException)
+            catch (IOException ex)
+            {
+                _logger.LogDebug(
+                    ex,
+                    "Failed to shadow-load an analyzer dependency; failure type {FailureType}.",
+                    ex.GetType().Name);
+                throw;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException)
             {
                 _logger.LogDebug(
                     "Failed to shadow-load an analyzer dependency; failure type {FailureType}.",
