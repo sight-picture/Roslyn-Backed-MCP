@@ -134,6 +134,19 @@ function Get-MarkdownAnchorSet {
     return ,$anchors
 }
 
+function Test-MarkdownInlineInsideCode {
+    param($Inline)
+
+    $ancestor = $Inline.Parent
+    while ($null -ne $ancestor) {
+        if ($ancestor -is [Markdig.Syntax.CodeBlock] -or $ancestor -is [Markdig.Syntax.Inlines.CodeInline]) {
+            return $true
+        }
+        $ancestor = $ancestor.Parent
+    }
+    return $false
+}
+
 function Get-MarkdownLinkIssueCore {
     param(
         [System.IO.FileInfo[]]$Files,
@@ -145,11 +158,22 @@ function Get-MarkdownLinkIssueCore {
 
     foreach ($file in $Files) {
         $content = Get-Content -LiteralPath $file.FullName -Raw
-        $content = Remove-MarkdownCode -Content $content -Pipeline $pipeline
-        $matches = [regex]::Matches($content, '\[[^\]]+\]\(([^)]+)\)')
+        if ($null -eq $content) { $content = '' }
+        $document = [Markdig.Markdown]::Parse($content, $Pipeline, $null)
 
-        foreach ($match in $matches) {
-            $target = $match.Groups[1].Value.Trim()
+        foreach ($node in [Markdig.Syntax.MarkdownObjectExtensions]::Descendants($document)) {
+            if ($node -isnot [Markdig.Syntax.Inlines.LinkInline]) {
+                continue
+            }
+            if (Test-MarkdownInlineInsideCode -Inline $node) {
+                continue
+            }
+
+            $target = $node.Url
+            if ([string]::IsNullOrWhiteSpace($target)) {
+                continue
+            }
+            $target = $target.Trim()
 
             if ($target -match '^(https?:|mailto:)') {
                 continue
@@ -239,6 +263,9 @@ function Get-MarkdownLinkIssue {
         $targetPath = Join-Path $fixtureRoot 'target.md'
         $validPath = Join-Path $fixtureRoot 'valid.md'
         $deadPath = Join-Path $fixtureRoot 'dead.md'
+        $parenTargetPath = Join-Path $fixtureRoot 'a(b).md'
+        $parenValidPath = Join-Path $fixtureRoot 'paren-valid.md'
+        $parenDeadPath = Join-Path $fixtureRoot 'paren-dead.md'
         $assetPath = Join-Path $fixtureRoot 'asset.txt'
         $targetFixture = @'
 # Hello, World!
@@ -286,6 +313,9 @@ function Get-MarkdownLinkIssue {
         [System.IO.File]::WriteAllText($assetPath, 'not Markdown')
         [System.IO.File]::WriteAllText($validPath, $validFixture)
         [System.IO.File]::WriteAllText($deadPath, '[dead duplicate](target.md#foo-2)')
+        [System.IO.File]::WriteAllText($parenTargetPath, '# Parenthesized filename')
+        [System.IO.File]::WriteAllText($parenValidPath, '[ok](a(b).md)')
+        [System.IO.File]::WriteAllText($parenDeadPath, '[missing](missing(b).md)')
 
         $validFixtureIssues = @(Get-MarkdownLinkIssueCore -Files ([System.IO.FileInfo]::new($validPath)) -Pipeline $pipeline)
         if ($validFixtureIssues.Count -ne 0) {
@@ -295,6 +325,16 @@ function Get-MarkdownLinkIssue {
         $deadFixtureIssues = @(Get-MarkdownLinkIssueCore -Files ([System.IO.FileInfo]::new($deadPath)) -Pipeline $pipeline)
         if ($deadFixtureIssues.Count -ne 1 -or $deadFixtureIssues[0] -notlike 'Broken Markdown heading fragment:*') {
             Write-Output 'Markdown heading-fragment validator does not reject its bounded dead-fragment fixture.'
+        }
+
+        $parenValidIssues = @(Get-MarkdownLinkIssueCore -Files ([System.IO.FileInfo]::new($parenValidPath)) -Pipeline $pipeline)
+        if ($parenValidIssues.Count -ne 0) {
+            Write-Output 'Markdown link validator rejects a balanced parenthesized filename target.'
+        }
+
+        $parenDeadIssues = @(Get-MarkdownLinkIssueCore -Files ([System.IO.FileInfo]::new($parenDeadPath)) -Pipeline $pipeline)
+        if ($parenDeadIssues.Count -ne 1 -or $parenDeadIssues[0] -notlike '*missing(b).md*') {
+            Write-Output 'Markdown link validator does not report a missing parenthesized filename target.'
         }
     }
     finally {
