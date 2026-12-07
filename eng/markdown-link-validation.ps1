@@ -158,6 +158,7 @@ function Get-MarkdownLinkIssueCore {
 
     foreach ($file in $Files) {
         $content = Get-Content -LiteralPath $file.FullName -Raw
+        if ($null -eq $content) { $content = '' }
         $document = [Markdig.Markdown]::Parse($content, $Pipeline, $null)
 
         foreach ($node in [Markdig.Syntax.MarkdownObjectExtensions]::Descendants($document)) {

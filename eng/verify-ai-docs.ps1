@@ -50,6 +50,9 @@ foreach ($pattern in $stalePatterns) {
 . (Join-Path $PSScriptRoot 'markdown-link-validation.ps1')
 $issues.AddRange([string[]]@(Get-MarkdownLinkIssue -Files $markdownFiles))
 
+. (Join-Path $PSScriptRoot 'decision-index-validation.ps1')
+$issues.AddRange([string[]]@(Get-DecisionIndexIssue -RepoRoot $RepoRoot))
+
 # Public repository: no tracked or pending file may carry a developer's user-profile path.
 . (Join-Path $PSScriptRoot 'local-path-leak-validation.ps1')
 $issues.AddRange([string[]]@(Get-LocalPathLeakIssue -Files @($allFiles) -RepoRoot $RepoRoot))
