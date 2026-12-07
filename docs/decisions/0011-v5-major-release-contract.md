@@ -92,4 +92,4 @@ Not a wire change. A banned-symbols rule forbidding direct `ArgumentException` a
 - Every breaking item above has a `Changed — BREAKING` fragment with a `Migration:` sentence; the 5.0.0 changelog section is generated from them.
 - ADR 0001 section 2 is amended by section 2 of this ADR.
 - `docs/product-contract.md` "Deprecations scheduled for 5.0" is replaced by the 5.0 contract.
-- Future `tool-merge-*` consolidation needs its own ADR (see section 1).
+- Tool-surface consolidation is retired ([ADR 0050](0050-retire-tool-surface-consolidation.md)); any future proposal needs its own ADR under [ADR 0009](0009-tool-surface-policy.md).

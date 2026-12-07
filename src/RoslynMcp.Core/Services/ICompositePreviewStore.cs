@@ -5,7 +5,7 @@ namespace RoslynMcp.Core.Services;
 /// without requiring a Roslyn <c>Solution</c> snapshot.
 /// </summary>
 /// <remarks>
-/// Tokens expire after a fixed TTL. Workspace lifecycle and target-file drift can also invalidate redemption.
+/// Tokens expire after a fixed TTL and redeem once. Workspace lifecycle and target-file drift can also invalidate redemption; workspace-version changes alone do not. When the host sets <c>ROSLYNMCP_PREVIEW_PERSIST_DIR</c>, records are also persisted to disk, bound to the loaded solution path (ADR 0032).
 /// </remarks>
 public interface ICompositePreviewStore
 {

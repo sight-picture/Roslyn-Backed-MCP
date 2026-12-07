@@ -9,6 +9,7 @@
 - `src/RoslynMcp.Host.Stdio/Tools/ScaffoldingTools.cs:62-67`
 - `src/RoslynMcp.Host.Stdio/Tools/ScaffoldingTools.cs:314-336`
 - `tests/RoslynMcp.Tests/ToolDispatchTests.cs`
+- `skills/mcp-server-surface-test/prompts/phases/output-and-close.md:29` (surface-test prompt batch-scaffold apply route; transferred from closed row `surface-test-prompt-drift-and-apply-dispatch`)
 
 ## Acceptance
 
@@ -17,6 +18,7 @@
 - [ ] The wrong composite apply tool gives the typed `scaffold_test_apply` correction without consuming the token, calling the apply service or falsely reporting reload.
 - [ ] Red-first wire tests apply through the advertised route, verify generated files and encoding, and retain exact public-refusal and service-not-called assertions across all affected route-binding tests.
 - [ ] Re-vet after both preview safety and the shared refusal guard land; pin the refusal inventory decrease and run the required full producer and cold review.
+- [ ] The surface-test prompt step for `scaffold_test_batch_preview` (`output-and-close.md:29`, today "Apply via `preview_multi_file_edit_apply` (**not** `apply_composite`)") names the route the tool advertises after this fix; `just verify-skills` passes. Clause transferred from `surface-test-prompt-drift-and-apply-dispatch` (closed by PR #2292, which shipped its other clauses).
 
 ## Evidence
 

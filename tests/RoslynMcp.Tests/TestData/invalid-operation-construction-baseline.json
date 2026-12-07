@@ -1021,12 +1021,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.ApplyNamespaceRewriteAsync(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.Document,Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax,Microsoft.CodeAnalysis.CSharp.Syntax.MemberDeclarationSyntax,System.String,System.String,System.String,System.Boolean,System.Threading.CancellationToken)",
-    "Fingerprint": "2E59D772D1EF4E3867C209F0F715605F0D7128D2AEDC72FDA97306C52AA78924",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.FindTypeInNamespaceAsync(Microsoft.CodeAnalysis.Solution,System.String,System.String,System.Threading.CancellationToken)",
     "Fingerprint": "65B7D1EEEEEE03BB332059237C123F5B7C76192CD85CEE97E136BA6540A44DC9",
     "Count": 1

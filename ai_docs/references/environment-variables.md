@@ -29,7 +29,7 @@ Invalid-value behavior differs by variable family:
 | `ROSLYNMCP_FAST_FAIL_FILE_LOCK` | Early terminate `dotnet test` on MSB3027/MSB3021 file-lock failures | `true` |
 | `ROSLYNMCP_PREVIEW_MAX_ENTRIES` | `PreviewStoreOptions.MaxEntries` | 20 |
 | `ROSLYNMCP_PREVIEW_TTL_MINUTES` | `PreviewStoreOptions.TtlMinutes` | 5 minutes |
-| `ROSLYNMCP_PREVIEW_PERSIST_DIR` | Persist composite preview tokens for cross-process apply flows | unset |
+| `ROSLYNMCP_PREVIEW_PERSIST_DIR` | Directory for persisted composite (`apply_composite`) preview records; other preview stores stay memory-only. Records bind to the loaded solution path (ADR 0032) and target-file fingerprints (ADR 0033; drift refuses without consuming the token), are claimed once, and expire after `ROSLYNMCP_PREVIEW_TTL_MINUTES`. Cross-process redemption is not yet a supported contract (row `composite-token-cross-host-closeout`). | unset |
 | `ROSLYNMCP_RATE_LIMIT_MAX_REQUESTS` | `ExecutionGateOptions.RateLimitMaxRequests` | 120 |
 | `ROSLYNMCP_RATE_LIMIT_WINDOW_SECONDS` | `ExecutionGateOptions.RateLimitWindow` | 60 |
 | `ROSLYNMCP_REQUEST_TIMEOUT_SECONDS` | `ExecutionGateOptions.RequestTimeout` | 120 |

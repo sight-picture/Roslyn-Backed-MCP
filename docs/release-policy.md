@@ -18,7 +18,8 @@ A release is production-ready when all of the following are true:
 
 - Stable tools, prompts, and resources keep backward-compatible request and response shapes within a release line, except as Corrections And Security Removals allows.
 - Experimental entries may change faster and can be promoted, renamed, or removed in a future minor release.
-- Preview/apply token semantics are stable only within one running server instance and workspace version.
+- Preview/apply tokens from the solution-snapshot preview stores are stable only within one running server instance and workspace version.
+- Composite preview tokens (redeemed by `apply_composite`) are not bound to the workspace version, in memory or persisted: workspace lifecycle, target-file fingerprints ([ADR 0033](decisions/0033-composite-preview-source-fingerprints.md)) and the preview TTL govern them, and each token redeems once. With `ROSLYNMCP_PREVIEW_PERSIST_DIR` set, composite records are also written to disk, bound to the loaded solution path ([ADR 0032](decisions/0032-persisted-composite-token-workspace-identity.md)). Redemption by another server process is not yet a supported client contract: it awaits two-host evidence (`composite-token-cross-host-closeout` in `ai_docs/backlog.md`), and ADR 0033 records a residual window for edits made before the preview's snapshot.
 - Protocol-version-specific fields, methods, capabilities, and error codes must be selected from the
   negotiated or request-scoped protocol context. Product version is never a protocol-version proxy.
 - Correcting a non-conforming stable wire shape, or changing a stable error category or published
@@ -48,11 +49,11 @@ A release is production-ready when all of the following are true:
 
 ## Tool-Surface Consolidation
 
+- Planned preview/apply tool merges are retired ([ADR 0050](decisions/0050-retire-tool-surface-consolidation.md)); no consolidation is pending. A future proposal needs its own ADR under ADR 0009.
 - [ADR 0009](decisions/0009-tool-surface-policy.md) defines formatting, text-edit,
   code-transform, file-lifecycle, and project-file risk buckets for preview/apply families.
 - Consolidate apply routes only within one risk bucket; cross-bucket apply merges are prohibited.
-- Keep deprecated aliases callable for at least one released minor version, and remove them only in
-  the next major release with a migration note naming the canonical replacement.
+- No deprecated alias exists since 5.0.0 ([ADR 0011](decisions/0011-v5-major-release-contract.md)). If a future change introduces one, keep it callable for at least one released minor version, and remove it only in the next major release with a migration note naming the canonical replacement.
 
 ## SDK And Protocol Migration Records
 
@@ -68,9 +69,16 @@ A release is production-ready when all of the following are true:
   registration-order listing corrections need no RoslynMcp change, HTTP/SSE/OAuth changes are outside
   this stdio product, and both protocol eras are retained without a consumer migration. It moves
   ADR 0007's later Tasks adoption to the exact 2.3.0 / 2.3.0 pair.
+- [ADR 0051](decisions/0051-modelcontextprotocol-2-4-servicing.md) records the
+  `ModelContextProtocol` 2.3.0→2.4.1 servicing review: advertised output schemas and structured
+  results are unchanged on both protocol eras, output schemas must be object-rooted because the
+  SDK passes a producer-owned result through unchanged and the legacy schema SDK 2.4 advertises for
+  a non-object tool admits no `{ result: ... }` envelope, and both protocol eras are
+  retained without a consumer migration. It moves ADR 0007's later Tasks adoption to the exact
+  2.4.1 / 2.4.1 pair.
 - [ADR 0007](decisions/0007-tasks-extension-compatibility.md) adopts the exact
-  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.3.0 / 2.3.0
-  since ADR 0031).
+  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.4.1 / 2.4.1
+  since ADR 0051).
   It requires protocol 2026-07-28 plus per-request capability metadata, synchronous fallback, a
   host-owned allowlist, finite retention, process-lifetime handles, and secret-safe background
   failure handling. It does not promise that later extension and core releases remain in lockstep.

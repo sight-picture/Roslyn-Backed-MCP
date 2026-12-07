@@ -255,6 +255,16 @@ internal static class StructuredResultProjector
         return stopwatch.ElapsedMilliseconds;
     }
 
+    /// <summary>
+    /// Strips the 2026-07-28 <c>resultType</c> field for older negotiated protocols. Producer-owned
+    /// <see cref="CallToolResult.StructuredContent"/> is never re-shaped. The SDK passes an explicit
+    /// <see cref="CallToolResult"/> through unchanged, and since ModelContextProtocol 2.4 it
+    /// advertises the pre-2026-07-28 schema of a non-object tool as an object with the natural
+    /// schema under <c>$defs/output</c> and a <c>result</c> branch that accepts only <c>null</c>;
+    /// a server-side <c>{ result: ... }</c> envelope would contradict that schema. Every shipped
+    /// output schema is object-rooted (ADR 0051), so the SDK advertises it unchanged and the
+    /// natural payload stays valid under the 2025-11-25 <c>structuredContent</c> object rule.
+    /// </summary>
     private static CallToolResult ApplyProtocolResultShape(
         RequestContext<CallToolRequestParams> context,
         CallToolResult result)
@@ -262,14 +272,6 @@ internal static class StructuredResultProjector
         if (!RequestProtocolFeatureGate.SupportsJuly2026Features(context))
         {
             result.ResultType = null;
-            if (result.StructuredContent is { ValueKind: not JsonValueKind.Object } structuredContent)
-            {
-                result.StructuredContent = JsonSerializer.SerializeToElement(
-                    new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                    {
-                        ["result"] = structuredContent,
-                    });
-            }
         }
 
         return result;

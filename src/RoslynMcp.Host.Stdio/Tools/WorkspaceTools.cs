@@ -741,7 +741,7 @@ public static class WorkspaceTools
 
     /// <summary>
     /// workspace-id-omitted-single-resolve: canonical single-workspace resolution shared by the
-    /// workspace tools and the read-path middleware (<c>StructuredCallToolFilter</c>). Returns
+    /// workspace tools and the read-path middleware (<c>StructuredWorkspaceResolver</c>). Returns
     /// the requested id when supplied; otherwise the sole loaded workspace's id when exactly one
     /// is loaded; otherwise <see langword="null"/> (zero or ≥2 loaded — the caller decides
     /// between on-demand discovery and a structured fast-fail). <c>internal</c> so the middleware

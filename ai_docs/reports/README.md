@@ -43,7 +43,7 @@ Each rollup should include:
 
 | Report | Content |
 |---|---|
-| `20260521T043918Z_…_roslyn-mcp-multisession-retro.md`, `20260608T203050Z_…`, `20260805T210025Z_…`, `20260913T200750Z_…` | Multi-session retrospectives (immutable; `host_repo_path` frontmatter keeps the retired `C:/Code-Repo` mount) |
+| `20260521T043918Z_…_roslyn-mcp-multisession-retro.md`, `20260608T203050Z_…`, `20260805T210025Z_…`, `20260913T200750Z_…` | Multi-session retrospectives (findings immutable; `host_repo_path` frontmatter keeps the retired `C:/Code-Repo` mount). The 20260913 report was split losslessly on 2026-12-05: it keeps §0 coverage and §3–§5, and its §0 detail, §1, §2, §2a and §2b moved unchanged to `20260913T200750Z_roslyn-mcp-retro-evidence.md` |
 | `20260708T234500Z_roslyn-backed-mcp_refactor-matrix-pass1.md` | Refactor matrix pass 1 (12 slices, 84 scored cells) |
 | `20260813T025903Z_roslyn-backed-mcp_mcp-token-overhead-and-conformance-audit.md` | MCP token-overhead and SDK/spec conformance audit |
 | `20260914-tool-contract-remediation.md` | Tool-contract remediation record |

@@ -57,8 +57,9 @@ public sealed class ExpandedSurfaceIntegrationTests_RepoSolutionAnalysis : Share
     /// hoststdio-middleware-tools-namespace-cycle regression guard: the
     /// <c>RoslynMcp.Host.Stdio.Middleware</c> &lt;-&gt; <c>RoslynMcp.Host.Stdio.Tools</c> namespace
     /// cycle was broken by extracting the shared elicitation-choice contract into
-    /// <c>RoslynMcp.Host.Stdio.Elicitation</c>. <c>Middleware -&gt; Tools</c> survives (the filter's
-    /// <c>WorkspaceTools.ResolveOptionalWorkspaceId</c> call); <c>Tools -&gt; Middleware</c> must NOT
+    /// <c>RoslynMcp.Host.Stdio.Elicitation</c>. <c>Middleware -&gt; Tools</c> survives (e.g.
+    /// <c>StructuredWorkspaceResolver</c>'s <c>WorkspaceTools.ResolveOptionalWorkspaceId</c> call and the
+    /// projectors' <c>ToolErrorHandler</c> calls); <c>Tools -&gt; Middleware</c> must NOT
     /// come back. Re-adding <c>using RoslynMcp.Host.Stdio.Middleware;</c> to any file in the
     /// <c>Tools</c> namespace — or a <c>RoslynMcp.Host.Stdio.{Middleware,Tools}</c> import inside
     /// <c>ElicitationChoicePrompt</c> — reds this test.
@@ -97,7 +98,7 @@ public sealed class ExpandedSurfaceIntegrationTests_RepoSolutionAnalysis : Share
                 $"Test precondition: expected '{ToolsNamespace}' in the analyzed namespace graph.");
 
             // Precondition: the surviving Middleware -> Tools edge is intentional and must stay
-            // (StructuredCallToolFilter's WorkspaceTools.ResolveOptionalWorkspaceId call). Only ONE
+            // (e.g. StructuredWorkspaceResolver's WorkspaceTools.ResolveOptionalWorkspaceId call). Only ONE
             // direction had to be broken.
             Assert.IsTrue(
                 graph.Edges.Any(edge =>

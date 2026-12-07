@@ -40,7 +40,7 @@ public sealed class CiEvidenceTierConsumerContractTests
         ["eng/propose-promotion-scorecard-backlog-rows.ps1"] = "Maintainer tool. CI runs it through AggregatePromotionScorecardsScriptTests with a synthetic aggregated scorecard; its other default input is ai_docs/backlog.md (docs tier). Its evidence-root default path is never used by CI.",
         ["eng/resolve-ci-topology.ps1"] = "Defines the evidence tier.",
         ["eng/stage-review-inbox.ps1"] = "Maintainer tool; never run by CI.",
-        ["eng/verify-ai-docs.ps1"] = "Reads only ai_docs/items/backlog-d-fragment-schema.md (an evidence exclusion); runs on the evidence route itself.",
+        ["eng/verify-ai-docs.ps1"] = "Link validation and the root-MCP claim scan read every tracked or unignored .md (the scan names evidence roots only as exemptions); also reads ai_docs/items/backlog-d-fragment-schema.md (an evidence exclusion); runs on the evidence route itself.",
         ["eng/verify-changelog-fragments.ps1"] = "Path exemption list only; runs on the evidence route itself.",
         ["tests/RoslynMcp.Tests/ChangelogFragmentRequirementTests.cs"] = "Synthetic temp repositories only.",
         ["tests/RoslynMcp.Tests/CiEvidenceTierConsumerContractTests.cs"] = "This guard.",

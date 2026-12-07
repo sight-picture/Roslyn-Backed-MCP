@@ -5,7 +5,8 @@ This document maps **upgrade axes** for Roslyn-Backed MCP: what moves together, 
 Related: [Release policy](release-policy.md) (product version and gates),
 [SDK 2.x wire-compatibility decision](decisions/0003-sdk-2x-wire-compatibility.md),
 [SDK 2.2 servicing decision](decisions/0006-modelcontextprotocol-2-2-servicing.md),
-[SDK 2.3 servicing decision](decisions/0031-modelcontextprotocol-2-3-servicing.md), and
+[SDK 2.3 servicing decision](decisions/0031-modelcontextprotocol-2-3-servicing.md),
+[SDK 2.4 servicing decision](decisions/0051-modelcontextprotocol-2-4-servicing.md), and
 [CI policy](../CI_POLICY.md) (merge validation).
 
 ---
@@ -28,7 +29,7 @@ The SDK floor follows the Roslyn API family: the repository's release analyzer i
 
 | Package id | Current | Where pinned | Coupling / routing |
 |------------|---------|--------------|--------------------|
-| `ModelContextProtocol` | `2.3.0` | `Directory.Packages.props` | Contract-sensitive; dedicated PR, release-note/ADR review, notices, and raw-wire matrices |
+| `ModelContextProtocol` | `2.4.1` | `Directory.Packages.props` | Contract-sensitive; dedicated PR, release-note/ADR review, notices, and raw-wire matrices |
 | `Microsoft.CodeAnalysis.CSharp` | `5.12.0` | `Directory.Packages.props` | Roslyn API family; move together |
 | `Microsoft.CodeAnalysis.Analyzers` | `5.12.0` | `Directory.Packages.props` | Roslyn API family; move together |
 | `Microsoft.CodeAnalysis.CSharp.Workspaces` | `5.12.0` | `Directory.Packages.props` | Roslyn API family; move together |
@@ -75,16 +76,18 @@ The SDK floor follows the Roslyn API family: the repository's release analyzer i
 
 ## 4. MCP SDK wire contract
 
-The repository adopted MCP SDK 2.1 directly from 1.4.1, then advanced to 2.2.0 and 2.3.0 through
-dedicated servicing reviews. The evaluated official sequence is 2.0.0-preview.1, preview.2, preview.3, rc.1,
-rc.2, 2.0.0, 2.1.0, 2.2.0, and 2.3.0; there is no SDK 2.0.1 or 3.x in that lineage. RoslynMcp product
-2.x/3.x versions are independent. SDK 2.3 preserves both protocol eras: modern `2026-07-28`
+The repository adopted MCP SDK 2.1 directly from 1.4.1, then advanced to 2.2.0, 2.3.0 and 2.4.1
+through dedicated servicing reviews. The evaluated official sequence is 2.0.0-preview.1, preview.2, preview.3, rc.1,
+rc.2, 2.0.0, 2.1.0, 2.2.0, 2.3.0, 2.3.1, 2.4.0, and 2.4.1; there is no SDK 2.0.1 or 3.x in that lineage. RoslynMcp product
+2.x/3.x versions are independent. SDK 2.4 preserves both protocol eras: modern `2026-07-28`
 requests use `server/discover` plus request-scoped metadata, while initialize-capable clients
 negotiate a down-level revision. The wire contract is recorded in
-[ADR 0003](decisions/0003-sdk-2x-wire-compatibility.md); the non-breaking 2.2 and 2.3 servicing
+[ADR 0003](decisions/0003-sdk-2x-wire-compatibility.md); the non-breaking 2.2, 2.3 and 2.4 servicing
 dispositions are recorded in
-[ADR 0006](decisions/0006-modelcontextprotocol-2-2-servicing.md) and
-[ADR 0031](decisions/0031-modelcontextprotocol-2-3-servicing.md).
+[ADR 0006](decisions/0006-modelcontextprotocol-2-2-servicing.md),
+[ADR 0031](decisions/0031-modelcontextprotocol-2-3-servicing.md) and
+[ADR 0051](decisions/0051-modelcontextprotocol-2-4-servicing.md). Structured tools advertise
+object-rooted output schemas only (ADR 0051).
 
 Protocol logging is retired: the server advertises `logging: false`, emits no
 `notifications/message`, and keeps operational output on stderr. Secret-safe structured unexpected-

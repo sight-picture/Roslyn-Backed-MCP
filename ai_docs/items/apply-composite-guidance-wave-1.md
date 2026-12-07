@@ -21,4 +21,4 @@ These producer and DTO descriptions teach first-party consumers to call the depr
 
 ## Context
 
-Depends on `apply-composite-canonical-alias-surface`. Migration child split from `tool-consolidation-adr-and-alias-machinery`.
+Split from the closed alias-surface and tool-consolidation parent rows. ADR 0011 section 1 removed `apply_composite_preview` at 5.0.0 and ADR 0050 retires tool-surface consolidation: re-derive this row's premise before work.
