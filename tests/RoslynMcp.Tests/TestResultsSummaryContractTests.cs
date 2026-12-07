@@ -803,6 +803,54 @@ public sealed class TestResultsSummaryContractTests
 
     [TestMethod]
     [TestCategory("Process")]
+    public async Task Collector_ProfileJson_ExcludesClassWithAnyZeroDurationRunAsync()
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            var observations = new List<LegObservation>();
+            for (var run = 1; run <= 5; run++)
+            {
+                observations.Add(new LegObservation($"r{run}", "w-1", "windows-latest", 100, 10));
+                observations.Add(new LegObservation($"r{run}", "u-1", "ubuntu-latest", 200, 70));
+            }
+
+            var result = await RunCollectorAsync(
+                fixtureRoot,
+                observations,
+                mutate: (_, resultsRoot) =>
+                {
+                    var trxPath = Path.Combine(resultsRoot, "r1", "test-results-w-1", "results.trx");
+                    File.WriteAllText(trxPath, BuildTwoCaseTrxWithAlphaDuration(TimeSpan.Zero));
+                },
+                profileJson: true);
+            AssertSucceeded(result);
+            using var profile = JsonDocument.Parse(result.StdOut);
+            var windows = profile.RootElement.GetProperty("Images").EnumerateArray().Single(
+                image => image.GetProperty("Image").GetString() == "windows-latest");
+            Assert.IsFalse(
+                windows.GetProperty("Classes").EnumerateArray().Any(
+                    entry => entry.GetProperty("ClassName").GetString() == "Example.Alpha"),
+                "A class with any zero-duration sampled run must be excluded from the profile.");
+            Assert.IsTrue(
+                windows.GetProperty("Classes").EnumerateArray().Any(
+                    entry => entry.GetProperty("ClassName").GetString() == "Example.Beta"),
+                "Stable positive-duration classes must remain in the profile.");
+            var ubuntu = profile.RootElement.GetProperty("Images").EnumerateArray().Single(
+                image => image.GetProperty("Image").GetString() == "ubuntu-latest");
+            Assert.IsTrue(
+                ubuntu.GetProperty("Classes").EnumerateArray().Any(
+                    entry => entry.GetProperty("ClassName").GetString() == "Example.Alpha"),
+                "Images with only positive per-run class durations must keep stable classes.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("Process")]
     public async Task Collector_ProfileJson_RequiresShardPlanForEveryLegAsync()
     {
         var fixtureRoot = CreateFixtureRoot();
@@ -969,6 +1017,29 @@ public sealed class TestResultsSummaryContractTests
             arguments,
             environment: null,
             description: CollectorDescription);
+    }
+
+    private static string BuildTwoCaseTrxWithAlphaDuration(TimeSpan alphaDuration)
+    {
+        var alpha = alphaDuration.ToString("c", CultureInfo.InvariantCulture);
+        var beta = TimeSpan.FromSeconds(1).ToString("c", CultureInfo.InvariantCulture);
+        return $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results>
+                <UnitTestResult testId="a" testName="one" outcome="Passed" duration="{alpha}" />
+                <UnitTestResult testId="b" testName="two" outcome="Passed" duration="{beta}" />
+              </Results>
+              <TestDefinitions>
+                <UnitTest id="a">
+                  <TestMethod className="Example.Alpha" name="One" />
+                </UnitTest>
+                <UnitTest id="b">
+                  <TestMethod className="Example.Beta" name="Two" />
+                </UnitTest>
+              </TestDefinitions>
+            </TestRun>
+            """;
     }
 
     private static string BuildTwoCaseTrx(int totalSeconds)
