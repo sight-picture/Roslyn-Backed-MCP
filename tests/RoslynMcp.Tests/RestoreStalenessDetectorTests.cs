@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Helpers;
@@ -73,6 +74,35 @@ public sealed class RestoreStalenessDetectorTests
         var detector = new RestoreStalenessDetector();
 
         Assert.IsFalse(detector.IsRestoreRequired(projectFilePath, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
+    }
+
+    [TestMethod]
+    public void IsRestoreRequired_AssetsErrorLog_ReturnsTrue()
+    {
+        var project = WriteProject("RestoreErrorLog.csproj", PackageReferenceProject);
+        WriteAssets(project, "Newtonsoft.Json", "13.0.3");
+        var assetsPath = Path.Combine(Path.GetDirectoryName(project)!, "obj", "project.assets.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(assetsPath));
+        using var stream = File.Create(assetsPath);
+        using var writer = new Utf8JsonWriter(stream);
+        writer.WriteStartObject();
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            property.WriteTo(writer);
+        }
+
+        writer.WriteStartArray("logs");
+        writer.WriteStartObject();
+        writer.WriteString("code", "NU1201");
+        writer.WriteString("level", "Error");
+        writer.WriteString("message", "Package incompatible with project");
+        writer.WriteEndObject();
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+
+        Assert.IsTrue(new RestoreStalenessDetector().IsRestoreRequired(
+            project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
     }
 
     [TestMethod]
