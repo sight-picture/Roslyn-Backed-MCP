@@ -61,7 +61,7 @@ public static class WorkspaceResources
             gate.RunReadAsync(workspaceId, async innerCt =>
             {
                 var status = await workspace.GetStatusAsync(workspaceId, innerCt).ConfigureAwait(false);
-                return JsonSerializer.Serialize(status, JsonDefaults.Indented);
+                return JsonSerializer.Serialize(WorkspaceStatusVerboseDto.From(status), JsonDefaults.Indented);
             }, ct));
 
     [McpServerResource(UriTemplate = "roslyn://workspace/{workspaceId}/projects", Name = "workspace_projects", MimeType = "application/json")]
