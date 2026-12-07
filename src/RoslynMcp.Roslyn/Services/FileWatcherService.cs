@@ -156,6 +156,12 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// apply paths must coordinate their own watcher events when attribution matters.
 /// </para>
 /// <para>
+/// <strong>Ancestor registration policy</strong>: if any shared ancestor directory watcher cannot
+/// be created, <see cref="Watch"/> fails loudly and does not register a degraded partial watch —
+/// silently omitting an ancestor would miss external <c>.editorconfig</c> changes above the
+/// solution root.
+/// </para>
+/// <para>
 /// <strong>CPU cost</strong>: purely event-driven; no periodic scans. <c>FileSystemWatcher</c>
 /// can miss rapid-fire batched edits (buffer overflow), but the dominant risk is <em>over</em>-
 /// firing (e.g. during <c>dotnet restore</c>'s <c>obj/</c> churn). We filter out <c>obj/</c>,
