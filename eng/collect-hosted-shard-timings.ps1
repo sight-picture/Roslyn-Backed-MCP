@@ -681,7 +681,9 @@ if ($ProfileJson) {
                 $weight = $runWeights[$runId][$className]
                 if ($null -eq $firstWeight) { $firstWeight = $weight }
                 elseif ($firstWeight -ne $weight) { $stable = $false; break }
-                $totalTicks += $runTicks[$runId][$className]
+                $runClassTicks = $runTicks[$runId][$className]
+                if ($runClassTicks -le 0) { $stable = $false; break }
+                $totalTicks += $runClassTicks
             }
             if (-not $stable -or $totalTicks -le 0) { continue }
             $meanSeconds = [Math]::Round(
