@@ -129,7 +129,44 @@ internal static class MovedDeclarationFileWriter
         // Policy directives inside a removed declaration still govern following declarations.
         var remaining = removalRoot.RemoveNode(removalMember, SyntaxRemoveOptions.KeepDirectives)
             ?? throw InvalidOperationErrors.Internal("Failed to remove the moved declaration from its source document.");
+        remaining = StripEmptyConditionalDirectivePairs(remaining);
         return ownsPrelude ? remaining.WithLeadingTrivia(prelude.AddRange(remaining.GetLeadingTrivia())) : remaining;
+    }
+
+    /// <summary>
+    /// <c>SyntaxRemoveOptions.KeepDirectives</c> can leave balanced <c>#if</c>/<c>#endif</c>
+    /// pairs with no remaining members when the conditional only wrapped the removed declaration.
+    /// </summary>
+    private static CompilationUnitSyntax StripEmptyConditionalDirectivePairs(CompilationUnitSyntax root)
+    {
+        var removals = new HashSet<SyntaxTrivia>();
+        foreach (var ifDirective in root.DescendantTrivia(descendIntoTrivia: true)
+                     .Select(trivia => trivia.GetStructure())
+                     .OfType<IfDirectiveTriviaSyntax>())
+        {
+            var related = ifDirective.GetRelatedDirectives();
+            if (related.Count < 2)
+            {
+                continue;
+            }
+
+            var innerStart = related[0].FullSpan.End;
+            var innerEnd = related[^1].FullSpan.Start;
+            if (root.DescendantNodes().Any(node => node is MemberDeclarationSyntax member &&
+                    member.SpanStart >= innerStart && member.Span.End <= innerEnd))
+            {
+                continue;
+            }
+
+            foreach (var boundary in related)
+            {
+                removals.Add(boundary.ParentTrivia);
+            }
+        }
+
+        return removals.Count == 0
+            ? root
+            : root.ReplaceTrivia(removals, static (_, _) => default);
     }
 
     private static SyntaxTriviaList GetFilePrelude(CompilationUnitSyntax root) =>
