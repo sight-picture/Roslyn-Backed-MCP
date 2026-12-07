@@ -46,11 +46,27 @@ internal static class SymbolLocatorFactory
         string? symbolHandle = null,
         string? metadataName = null)
     {
-        if (!string.IsNullOrWhiteSpace(symbolHandle))
-            return SymbolLocator.ByHandle(symbolHandle);
+        var hasHandle = !string.IsNullOrWhiteSpace(symbolHandle);
+        var hasMetadata = !string.IsNullOrWhiteSpace(metadataName);
+        var hasSourceFragment = !string.IsNullOrWhiteSpace(filePath) || line.HasValue || column.HasValue;
+        var activeModes = (hasHandle ? 1 : 0) + (hasMetadata ? 1 : 0) + (hasSourceFragment ? 1 : 0);
+        if (activeModes > 1)
+        {
+            var conflicting = new List<string>(3);
+            if (hasHandle) conflicting.Add("symbolHandle");
+            if (hasMetadata) conflicting.Add("metadataName");
+            if (hasSourceFragment) conflicting.Add("filePath/line/column");
+            throw new PublicArgumentException(
+                "Symbol locators are mutually exclusive: provide exactly one of symbolHandle, metadataName, or filePath with line and column together. " +
+                $"Conflicting parameters: {string.Join(", ", conflicting)}.",
+                conflicting[0]);
+        }
 
-        if (!string.IsNullOrWhiteSpace(metadataName))
-            return SymbolLocator.ByMetadataName(metadataName);
+        if (hasHandle)
+            return SymbolLocator.ByHandle(symbolHandle!);
+
+        if (hasMetadata)
+            return SymbolLocator.ByMetadataName(metadataName!);
 
         var hasFilePath = !string.IsNullOrWhiteSpace(filePath);
         if (hasFilePath && line.HasValue && column.HasValue)
