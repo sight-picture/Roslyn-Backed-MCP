@@ -388,7 +388,8 @@ public class DiagnosticFixIntegrationTests : SharedWorkspaceTestBase
     public async Task CodeFixPreview_NullRegistry_NonCs8019_ReturnsNoProviderGuidance()
     {
         var (filePath, line, column) = await GetCs0414LocationAsync();
-        var service = new RefactoringService(WorkspaceManager, PreviewStore, NullLogger<RefactoringService>.Instance);
+        var service = new RefactoringService(
+            WorkspaceManager, PreviewStore, new CompilationCache(WorkspaceManager), NullLogger<RefactoringService>.Instance);
         var preview = await service.PreviewCodeFixAsync(
             WorkspaceId, "CS0414", filePath, line, column, null, CancellationToken.None);
         Assert.AreEqual(string.Empty, preview.PreviewToken);
@@ -404,7 +405,8 @@ public class DiagnosticFixIntegrationTests : SharedWorkspaceTestBase
     [DataRow("  ")]
     public async Task CodeFixPreview_NullRegistry_Cs8019_StillProducesRemoveUnusedUsingPreview(string? fixId)
     {
-        var service = new RefactoringService(WorkspaceManager, PreviewStore, NullLogger<RefactoringService>.Instance);
+        var service = new RefactoringService(
+            WorkspaceManager, PreviewStore, new CompilationCache(WorkspaceManager), NullLogger<RefactoringService>.Instance);
         var preview = await service.PreviewCodeFixAsync(
             WorkspaceId, "CS8019", GetAnimalServiceFilePath(), 1, 1, fixId, CancellationToken.None);
         Assert.IsNotEmpty(preview.PreviewToken);
@@ -430,7 +432,7 @@ public class DiagnosticFixIntegrationTests : SharedWorkspaceTestBase
             .First(document => document.Name == "AnimalService.cs").FilePath!;
 
     private static RefactoringService CreateCodeFixService(CodeFixProvider provider) =>
-        new(WorkspaceManager, PreviewStore, NullLogger<RefactoringService>.Instance,
+        new(WorkspaceManager, PreviewStore, new CompilationCache(WorkspaceManager), NullLogger<RefactoringService>.Instance,
             codeFixRegistry: new StaticCodeFixProviderRegistry([provider]));
 
     private static async Task<(string FilePath, int Line, int Column)> GetCs0414LocationAsync()
