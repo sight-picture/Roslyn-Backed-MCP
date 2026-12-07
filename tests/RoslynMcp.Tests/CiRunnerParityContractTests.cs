@@ -15,6 +15,15 @@ public sealed class CiRunnerParityContractTests
         System.Text.RegularExpressions.RegexOptions.Multiline |
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    private static readonly System.Text.RegularExpressions.Regex _setupDotNetActionReferencePattern = new(
+        @"\Aactions/setup-dotnet@[0-9a-f]{40}\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex _setupDotNetUsesWithVersionCommentPattern = new(
+        @"uses:\s*actions/setup-dotnet@[0-9a-f]{40}\s+#\s*v\d+",
+        System.Text.RegularExpressions.RegexOptions.Multiline |
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private static string LoadCiWorkflow()
         => LoadRepositoryFile(".github", "workflows", "ci.yml");
 
@@ -437,8 +446,21 @@ public sealed class CiRunnerParityContractTests
         Assert.IsFalse(header.Contains("validate", StringComparison.Ordinal));
         Assert.IsFalse(header.Contains("sdk_floor", StringComparison.Ordinal));
         StringAssert.Contains(GetNamedStepBlock(quality, "Check out repository"), "fetch-depth: 0");
+        // Dependabot may bump the commit SHA in workflow files; this test must not require a test edit for SHA-only bumps.
+        // Workflow file changes still require a changelog fragment (eng/verify-changelog-fragments.ps1).
         var setup = GetNamedStepBlock(quality, "Set up .NET");
-        StringAssert.Contains(setup, "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73");
+        var setupDotNetReference = ExtractActionReference(setup);
+        Assert.IsTrue(
+            _setupDotNetActionReferencePattern.IsMatch(setupDotNetReference),
+            $"Quality job must pin setup-dotnet to a full commit SHA. Actual: '{setupDotNetReference}'");
+        Assert.IsTrue(
+            _setupDotNetUsesWithVersionCommentPattern.IsMatch(setup),
+            "Quality job setup-dotnet step must keep an inline version comment after the pinned SHA.");
+        var workflowSetupDotNetReferences = GetSetupDotNetActionReferences(workflow);
+        Assert.IsTrue(workflowSetupDotNetReferences.Length > 0);
+        Assert.IsTrue(
+            workflowSetupDotNetReferences.All(reference => reference == setupDotNetReference),
+            "Every setup-dotnet pin in ci.yml must match the quality job reference.");
         StringAssert.Contains(setup, "dotnet-version: |\n            10.0.x\n            11.0.x\n");
 
         const string auditCall = "./eng/verify-nuget-audit.ps1 -SolutionPath RoslynMcp.slnx";
@@ -690,6 +712,19 @@ public sealed class CiRunnerParityContractTests
 
         return string.Join('\n', lines[start..end]) + "\n";
     }
+
+    private static string ExtractActionReference(string stepBlock)
+    {
+        var match = _actionReferencePattern.Match(stepBlock);
+        Assert.IsTrue(match.Success, "Workflow step block did not declare an action reference.");
+        return match.Groups["reference"].Value;
+    }
+
+    private static string[] GetSetupDotNetActionReferences(string workflow) =>
+        _actionReferencePattern.Matches(workflow)
+            .Select(match => match.Groups["reference"].Value)
+            .Where(reference => reference.StartsWith("actions/setup-dotnet@", StringComparison.Ordinal))
+            .ToArray();
 
     private static string GetNamedStepBlock(string job, string stepName)
     {
