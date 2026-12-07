@@ -569,7 +569,7 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
             return;
         }
 
-        var root = Path.Combine(TestTempRoot.Current, "shadow-dep-io-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "roslyn-mcp-shadow-io-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var shadowRoot = Path.Combine(root, "shadow");
         Directory.CreateDirectory(shadowRoot);
@@ -588,10 +588,11 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
 
         var loader = AnalyzerReferenceIsolation.ShadowCopyAnalyzerAssemblyLoader.Create(
             analyzerPath, shadowRoot, NullLogger.Instance, isCollectible: true);
+        System.Runtime.Loader.AssemblyLoadContext? loadContext = null;
         try
         {
             var analyzerAssembly = loader.LoadFromPath(analyzerPath);
-            var loadContext = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(analyzerAssembly)!;
+            loadContext = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(analyzerAssembly)!;
 
             using var locked = new FileStream(dependencyPath, FileMode.Open, FileAccess.Read, FileShare.None);
             var thrown = Assert.ThrowsExactly<FileLoadException>(() =>
@@ -601,6 +602,16 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
         finally
         {
             loader.UnloadAndRelease();
+            if (loadContext is { IsCollectible: true })
+            {
+                loadContext.Unload();
+            }
+
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
         }
     }
 
