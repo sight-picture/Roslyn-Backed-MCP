@@ -789,6 +789,16 @@
       }
     },
     {
+      "path": "tests/RoslynMcp.Tests/MovedDeclarationFileWriterTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
+      }
+    },
+    {
       "path": "tests/RoslynMcp.Tests/PerformanceBehaviorTests.cs",
       "findingCount": 1,
       "diagnosticIds": [
@@ -846,6 +856,16 @@
       ],
       "countsByDiagnosticId": {
         "IDE1006": 2
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/WorkspacePhysicalPathGuardTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {

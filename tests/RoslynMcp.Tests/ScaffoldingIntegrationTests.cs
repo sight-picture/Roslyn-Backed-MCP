@@ -164,6 +164,32 @@ public sealed class ScaffoldingIntegrationTests : OwnedRefactoringTestBase
     }
 
     [TestMethod]
+    public async Task Scaffold_Type_WithInterfaceImplementation_UsesLfOnly()
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTypeAsync(
+            workspace.WorkspaceId,
+            new ScaffoldTypeDto(
+                "SampleLib",
+                "DisposableWidget",
+                "class",
+                "SampleLib.Generated",
+                Interfaces: ["System.IDisposable"]),
+            CancellationToken.None);
+        var applyResult = await Services.RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var targetFilePath = workspace.GetPath("SampleLib", "Generated", "DisposableWidget.cs");
+        var bytes = await File.ReadAllBytesAsync(targetFilePath, CancellationToken.None);
+        Assert.IsFalse(bytes.AsSpan().Contains((byte)'\r'), "Scaffolded content must not mix CRLF separators into LF files.");
+        var contents = System.Text.Encoding.UTF8.GetString(bytes);
+        StringAssert.Contains(contents, "void Dispose()");
+    }
+
+    [TestMethod]
     public async Task Scaffold_Type_Interface_StaysPublic()
     {
         // Interfaces cannot be `sealed` and are typically intended for cross-assembly use.

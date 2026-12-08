@@ -561,6 +561,61 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
     }
 
     [TestMethod]
+    public void ShadowLoader_LockedDependencyIOException_IsReported()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Locked-file IO semantics are validated on Windows.");
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "roslyn-mcp-shadow-io-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var shadowRoot = Path.Combine(root, "shadow");
+        Directory.CreateDirectory(shadowRoot);
+        var dependencyPath = Path.Combine(root, _fixtureDependencyAssemblyName + ".dll");
+        EmitFixtureAssembly(
+            dependencyPath,
+            _fixtureDependencyAssemblyName,
+            "public static class LifecycleFixtureDependencyMarker { public static int Value => 1; }");
+
+        var analyzerPath = Path.Combine(root, "DependentAnalyzer.dll");
+        EmitFixtureAssembly(
+            analyzerPath,
+            "DependentAnalyzer",
+            "public sealed class DependentAnalyzerType { public static int Touch() => global::LifecycleFixtureDependencyMarker.Value; }",
+            [MetadataReference.CreateFromFile(dependencyPath)]);
+
+        var loader = AnalyzerReferenceIsolation.ShadowCopyAnalyzerAssemblyLoader.Create(
+            analyzerPath, shadowRoot, NullLogger.Instance, isCollectible: true);
+        System.Runtime.Loader.AssemblyLoadContext? loadContext = null;
+        try
+        {
+            var analyzerAssembly = loader.LoadFromPath(analyzerPath);
+            loadContext = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(analyzerAssembly)!;
+
+            using var locked = new FileStream(dependencyPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var thrown = Assert.ThrowsExactly<FileLoadException>(() =>
+                loadContext.LoadFromAssemblyName(new AssemblyName(_fixtureDependencyAssemblyName)));
+            Assert.IsInstanceOfType(thrown.InnerException, typeof(IOException));
+        }
+        finally
+        {
+            loader.UnloadAndRelease();
+            if (loadContext is { IsCollectible: true })
+            {
+                loadContext.Unload();
+            }
+
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ReclamationTimeout_PreservesLastDeletionError()
     {
         if (!OperatingSystem.IsWindows())
@@ -792,20 +847,38 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
     private const string _fixtureDependencyAssemblyName = "LifecycleFixtureDependency";
 
     /// <summary>Emits a plain library beside the fixture analyzer; never referenced, so it loads only on demand.</summary>
-    private static void EmitFixtureDependency(string copiedRoot)
+    private static void EmitFixtureDependency(string copiedRoot) =>
+        EmitFixtureAssembly(
+            Path.Combine(copiedRoot, _fixtureDependencyAssemblyName + ".dll"),
+            _fixtureDependencyAssemblyName,
+            "public static class LifecycleFixtureDependencyMarker { public static int Value => 1; }");
+
+    private static void EmitFixtureAssembly(
+        string outputPath,
+        string assemblyName,
+        string source,
+        MetadataReference[]? extraReferences = null)
     {
         var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var references = new List<MetadataReference>
+        {
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, "System.Runtime.dll")),
+        };
+        if (extraReferences is not null)
+        {
+            references.AddRange(extraReferences);
+        }
+
         var compilation = CSharpCompilation.Create(
-            _fixtureDependencyAssemblyName,
-            [CSharpSyntaxTree.ParseText("public static class LifecycleFixtureDependencyMarker { public static int Value => 1; }")],
-            [
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-                MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, "System.Runtime.dll")),
-            ],
+            assemblyName,
+            [CSharpSyntaxTree.ParseText(source)],
+            references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        using var stream = File.Create(Path.Combine(copiedRoot, _fixtureDependencyAssemblyName + ".dll"));
+        using var stream = File.Create(outputPath);
         var emit = compilation.Emit(stream);
-        Assert.IsTrue(emit.Success, $"Fixture dependency compilation must succeed. Diagnostics: {string.Join("; ", emit.Diagnostics)}");
+        Assert.IsTrue(emit.Success,
+            $"Fixture assembly compilation must succeed. Diagnostics: {string.Join("; ", emit.Diagnostics)}");
     }
 
     /// <summary>File watcher whose stale flag the test controls; everything else forwards to the real watcher.</summary>
