@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using RoslynMcp.Core.Services;
 
 namespace RoslynMcp.Core.Models;
@@ -209,5 +210,66 @@ public sealed record WorkspaceStatusSummaryDto(
     {
         if (string.IsNullOrWhiteSpace(loadedPath)) return null;
         return Path.GetFileName(loadedPath);
+    }
+}
+
+/// <summary>
+/// Verbose workspace status for MCP resources: summary readiness fields plus the per-project tree
+/// and full workspace diagnostic list from <see cref="WorkspaceStatusDto"/>.
+/// </summary>
+public sealed record WorkspaceStatusVerboseDto(
+    string WorkspaceId,
+    string? LoadedPath,
+    int WorkspaceVersion,
+    string SnapshotToken,
+    DateTimeOffset LoadedAtUtc,
+    int ProjectCount,
+    int DocumentCount,
+    bool IsLoaded,
+    bool IsStale,
+    int WorkspaceDiagnosticCount,
+    int WorkspaceErrorCount,
+    int WorkspaceWarningCount,
+    bool IsReady,
+    bool AnalyzersReady,
+    bool RestoreRequired,
+    bool BuildRequired,
+    string? RestoreHint,
+    string? SolutionFileName,
+    IReadOnlyList<ProjectStatusDto> Projects,
+    IReadOnlyList<DiagnosticDto> WorkspaceDiagnostics,
+    [property: JsonPropertyName("staleReason")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? StaleReason = null)
+{
+    /// <summary>
+    /// Merges computed summary fields with verbose-only payload from the canonical status model.
+    /// </summary>
+    public static WorkspaceStatusVerboseDto From(WorkspaceStatusDto status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        var summary = WorkspaceStatusSummaryDto.From(status);
+        return new WorkspaceStatusVerboseDto(
+            summary.WorkspaceId,
+            summary.LoadedPath,
+            summary.WorkspaceVersion,
+            summary.SnapshotToken,
+            summary.LoadedAtUtc,
+            summary.ProjectCount,
+            summary.DocumentCount,
+            summary.IsLoaded,
+            summary.IsStale,
+            summary.WorkspaceDiagnosticCount,
+            summary.WorkspaceErrorCount,
+            summary.WorkspaceWarningCount,
+            summary.IsReady,
+            summary.AnalyzersReady,
+            summary.RestoreRequired,
+            summary.BuildRequired,
+            summary.RestoreHint,
+            summary.SolutionFileName,
+            status.Projects,
+            status.WorkspaceDiagnostics,
+            status.StaleReason);
     }
 }

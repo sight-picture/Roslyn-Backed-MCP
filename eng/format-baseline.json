@@ -167,6 +167,16 @@
       }
     },
     {
+      "path": "src/RoslynMcp.Host.Stdio/Tools/DisambiguationResponsePager.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
+      }
+    },
+    {
       "path": "src/RoslynMcp.Host.Stdio/Tools/FileOperationTools.cs",
       "findingCount": 1,
       "diagnosticIds": [
@@ -716,6 +726,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/DisambiguationResponsePagerTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {

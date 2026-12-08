@@ -792,7 +792,8 @@ public sealed class CompositeApplyOrchestratorTests
             {
                 admittedWorkspaceId = workspaceId;
                 admittedWriteSet = writeSet;
-                throw new ArgumentException("refused by the host boundary");
+                return Task.FromException<IReadOnlyList<string>>(
+                    new ArgumentException("refused by the host boundary"));
             }),
             CancellationToken.None));
 
@@ -929,7 +930,11 @@ public sealed class CompositeApplyOrchestratorTests
             [new(source, "modified", CompositeFileMutationMode.Edit),
              new(destination, "generated", CompositeFileMutationMode.Create)]);
         var admission = new CompositeRedemptionAdmission(workspaceId,
-            (_, _, ct) => File.WriteAllTextAsync(destination, "competitor", ct));
+            async (_, writeSet, ct) =>
+            {
+                await File.WriteAllTextAsync(destination, "competitor", ct).ConfigureAwait(false);
+                return writeSet;
+            });
         var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService: undoService);
 
         var result = await orchestrator.ApplyCompositeAsync(token, admission, CancellationToken.None);

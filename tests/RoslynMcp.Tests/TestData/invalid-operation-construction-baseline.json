@@ -462,6 +462,12 @@
     "Count": 1
   },
   {
+    "Path": "src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs",
+    "Member": "M:RoslynMcp.Roslyn.Services.CompositeApplyOrchestrator.ApplyCompositeAsync(System.String,RoslynMcp.Core.Services.CompositeRedemptionAdmission,System.Threading.CancellationToken)",
+    "Fingerprint": "0B8E1C53D6637D68F7E8405ADA28F37A5237D8B3B79473A42F72F20BE8CF3F0A",
+    "Count": 1
+  },
+  {
     "Path": "src/RoslynMcp.Roslyn/Services/CrossProjectRefactoringService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.CrossProjectRefactoringService.CreateInterfaceExtractionSolutionAsync(System.String,RoslynMcp.Roslyn.Contracts.ICompilationCache,Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.Document,Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax,Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,Microsoft.CodeAnalysis.INamedTypeSymbol,System.String,System.String,System.Threading.CancellationToken)",
     "Fingerprint": "A348B1ED5E5CDA6B87ED0813D4A16F575E25452EC4D311EF58D705AB0F8A6F42",

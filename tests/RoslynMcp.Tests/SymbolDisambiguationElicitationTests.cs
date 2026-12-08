@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -122,7 +123,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
             return;
         }
 
-        Assert.IsTrue(doc.RootElement.GetProperty("count").GetInt32() >= 2,
+        Assert.IsTrue(doc.RootElement.GetProperty("totalCandidateCount").GetInt32() >= 2,
             "Opt-in against a non-capable client must still return the >= 2-candidate list envelope.");
         Assert.AreEqual("System.String.Format",
             doc.RootElement.GetProperty("metadataName").GetString(),
@@ -495,7 +496,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
             return;
         }
 
-        Assert.IsTrue(doc.RootElement.GetProperty("count").GetInt32() >= 2,
+        Assert.IsTrue(doc.RootElement.GetProperty("totalCandidateCount").GetInt32() >= 2,
             "Disambiguation envelope must declare >= 2 candidates.");
         Assert.AreEqual("System.String.Format",
             doc.RootElement.GetProperty("metadataName").GetString(),
@@ -520,6 +521,59 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
         Assert.IsTrue(doc.RootElement.TryGetProperty("note", out var note));
         Assert.IsTrue(note.GetString()!.Contains("symbolHandle", StringComparison.OrdinalIgnoreCase),
             "Note must direct clients to re-call with the chosen symbolHandle.");
+    }
+
+    [TestMethod]
+    public async Task FindReferences_AmbiguousMetadataName_LargeCandidateSet_ByteBudgetWithOffset()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "DisambiguationFanOut.cs");
+        var source = new StringBuilder("namespace DisambigFan;\npublic static class Target\n{\n");
+        for (var i = 0; i < 100; i++)
+            source.AppendLine($"    public static void Format(int a{i}, string b{i}) {{ }}");
+        source.AppendLine("}");
+        await File.WriteAllTextAsync(path, source.ToString());
+        var workspaceId = await workspace.LoadAsync();
+
+        const int budget = 4_096;
+        var pager = new DisambiguationResponsePager(budget);
+        var seenHandles = new HashSet<string>(StringComparer.Ordinal);
+        var candidateOffset = 0;
+        var pageCount = 0;
+        int totalCandidateCount = -1;
+        do
+        {
+            var json = await SymbolTools.FindReferences(
+                requestContext: null!,
+                WorkspaceManager,
+                WorkspaceExecutionGate,
+                ReferenceService,
+                workspaceId,
+                metadataName: "DisambigFan.Target.Format",
+                ct: CancellationToken.None,
+                disambiguationPager: pager,
+                candidateOffset: candidateOffset);
+            Assert.IsTrue(Encoding.UTF8.GetByteCount(json) <= budget);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.IsTrue(root.GetProperty("ambiguous").GetBoolean());
+            var total = root.GetProperty("totalCandidateCount").GetInt32();
+            if (totalCandidateCount < 0)
+                totalCandidateCount = total;
+            else
+                Assert.AreEqual(totalCandidateCount, total);
+            Assert.IsTrue(total >= 2);
+            foreach (var candidate in root.GetProperty("candidates").EnumerateArray())
+                Assert.IsTrue(seenHandles.Add(candidate.GetProperty("symbolHandle").GetString()!));
+
+            pageCount++;
+            if (!root.GetProperty("hasMore").GetBoolean())
+                break;
+            candidateOffset = root.GetProperty("nextCandidateOffset").GetInt32();
+        } while (true);
+
+        Assert.IsTrue(pageCount > 1);
+        Assert.AreEqual(totalCandidateCount, seenHandles.Count);
     }
 
     [TestMethod]

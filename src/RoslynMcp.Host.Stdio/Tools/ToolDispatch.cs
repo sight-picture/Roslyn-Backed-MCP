@@ -330,7 +330,7 @@ internal static class ToolDispatch
             return;
         }
 
-        await ValidateWriteSetAsync(changedPaths, workspaceId, securityOptions, ct).ConfigureAwait(false);
+        _ = await ValidateWriteSetAsync(changedPaths, workspaceId, securityOptions, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -359,25 +359,29 @@ internal static class ToolDispatch
             ?? throw new PreviewTokenStaleException(
                 previewToken,
                 $"Preview token '{previewToken}' can no longer be redeemed: it expired, was already redeemed, or its stored record could not be verified. Re-issue the paired *_preview call.");
-        await ValidateWriteSetAsync(changedPaths, workspaceId, securityOptions, ct).ConfigureAwait(false);
+        _ = await ValidateWriteSetAsync(changedPaths, workspaceId, securityOptions, ct).ConfigureAwait(false);
     }
 
-    private static async Task ValidateWriteSetAsync(
+    private static async Task<IReadOnlyList<string>> ValidateWriteSetAsync(
         IReadOnlyList<string> changedPaths,
         string workspaceId,
         SecurityOptions securityOptions,
         CancellationToken ct)
     {
         var expandSanctionedRoots = RootExpansionGrantRegistry.IsGranted(workspaceId);
+        var canonicalPaths = new List<string>(changedPaths.Count);
         foreach (var path in changedPaths)
         {
-            await ClientRootPathValidator.ValidatePathAgainstRootsAsync(
+            var canonical = await ClientRootPathValidator.ValidatePathAgainstRootsAsync(
                 RequestMcpServerContext.Current,
                 path,
                 ct,
                 securityOptions: securityOptions,
                 expandSanctionedRoots: expandSanctionedRoots).ConfigureAwait(false);
+            canonicalPaths.Add(canonical);
         }
+
+        return canonicalPaths;
     }
 
     /// <summary>
@@ -455,7 +459,7 @@ internal static class ToolDispatch
     /// The claimed record names a different workspace than the one gated: it is not the record that
     /// was peeked, and it is discarded with the claim.
     /// </exception>
-    internal static Task AdmitClaimedWriteSetAsync(
+    internal static Task<IReadOnlyList<string>> AdmitClaimedWriteSetAsync(
         string previewToken,
         string gatedWorkspaceId,
         string claimedWorkspaceId,
@@ -471,7 +475,7 @@ internal static class ToolDispatch
 
         var securityOptions = SecurityOptionsSnapshot.Value;
         return securityOptions is null
-            ? Task.CompletedTask
+            ? Task.FromResult<IReadOnlyList<string>>(claimedWriteSet)
             : ValidateWriteSetAsync(claimedWriteSet, gatedWorkspaceId, securityOptions, ct);
     }
 
