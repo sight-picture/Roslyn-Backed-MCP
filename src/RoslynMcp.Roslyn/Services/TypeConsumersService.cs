@@ -37,7 +37,11 @@ public sealed class TypeConsumersService : ITypeConsumersService
         int limit,
         CancellationToken ct)
     {
-        _logger.LogDebug("TypeConsumersService.FindTypeConsumersAsync: workspaceId={WorkspaceId} typeName={TypeName} limit={Limit}", workspaceId, typeName, limit);
+        _logger.LogDebug(
+            "TypeConsumersService.FindTypeConsumersAsync: workspaceId={WorkspaceId} typeQueryLength={TypeQueryLength} limit={Limit}",
+            workspaceId,
+            typeName.Length,
+            limit);
         if (string.IsNullOrWhiteSpace(typeName))
         {
             throw new PublicArgumentException("typeName must be non-empty.", nameof(typeName));

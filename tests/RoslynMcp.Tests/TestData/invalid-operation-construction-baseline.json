@@ -1267,12 +1267,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/RefactoringService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.RefactoringService.FindDiagnosticAtPositionAsync(Microsoft.CodeAnalysis.Document,Microsoft.CodeAnalysis.SyntaxTree,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)",
-    "Fingerprint": "CFCC217C456911E645DF63837CA64BDEAAACB72349E7C2C07C8EE06667471490",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/RefactoringService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.RefactoringService.PositionOfNonWhitespaceOrdinal(System.String,System.Int32)",
     "Fingerprint": "53FB3F038D39568F72109EE9D789DAD0E6199EEF9EC2DC70552B6F80F2691914",
     "Count": 1

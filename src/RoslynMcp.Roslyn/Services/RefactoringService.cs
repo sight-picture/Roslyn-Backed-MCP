@@ -30,9 +30,18 @@ public sealed class RefactoringService : IRefactoringService
     private readonly ICodeFixProviderRegistry? _codeFixRegistry;
     private readonly IPostApplySymbolResolver? _postApplyResolver;
     private readonly DocumentSetPersistenceService _documentSetPersistence;
+    private readonly DiagnosticDocumentLookup _diagnosticDocumentLookup;
     private readonly ILogger<RefactoringService> _logger;
 
-    public RefactoringService(IWorkspaceManager workspace, IPreviewStore previewStore, ILogger<RefactoringService> logger, IUndoService? undoService = null, IChangeTracker? changeTracker = null, ICodeFixProviderRegistry? codeFixRegistry = null, IPostApplySymbolResolver? postApplyResolver = null)
+    public RefactoringService(
+        IWorkspaceManager workspace,
+        IPreviewStore previewStore,
+        ICompilationCache compilationCache,
+        ILogger<RefactoringService> logger,
+        IUndoService? undoService = null,
+        IChangeTracker? changeTracker = null,
+        ICodeFixProviderRegistry? codeFixRegistry = null,
+        IPostApplySymbolResolver? postApplyResolver = null)
     {
         _workspace = workspace;
         _previewStore = previewStore;
@@ -42,6 +51,7 @@ public sealed class RefactoringService : IRefactoringService
         _postApplyResolver = postApplyResolver;
         _logger = logger;
         _documentSetPersistence = new DocumentSetPersistenceService(workspace, logger);
+        _diagnosticDocumentLookup = new DiagnosticDocumentLookup(compilationCache);
     }
 
     /// <summary>
@@ -707,11 +717,16 @@ public sealed class RefactoringService : IRefactoringService
         var syntaxTree = await document.GetSyntaxTreeAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Could not get syntax tree for '{filePath}'.");
 
-        // code-fix-providers-missing-ca: the lookup matches compiler diagnostics first and then
-        // analyzer diagnostics (CA*/IDE*) from the project's analyzer references. It never
-        // consults the code fix provider registry.
-        var diagnostic = await FindDiagnosticAtPositionAsync(
-            document, syntaxTree, diagnosticId, line, column, ct).ConfigureAwait(false);
+        // code-fix-providers-missing-ca: shared DiagnosticDocumentLookup matches compiler diagnostics
+        // first, then analyzer diagnostics (CA*/IDE*) via ICompilationCache. It never consults the
+        // code fix provider registry.
+        var lookup = await _diagnosticDocumentLookup.FindAsync(
+            workspaceId,
+            solution,
+            new DiagnosticLookupTarget(diagnosticId, filePath, line, column),
+            cachedDiagnostics: null,
+            ct).ConfigureAwait(false);
+        var diagnostic = lookup.Diagnostic;
 
         if (diagnostic is null)
         {
@@ -854,43 +869,6 @@ public sealed class RefactoringService : IRefactoringService
         var newSolution = document.WithSyntaxRoot(newRoot).Project.Solution;
         var description = $"Apply code fix '{normalizedFixId}' for CS8019 in '{Path.GetFileName(document.FilePath)}'";
         return await StoreCodeFixPreviewAsync(workspaceId, solution, newSolution, description, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Locates a diagnostic at the requested position using compiler diagnostics first
-    /// (cheapest), then falling back to the analyzer pipeline when the diagnostic id starts
-    /// with a non-CS prefix. Avoids running analyzers when callers asked for a CS* diagnostic.
-    /// </summary>
-    private static async Task<Diagnostic?> FindDiagnosticAtPositionAsync(
-        Document document, SyntaxTree syntaxTree, string diagnosticId, int line, int column, CancellationToken ct)
-    {
-        var compilation = await document.Project.GetCompilationAsync(ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Could not compile project for '{document.FilePath}'.");
-
-        bool MatchesPosition(Diagnostic candidate) =>
-            string.Equals(candidate.Id, diagnosticId, StringComparison.OrdinalIgnoreCase) &&
-            candidate.Location.IsInSource &&
-            candidate.Location.SourceTree == syntaxTree &&
-            candidate.Location.GetLineSpan().StartLinePosition.Line + 1 == line &&
-            candidate.Location.GetLineSpan().StartLinePosition.Character + 1 == column;
-
-        var compilerHit = compilation.GetDiagnostics(ct).FirstOrDefault(MatchesPosition);
-        if (compilerHit is not null) return compilerHit;
-
-        // Only run analyzers when the id is non-CS; the GetAnalyzerDiagnosticsAsync path is
-        // expensive on large projects and we already know CS* ids are compiler-only.
-        if (diagnosticId.StartsWith("CS", StringComparison.OrdinalIgnoreCase)) return null;
-
-        var analyzers = document.Project.AnalyzerReferences
-            .SelectMany(r => r.GetAnalyzers(document.Project.Language))
-            .Where(a => a.SupportedDiagnostics.Any(d =>
-                string.Equals(d.Id, diagnosticId, StringComparison.OrdinalIgnoreCase)))
-            .ToImmutableArray();
-        if (analyzers.IsEmpty) return null;
-
-        var withAnalyzers = compilation.WithAnalyzers(analyzers);
-        var analyzerDiags = await withAnalyzers.GetAnalyzerDiagnosticsAsync(ct).ConfigureAwait(false);
-        return analyzerDiags.FirstOrDefault(MatchesPosition);
     }
 
     /// <summary>

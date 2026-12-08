@@ -627,8 +627,13 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var previews = new PreviewStore();
         modified = modify?.Invoke(modified) ?? modified;
         var token = previews.Store(id, before, modified, Services.WorkspaceManager.GetCurrentVersion(id), "Refactoring B", diffTruncated: false);
-        var service = new RefactoringService(manager, previews, NullLogger<RefactoringService>.Instance,
-            undo ?? Services.UndoService, Services.ChangeTracker);
+        var service = new RefactoringService(
+            manager,
+            previews,
+            new CompilationCache(manager),
+            NullLogger<RefactoringService>.Instance,
+            undo ?? Services.UndoService,
+            Services.ChangeTracker);
         if (fileSystem is not null)
         {
             var seam = typeof(RefactoringService).GetField("_documentSetPersistence", BindingFlags.Instance | BindingFlags.NonPublic);

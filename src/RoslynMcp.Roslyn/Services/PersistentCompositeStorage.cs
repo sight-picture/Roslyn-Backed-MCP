@@ -161,9 +161,10 @@ public sealed class PersistentCompositeStorage
     }
 
     /// <summary>
-    /// Reads the persisted entry for <paramref name="token"/> WITHOUT claiming it, so a caller can
-    /// inspect what <see cref="TryClaim"/> would hand out (for example to revalidate its write set)
-    /// while the one-time token stays redeemable. Returns <see langword="null"/> for every shape in
+    /// Reads the persisted entry for <paramref name="token"/> WITHOUT claiming it (the retired
+    /// consuming <c>TryRead</c> compat shim was removed; use this or <see cref="TryClaim"/>).
+    /// Inspect what <see cref="TryClaim"/> would hand out while the one-time token stays redeemable.
+    /// Returns <see langword="null"/> for every shape in
     /// which a claim would not succeed: invalid, absent, expired, mid-claim (lock sibling present),
     /// vanished underneath the read, or unreadable/incomplete JSON.
     /// </summary>

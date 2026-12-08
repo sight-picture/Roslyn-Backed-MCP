@@ -7,10 +7,10 @@
     "IMPORTS"
   ],
   "totals": {
-    "findingCount": 88,
-    "fileCount": 84,
+    "findingCount": 90,
+    "fileCount": 86,
     "countsByDiagnosticId": {
-      "FINALNEWLINE": 5,
+      "FINALNEWLINE": 7,
       "IDE1006": 10,
       "IMPORTS": 73
     }
@@ -469,6 +469,16 @@
       }
     },
     {
+      "path": "src/RoslynMcp.Roslyn/Services/AtomicFileWriter.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
+      }
+    },
+    {
       "path": "src/RoslynMcp.Roslyn/Services/BuildService.cs",
       "findingCount": 1,
       "diagnosticIds": [
@@ -716,6 +726,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/BulkLowRoslynBClusterIntegrationTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
