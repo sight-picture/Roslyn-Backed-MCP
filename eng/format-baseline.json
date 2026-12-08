@@ -7,10 +7,10 @@
     "IMPORTS"
   ],
   "totals": {
-    "findingCount": 86,
-    "fileCount": 82,
+    "findingCount": 88,
+    "fileCount": 84,
     "countsByDiagnosticId": {
-      "FINALNEWLINE": 3,
+      "FINALNEWLINE": 5,
       "IDE1006": 10,
       "IMPORTS": 73
     }
