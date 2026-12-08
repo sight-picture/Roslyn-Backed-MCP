@@ -103,7 +103,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
                 // TryApplyChanges rejects edits to any document whose path is not physical.
                 if (IsPathUnderDirectory(physicalPath, projectDirectory))
                 {
-                    WorkspacePhysicalPathGuard.EnsurePhysicalPath(document.FilePath);
+                    WorkspacePhysicalPathGuard.EnsurePhysicalPath(document.FilePath, physicalPath);
                 }
             }
         }

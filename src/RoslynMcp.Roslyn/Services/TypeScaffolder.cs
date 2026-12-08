@@ -189,7 +189,8 @@ internal sealed class TypeScaffolder
 
                 var stub = BuildInterfaceMemberStub(member, requiredUsings);
                 if (stub is null) continue;
-                stubs.AppendLine(stub);
+                // Member stubs already end in LF; AppendLine would inject Environment.NewLine (CRLF on Windows).
+                stubs.Append(stub);
             }
         }
     }

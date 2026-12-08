@@ -535,6 +535,11 @@ internal class RestoreStalenessDetector
 
         using var stream = File.OpenRead(assetsPath);
         using var document = JsonDocument.Parse(stream);
+        if (AssetsFileContainsRestoreErrorLog(document.RootElement))
+        {
+            return null;
+        }
+
         if (document.RootElement.ValueKind != JsonValueKind.Object ||
             !document.RootElement.TryGetProperty("project", out var project) ||
             project.ValueKind != JsonValueKind.Object ||
@@ -602,6 +607,37 @@ internal class RestoreStalenessDetector
         }
 
         return (packageVersions, centralPackageVersions);
+    }
+
+    /// <summary>
+    /// NuGet records failed restore attempts (for example NU1201) in <c>project.assets.json</c>
+    /// <c>logs</c> even when other sections look structurally valid.
+    /// </summary>
+    private static bool AssetsFileContainsRestoreErrorLog(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("logs", out var logs) ||
+            logs.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var entry in logs.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object ||
+                !entry.TryGetProperty("level", out var level) ||
+                level.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            if (string.Equals(level.GetString(), "Error", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void AddVersion(Dictionary<string, HashSet<string>> versions, string packageId, string? version)

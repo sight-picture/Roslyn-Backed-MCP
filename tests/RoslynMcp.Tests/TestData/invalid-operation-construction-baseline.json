@@ -307,7 +307,7 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Helpers/WorkspacePhysicalPathGuard.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.WorkspacePhysicalPathGuard.EnsurePhysicalPath(System.String)",
+    "Member": "M:RoslynMcp.Roslyn.Helpers.WorkspacePhysicalPathGuard.EnsurePhysicalPath(System.String,System.String)",
     "Fingerprint": "BB2C1DAF464060B8F13479DFFA77B0D9554F0BF6B8FD54E179CADDA763C47BAE",
     "Count": 1
   },
