@@ -65,7 +65,8 @@ public static class ServiceCollectionExtensions
         ExecutionGateOptions executionGateOptions,
         SecurityOptions securityOptions,
         ScriptingServiceOptions scriptingServiceOptions,
-        ReferenceResponsePager? referenceResponsePager = null)
+        ReferenceResponsePager? referenceResponsePager = null,
+        DisambiguationResponsePager? disambiguationResponsePager = null)
     {
         services.AddSingleton(workspaceManagerOptions);
         services.AddSingleton(validationServiceOptions);
@@ -82,6 +83,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton(scriptingServiceOptions);
         services.AddSingleton(referenceResponsePager ?? ReferenceResponsePager.Default);
+        services.AddSingleton(disambiguationResponsePager ?? DisambiguationResponsePager.Default);
 
         // Tool methods inject the interface directly. Defaults keep non-production composition
         // roots secret-safe and output-free; Program replaces the sink registration after it

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -200,8 +201,10 @@ public static class SymbolTools
         [Description("Optional: stable symbol handle returned by other semantic tools")] string? symbolHandle = null,
         [Description("Optional: fully qualified metadata name, e.g. Namespace.TypeName")] string? metadataName = null,
         [Description("Default false (agent-first). When false, a metadataName resolving to more than one candidate returns the structured candidate list to the calling agent. When true AND the client supports form elicitation, a multi-candidate resolve instead asks for a request-scoped operator choice; unsupported clients still receive the candidate list.")] bool allowElicitation = false,
+        [Description("When ambiguous=true, skip this many candidates before returning the page (default 0). Use nextCandidateOffset from a prior page when hasMore is true.")] int candidateOffset = 0,
         CancellationToken ct = default,
-        ICompilationCache? compilationCache = null)
+        ICompilationCache? compilationCache = null,
+        DisambiguationResponsePager? disambiguationPager = null)
     {
         workspaceId = ToolDispatch.RequireResolvedWorkspaceId(workspaceId);
         return gate.RunReadAsync(workspaceId, async c =>
@@ -211,7 +214,7 @@ public static class SymbolTools
             // elicit-disambiguation-on-multi-symbol-resolve: see find_references for rationale.
             var disambiguation = await TryDisambiguateMetadataNameAsync(
                 requestContext, workspaceManager, workspaceId, locator, "go_to_definition", allowElicitation, c,
-                compilationCache).ConfigureAwait(false);
+                compilationCache, candidateOffset, disambiguationPager).ConfigureAwait(false);
             if (disambiguation.ListEnvelope is not null)
             {
                 return disambiguation.ListEnvelope;
@@ -274,8 +277,10 @@ public static class SymbolTools
         [Description("When true, drops per-ref preview text to keep the response small for high-fan-out symbols. File path + line + column + classification still populated. Default false preserves the v1.18.2 shape.")] bool summary = false,
         [Description("Optional: case-sensitive Project.Name filter to scope the result; comma-separated for multiple projects (e.g. 'Foo.Core,Foo.Tests'). Null/empty preserves the unfiltered solution-wide walk.")] string? projectFilter = null,
         [Description("Default false (agent-first). When false, a metadataName resolving to more than one candidate returns the structured candidate list to the calling agent. When true AND the client supports form elicitation, a multi-candidate resolve instead asks for a request-scoped operator choice; unsupported clients still receive the candidate list.")] bool allowElicitation = false,
+        [Description("When ambiguous=true, skip this many candidates before returning the page (default 0). Use nextCandidateOffset from a prior page when hasMore is true.")] int candidateOffset = 0,
         CancellationToken ct = default,
-        ICompilationCache? compilationCache = null)
+        ICompilationCache? compilationCache = null,
+        DisambiguationResponsePager? disambiguationPager = null)
     {
         ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit));
         workspaceId = ToolDispatch.RequireResolvedWorkspaceId(workspaceId);
@@ -291,7 +296,7 @@ public static class SymbolTools
             // single symbol, so this branch is metadata-name-only.
             var disambiguation = await TryDisambiguateMetadataNameAsync(
                 requestContext, workspaceManager, workspaceId, locator, "find_references", allowElicitation, c,
-                compilationCache).ConfigureAwait(false);
+                compilationCache, candidateOffset, disambiguationPager).ConfigureAwait(false);
             if (disambiguation.ListEnvelope is not null)
             {
                 return disambiguation.ListEnvelope;
@@ -950,7 +955,9 @@ public static class SymbolTools
         string toolName,
         bool allowElicitation,
         CancellationToken ct,
-        ICompilationCache? compilationCache = null)
+        ICompilationCache? compilationCache = null,
+        int candidateOffset = 0,
+        DisambiguationResponsePager? disambiguationPager = null)
     {
         if (!locator.HasMetadataName || string.IsNullOrEmpty(locator.MetadataName))
         {
@@ -1021,25 +1028,19 @@ public static class SymbolTools
         }
 
         // Fallback list envelope (byte-identical regardless of whether elicitation was tried).
-        var entries = new List<object>(candidates.Count);
+        var entries = new List<JsonObject>(candidates.Count);
         for (var i = 0; i < candidates.Count; i++)
         {
-            entries.Add(new
+            entries.Add(new JsonObject
             {
-                label = labels[i],
-                symbolHandle = handles[i],
-                kind = candidates[i].Kind.ToString(),
+                ["label"] = labels[i],
+                ["symbolHandle"] = handles[i],
+                ["kind"] = candidates[i].Kind.ToString(),
             });
         }
 
-        var envelope = JsonSerializer.Serialize(new
-        {
-            ambiguous = true,
-            metadataName = locator.MetadataName,
-            count = candidates.Count,
-            candidates = entries,
-            note = "Metadata name resolved to multiple symbols. Re-call this tool with the chosen 'symbolHandle'.",
-        }, JsonDefaults.Indented);
+        var pager = disambiguationPager ?? DisambiguationResponsePager.Default;
+        var envelope = pager.Page(locator.MetadataName!, entries, candidateOffset);
 
         return new DisambiguationOutcome(null, envelope);
     }

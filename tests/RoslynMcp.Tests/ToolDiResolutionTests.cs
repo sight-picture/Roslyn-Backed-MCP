@@ -38,7 +38,7 @@ public sealed class ToolDiResolutionTests
         var properties = tool.ProtocolTool.InputSchema.GetProperty("properties");
         Assert.IsFalse(properties.TryGetProperty("responsePager", out _));
         CollectionAssert.AreEquivalent(
-            new[] { "workspaceId", "filePath", "line", "column", "symbolHandle", "metadataName", "limit", "offset", "summary", "projectFilter", "allowElicitation" },
+            new[] { "workspaceId", "filePath", "line", "column", "symbolHandle", "metadataName", "limit", "offset", "summary", "projectFilter", "allowElicitation", "candidateOffset" },
             properties.EnumerateObject().Select(p => p.Name).ToArray());
     }
 

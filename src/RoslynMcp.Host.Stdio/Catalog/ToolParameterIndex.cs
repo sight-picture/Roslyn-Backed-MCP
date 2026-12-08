@@ -4,6 +4,7 @@ using System.Reflection;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Host.Stdio.Runtime;
+using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Host.Stdio.Catalog;
@@ -111,7 +112,13 @@ internal static class ToolParameterIndex
     /// when a new one appears on a tool method.
     /// </summary>
     private static readonly FrozenSet<Type> s_hostSuppliedConcreteTypes =
-        new[] { typeof(ServerProcessMetadata), typeof(ValidationServiceOptions) }.ToFrozenSet();
+        new[]
+        {
+            typeof(ServerProcessMetadata),
+            typeof(ValidationServiceOptions),
+            typeof(DisambiguationResponsePager),
+            typeof(ReferenceResponsePager),
+        }.ToFrozenSet();
 
     private static bool IsHostSupplied(Type type)
     {

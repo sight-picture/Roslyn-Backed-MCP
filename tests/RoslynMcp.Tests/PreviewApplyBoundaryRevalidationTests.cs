@@ -849,6 +849,54 @@ public sealed class PreviewApplyBoundaryRevalidationTests
         }
     }
 
+    [TestMethod]
+    public async Task ApplyComposite_PassesCanonicalLinkResolvedTarget_BeforeWrite()
+    {
+        var testRoot = Path.Combine(TestTempRoot.Current, "rmcp-composite-canonical-" + Guid.NewGuid().ToString("N"));
+        var sanctionedRoot = Path.Combine(testRoot, "sanctioned");
+        var real = Path.Combine(sanctionedRoot, "real");
+        Directory.CreateDirectory(real);
+        var realFile = Path.Combine(real, "Target.cs");
+        File.WriteAllText(realFile, "// target");
+
+        var link = Path.Combine(sanctionedRoot, "link");
+        var previousSnapshot = SecurityOptionsSnapshot.Value;
+        try
+        {
+            if (!TestFixtureFileSystem.TryCreateDirectoryLink(link, real))
+            {
+                Assert.Inconclusive("Directory links are unavailable in this test environment.");
+                return;
+            }
+
+            SecurityOptionsSnapshot.Value = new SecurityOptions { SanctionedRoots = [sanctionedRoot] };
+            var clientSuppliedPath = Path.Combine(link, "Target.cs");
+            Assert.AreNotEqual(
+                Path.GetFullPath(clientSuppliedPath),
+                ClientRootPathValidator.ResolvePath(clientSuppliedPath),
+                "Test premise: link path must differ from the canonical physical target.");
+
+            var store = new CompositePreviewStore();
+            var token = store.Store(
+                WorkspaceId,
+                1,
+                "link composite",
+                [new CompositeFileMutation(clientSuppliedPath, "// updated via canonical remap", CompositeFileMutationMode.Edit)]);
+            var orchestrator = new CompositeApplyOrchestrator(_workspace, store);
+
+            var result = await OrchestrationTools.ApplyComposite(
+                new FakeGate(), orchestrator, store, token, CancellationToken.None);
+
+            StringAssert.Contains(result, "\"success\": true");
+            Assert.AreEqual("// updated via canonical remap", File.ReadAllText(realFile));
+        }
+        finally
+        {
+            SecurityOptionsSnapshot.Value = previousSnapshot;
+            TestFixtureFileSystem.DeleteDirectoryIfExists(testRoot);
+        }
+    }
+
     /// <summary>
     /// Happy path: a composite whose write set stays inside the boundary still redeems through the
     /// disk store — revalidation must not become a false-positive gate or consume the token early.
