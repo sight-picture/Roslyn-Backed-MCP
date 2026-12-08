@@ -145,7 +145,9 @@ internal static class MovedDeclarationFileWriter
                      .OfType<IfDirectiveTriviaSyntax>())
         {
             var related = ifDirective.GetRelatedDirectives();
-            if (related.Count < 2)
+            // Only collapse simple #if/#endif shells; if/else/elif chains may retain an empty
+            // branch while another branch still owns declarations (NamespaceRelocationTests).
+            if (related.Count != 2)
             {
                 continue;
             }
