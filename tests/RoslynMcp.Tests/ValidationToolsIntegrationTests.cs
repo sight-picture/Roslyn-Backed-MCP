@@ -257,6 +257,32 @@ public sealed class ValidationToolsIntegrationTests : SharedWorkspaceTestBase
             $"Expected error message to contain 'incomplete'. Actual: {message}");
     }
 
+    [TestMethod]
+    public async Task TestRelated_MixedLocator_MetadataNamePlusFilePath_ReturnsInvalidArgument_NamingConflict()
+    {
+        var programPath = FindDocumentPath("Program.cs");
+        var json = await ToolExecutionTestHarness.RunAsync("test_related", () => ValidationTools.FindRelatedTests(
+            WorkspaceExecutionGate,
+            TestDiscoveryService,
+            WorkspaceId,
+            filePath: programPath,
+            line: null,
+            column: null,
+            symbolHandle: null,
+            metadataName: "SampleLib.Cat",
+            maxResults: 100,
+            ct: CancellationToken.None));
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.IsTrue(root.GetProperty("error").GetBoolean());
+        Assert.AreEqual("InvalidArgument", root.GetProperty("category").GetString());
+        var message = root.GetProperty("message").GetString() ?? string.Empty;
+        StringAssert.Contains(message, "metadataName");
+        StringAssert.Contains(message, "filePath");
+        StringAssert.Contains(message, "mutually exclusive");
+    }
+
     // test-related-column-required-schema-mismatch: a caller using metadataName mode (mode-2)
     // must succeed without providing any source-location parameters. This is the normal happy
     // path for callers who read the corrected schema and understand the three locator modes.

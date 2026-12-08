@@ -131,6 +131,41 @@ public sealed class WorkspaceResourceTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task GetWorkspaceStatusVerbose_Resource_Superset_Of_Status_SummaryKeys()
+    {
+        var statusJson = await WorkspaceResources.GetWorkspaceStatus(
+            WorkspaceExecutionGate, WorkspaceManager, WorkspaceId, CancellationToken.None);
+        var verboseJson = await WorkspaceResources.GetWorkspaceStatusVerbose(
+            WorkspaceExecutionGate, WorkspaceManager, WorkspaceId, CancellationToken.None);
+
+        using var statusDoc = JsonDocument.Parse(statusJson);
+        using var verboseDoc = JsonDocument.Parse(verboseJson);
+        var statusRoot = statusDoc.RootElement;
+        var verboseRoot = verboseDoc.RootElement;
+
+        foreach (var prop in statusRoot.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, "_meta", StringComparison.Ordinal))
+                continue;
+
+            Assert.IsTrue(verboseRoot.TryGetProperty(prop.Name, out var verboseProp),
+                $"Verbose status must include summary property '{prop.Name}'.");
+            Assert.AreEqual(prop.Value.GetRawText(), verboseProp.GetRawText(),
+                $"Property '{prop.Name}' must match between summary and verbose resources.");
+        }
+
+        Assert.IsTrue(verboseRoot.TryGetProperty("projects", out _),
+            "Verbose status must retain verbose-only projects array.");
+        Assert.IsTrue(verboseRoot.TryGetProperty("isReady", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("analyzersReady", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("restoreHint", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("solutionFileName", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("workspaceErrorCount", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("workspaceDiagnosticCount", out _));
+        Assert.IsTrue(verboseRoot.TryGetProperty("workspaceWarningCount", out _));
+    }
+
+    [TestMethod]
     public void GetWorkspaces_Resource_Default_Is_Summary()
     {
         var json = WorkspaceResources.GetWorkspaces(WorkspaceManager);

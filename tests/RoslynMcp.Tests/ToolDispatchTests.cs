@@ -5,6 +5,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -598,6 +599,47 @@ public sealed class ToolDispatchTests
         finally
         {
             SecurityOptionsSnapshot.Value = previousSnapshot;
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task AdmitClaimedWriteSetAsync_CanonicalWriteSet_ReturnsCanonicalPaths_ForEachInput()
+    {
+        var testRoot = Path.Combine(TestTempRoot.Current, "tdt-canonical-" + Guid.NewGuid().ToString("N"));
+        var sanctionedRoot = Path.Combine(testRoot, "sanctioned");
+        var real = Path.Combine(sanctionedRoot, "real");
+        Directory.CreateDirectory(real);
+        var realFile = Path.Combine(real, "Target.cs");
+        await File.WriteAllTextAsync(realFile, "// target");
+
+        var link = Path.Combine(sanctionedRoot, "link");
+        var previousSnapshot = SecurityOptionsSnapshot.Value;
+        try
+        {
+            if (!TestFixtureFileSystem.TryCreateDirectoryLink(link, real))
+            {
+                Assert.Inconclusive("Directory links are unavailable in this test environment.");
+                return;
+            }
+
+            SecurityOptionsSnapshot.Value = new SecurityOptions { SanctionedRoots = [sanctionedRoot] };
+            var linkPath = Path.Combine(link, "Target.cs");
+            var canonical = await ToolDispatch.AdmitClaimedWriteSetAsync(
+                "tok-canonical",
+                "ws-canonical",
+                "ws-canonical",
+                [linkPath],
+                CancellationToken.None);
+
+            Assert.AreEqual(1, canonical.Count);
+            Assert.AreEqual(ClientRootPathValidator.ResolvePath(linkPath), canonical[0]);
+            Assert.AreEqual(realFile, canonical[0]);
+        }
+        finally
+        {
+            SecurityOptionsSnapshot.Value = previousSnapshot;
+            TestFixtureFileSystem.DeleteDirectoryIfExists(testRoot);
         }
     }
 

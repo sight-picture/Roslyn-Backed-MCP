@@ -2,17 +2,15 @@
   "schemaVersion": 1,
   "command": "dotnet format RoslynMcp.slnx --verify-no-changes --no-restore",
   "diagnosticIds": [
-    "ENDOFLINE",
     "FINALNEWLINE",
     "IDE1006",
     "IMPORTS"
   ],
   "totals": {
-    "findingCount": 358,
-    "fileCount": 83,
+    "findingCount": 88,
+    "fileCount": 84,
     "countsByDiagnosticId": {
-      "ENDOFLINE": 272,
-      "FINALNEWLINE": 3,
+      "FINALNEWLINE": 5,
       "IDE1006": 10,
       "IMPORTS": 73
     }
@@ -166,6 +164,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "src/RoslynMcp.Host.Stdio/Tools/DisambiguationResponsePager.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
@@ -521,16 +529,6 @@
       }
     },
     {
-      "path": "src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs",
-      "findingCount": 272,
-      "diagnosticIds": [
-        "ENDOFLINE"
-      ],
-      "countsByDiagnosticId": {
-        "ENDOFLINE": 272
-      }
-    },
-    {
       "path": "src/RoslynMcp.Roslyn/Services/ConsumerAnalysisService.cs",
       "findingCount": 1,
       "diagnosticIds": [
@@ -748,6 +746,16 @@
       ],
       "countsByDiagnosticId": {
         "IMPORTS": 1
+      }
+    },
+    {
+      "path": "tests/RoslynMcp.Tests/DisambiguationResponsePagerTests.cs",
+      "findingCount": 1,
+      "diagnosticIds": [
+        "FINALNEWLINE"
+      ],
+      "countsByDiagnosticId": {
+        "FINALNEWLINE": 1
       }
     },
     {
