@@ -147,6 +147,9 @@ internal class WorkspaceSessionLoader
             // released the analyzer references first) before propagating, so the caller does
             // not have to track ownership of a return-value-not-yet-handed-out.
             primaryFailure = failure;
+            // An unresolvable global.json SDK pin surfaces only as BuildHost text; attach its
+            // validated form for the tool error envelope without replacing the primary failure.
+            ReportSafely(failure, () => UnresolvedSdkDiagnostic.Attach(failure, path));
             var cleanupFailures = new List<Exception>();
             if (!nativeStarted)
             {

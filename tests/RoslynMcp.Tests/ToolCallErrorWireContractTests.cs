@@ -116,6 +116,9 @@ public sealed class ToolCallErrorWireContractTests : IsolatedWorkspaceTestBase
             Assert.IsNull(payload["schemaHint"], $"schemaHint leaked onto an InternalError: {rawFrame}");
             Assert.IsNull(payload["exceptionType"], $"exceptionType leaked onto an InternalError: {rawFrame}");
             Assert.IsNull(payload["stackTrace"], $"stackTrace leaked onto an InternalError: {rawFrame}");
+            // Optional fields appear only when they apply: a generic InternalError carries no
+            // unresolvedSdk key at all (not even a null one).
+            Assert.IsFalse(payload.ContainsKey("unresolvedSdk"), $"unresolvedSdk leaked onto a generic InternalError: {rawFrame}");
 
             // (6) The application _meta / schemaHint must not be promoted to the protocol result _meta.
             if (result["_meta"] is JsonObject protocolMeta)

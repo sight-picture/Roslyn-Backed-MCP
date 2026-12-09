@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Catalog;
 using RoslynMcp.Host.Stdio.Diagnostics;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Host.Stdio.Tools;
 
@@ -645,14 +646,19 @@ internal static class ToolErrorHandler
     {
         if (info.Category == ErrorCategories.InternalError)
         {
-            return new JsonObject
+            var internalError = new JsonObject
             {
                 ["error"] = true,
                 ["category"] = info.Category.ToString(),
                 ["tool"] = toolName,
                 ["message"] = info.Message,
                 ["correlationId"] = info.CorrelationId ?? "unavailable",
-            }.ToJsonString(JsonDefaults.Indented);
+            };
+            // workspace-load-unresolved-sdk-diagnostic: the one optional field an InternalError may
+            // carry — the validated cause of an unresolvable global.json SDK pin. Absent otherwise.
+            if (UnresolvedSdkDiagnostic.From(ex) is { } unresolvedSdk)
+                internalError["unresolvedSdk"] = JsonSerializer.SerializeToNode(unresolvedSdk, JsonDefaults.Indented);
+            return internalError.ToJsonString(JsonDefaults.Indented);
         }
 
         if (ex is SymbolNotFoundException { ClosestMatches.Count: > 0 } symbolNotFound)
