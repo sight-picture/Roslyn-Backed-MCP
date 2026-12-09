@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Restore-only project: it carries the exact reference pack that
+       ReferenceAssemblies.Net.Net80 requests at test runtime, so analyzer tests never need
+       NuGet network access. It targets netstandard2.0 on purpose: a .NETCoreApp target would
+       add the SDK's own implicit Microsoft.NETCore.App.Ref download whenever that targeting
+       pack is not installed, and NuGet rejects two PackageDownload items with one id (NU1505).
+       RoslynMcp.Tests references this project with ReferenceOutputAssembly="false", so
+       restoring the test project alone still restores the pack. Guarded by
+       ServerSurfaceCatalogAnalyzerTests.TestProject_RestoresExactNet80ReferencePackBeforeTestExecution. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.NETCore.App.Ref" Version="[8.0.0]" />
+  </ItemGroup>
+
+</Project>
