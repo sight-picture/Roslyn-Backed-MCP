@@ -654,8 +654,8 @@ internal static class ToolErrorHandler
                 ["message"] = info.Message,
                 ["correlationId"] = info.CorrelationId ?? "unavailable",
             };
-            // workspace-load-unresolved-sdk-diagnostic: the one optional field an InternalError may
-            // carry — the validated cause of an unresolvable global.json SDK pin. Absent otherwise.
+            // workspace-load-unresolved-sdk-diagnostic: optional field carrying the validated cause of
+            // an unresolvable global.json SDK pin. Absent otherwise (`_meta` is injected separately).
             if (UnresolvedSdkDiagnostic.From(ex) is { } unresolvedSdk)
                 internalError["unresolvedSdk"] = JsonSerializer.SerializeToNode(unresolvedSdk, JsonDefaults.Indented);
             return internalError.ToJsonString(JsonDefaults.Indented);
