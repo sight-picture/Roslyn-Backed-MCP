@@ -47,7 +47,9 @@ internal class WorkspaceSessionLoader
         ILogger logger,
         CancellationToken ct)
     {
-        MsBuildInitializer.EnsureInitialized();
+        // The first load decides the process's MSBuild: anchor it at the workspace's global.json,
+        // as the BuildHost does, so in-process evaluation agrees with compilation.
+        MsBuildInitializer.EnsureInitializedForWorkspaceLoad(path, logger);
         var forkConfig = ForkAdmissionMaterial.Find(path);
         IWorkspaceAdmissionLifetime? admissionExecution = AdmissionFactoryForTesting is { } admissionFactory
             ? await admissionFactory(ct).ConfigureAwait(false)

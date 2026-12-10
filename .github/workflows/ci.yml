@@ -386,9 +386,10 @@ jobs:
           FORMAT_BASE_REF: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
         run: ./eng/verify-changed-format.ps1 -BaseRef $env:FORMAT_BASE_REF -NoRestore
 
-  # Bound the declared SDK floor independently of the latest-10.0 full matrix.
-  # This lane restores/builds the product, loads a representative workspace and
-  # exercises native fork admission in the actual BuildHost;
+  # Bound the declared SDK floor independently of the full validate matrix.
+  # This lane restores/builds the product, then runs a representative workspace
+  # load, native fork admission in the actual BuildHost and the runtime
+  # roll-forward check on the floor runtime 11 (the host's RollForward=LatestMajor);
   # repeating the complete suite here would add cost without another test shape.
   sdk_floor:
     name: sdk-floor (11.0.100)
@@ -412,8 +413,10 @@ jobs:
           "DOTNET_INSTALL_DIR=$($env:RUNNER_TEMP)/dotnet-floor" >> $env:GITHUB_ENV
           "DOTNET_MULTILEVEL_LOOKUP=0" >> $env:GITHUB_ENV
 
-      # The 10.0.x entry supplies the net10.0 runtime the built tests execute on; the
-      # exact-selection step below proves the 11.0.100 SDK is the one that builds.
+      # The 10.0.x entry supplies the net10.0 runtime and targeting packs the net10.0
+      # product needs; the test step below rolls the testhost forward to the runtime 11
+      # that SDK 11.0.100 bundles. The exact-selection step below proves the 11.0.100
+      # SDK is the one that builds.
       - name: Set up exact floor SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
@@ -439,14 +442,26 @@ jobs:
           dotnet build RoslynMcp.slnx -c Release --no-restore --nologo
           if ($LASTEXITCODE -ne 0) { throw "Floor-SDK build failed with exit code $LASTEXITCODE." }
 
+      # Step-scoped roll-forward: the testhost runs on runtime 11 as the shipped host
+      # does, so the in-process MSBuild comes from SDK 11. Restore and build above are
+      # unaffected. MsBuildRuntimeAgreementTests.FloorRuntime_RollsForwardToExpectedMajor
+      # fails unless the testhost really ran on runtime 11 with SDK 11's MSBuild.
       - name: Load representative workspaces and exercise native fork admission at the SDK floor
         shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: LatestMajor
+          ROSLYNMCP_EXPECT_RUNTIME_MAJOR: "11"
         run: |
+          $runtimes = dotnet --list-runtimes
+          if ($LASTEXITCODE -ne 0) { throw "dotnet --list-runtimes failed with exit code $LASTEXITCODE." }
+          if (-not ($runtimes | Where-Object { $_ -like 'Microsoft.NETCore.App 11.*' })) {
+            throw "Expected a Microsoft.NETCore.App 11.x runtime in the floor install root; found:`n$($runtimes -join "`n")"
+          }
           dotnet test tests/RoslynMcp.Tests/RoslynMcp.Tests.csproj `
             -c Release `
             --no-build `
             --nologo `
-            --filter "FullyQualifiedName=RoslynMcp.Tests.IntegrationTests_WorkspaceCore.Workspace_Load_Returns_WorkspaceId_And_Metadata|FullyQualifiedName=RoslynMcp.Tests.ForkNativeAdmissionTests.NativeBuildHost_LateChild_FirstMetadataAndCachedCopy_AreGuarded" `
+            --filter "FullyQualifiedName=RoslynMcp.Tests.IntegrationTests_WorkspaceCore.Workspace_Load_Returns_WorkspaceId_And_Metadata|FullyQualifiedName=RoslynMcp.Tests.ForkNativeAdmissionTests.NativeBuildHost_LateChild_FirstMetadataAndCachedCopy_AreGuarded|FullyQualifiedName=RoslynMcp.Tests.MsBuildRuntimeAgreementTests.FloorRuntime_RollsForwardToExpectedMajor" `
             --settings eng/ci.runsettings `
             --logger "console;verbosity=minimal"
           if ($LASTEXITCODE -ne 0) { throw "Floor-SDK workspace-load/native-admission probe failed with exit code $LASTEXITCODE." }
