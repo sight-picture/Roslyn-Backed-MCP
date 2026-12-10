@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Maintenance
 
+## [5.4.1] - 2026-12-10
+
+### Fixed
+
+- **Fixed:** `workspace_load` no longer reports a NuGet restore warning (for example NU1903, a vulnerable package) as a workspace error that makes `isReady` false. It is a `Warning` when the project's `project.assets.json` records that message as a warning; one escalated by `TreatWarningsAsErrors`, `WarningsAsErrors`, `MSBuildTreatWarningsAsErrors` or `MSBuildWarningsAsErrors` stays an `Error`.
+
 ## [5.4.0] - 2026-12-10
 
 ### Fixed
