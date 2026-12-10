@@ -28,6 +28,7 @@ A release is production-ready when all of the following are true:
 - Additive completeness/status fields are minor-version compatible only when existing fields retain
   their meaning and the advertised schema permits the addition. Consumers must ignore unknown fields.
 - A stable tool that starts accepting input it previously refused, with an unchanged success shape, is additive: it ships in a minor as `Added` with a changelog note. The removed refusal text is not a contract clients may depend on (operator ruling 2026-11-21).
+- An optional diagnostic field added to an existing tool error envelope, with the error category, message and every existing field unchanged, is additive: it ships in a minor as `Added` with a changelog note. Rule 1's example of a major added field (`partial`) concerns success-response shapes; error envelopes advertise no output schema and consumers must ignore unknown fields (operator ruling 2026-12-09).
 - A security correction may omit the normal deprecation window when retaining the behavior would leak
   secrets or sensitive implementation detail; the ADR and migration note must explain the exception. Rule 2 also lifts the major-release requirement for a defined subset.
 

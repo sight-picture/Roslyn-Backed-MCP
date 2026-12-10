@@ -89,8 +89,13 @@ Consumers must treat `null` as unknown and must not claim the build is current.
 A failed tool call returns `isError: true` and a JSON envelope with `error`, `category`, `tool`, and
 `message`. Classified failures also carry `exceptionType`; unexpected failures carry
 `category: "InternalError"` and a `correlationId` instead. Optional fields appear only when they
-apply: `schemaHint`, `closestMatches`, `blockingDependencies`, and `_meta`. Consumers
-must ignore fields they do not recognize. Server-authored public-message refusals report the BCL base name (`ArgumentException` or `InvalidOperationException`) as `exceptionType`, never the internal class name.
+apply: `schemaHint`, `closestMatches`, `blockingDependencies`, `unresolvedSdk`, and `_meta`.
+`unresolvedSdk` may appear on an `InternalError` when the workspace's global.json pins a .NET SDK the
+server cannot resolve. It is present only when the server can validate the resolver's report and the
+pinning global.json is in the loaded file's directory, an ancestor, or a descendant; otherwise the
+envelope is unchanged. Shape: `{requestedVersion, globalJson, remediation}`, where `globalJson` is relative
+to the loaded solution or project file's directory with `/` separators; `category`, `message`, and
+`correlationId` are unchanged. Consumers must ignore fields they do not recognize. Server-authored public-message refusals report the BCL base name (`ArgumentException` or `InvalidOperationException`) as `exceptionType`, never the internal class name.
 
 An unknown `workspaceId` (never loaded, or lost with a prior process) reports
 `category: "WorkspaceNotFound"` and `exceptionType: "WorkspaceNotFoundException"`, on the plain path

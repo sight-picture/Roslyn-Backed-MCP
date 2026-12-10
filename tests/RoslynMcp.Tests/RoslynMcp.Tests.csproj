@@ -33,9 +33,6 @@
     <!-- ServerSurfaceCatalogAnalyzerTests: AnalyzerVerifier<T> harness for RMCP001/RMCP002.
          PrivateAssets="all" keeps the harness's Roslyn binaries scoped to the test host. -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing.MSTest" PrivateAssets="all" />
-    <!-- ReferenceAssemblies.Net.Net80 requests this exact baseline at test runtime.
-         Restore it up front so analyzer tests never need NuGet network access. -->
-    <PackageDownload Include="Microsoft.NETCore.App.Ref" Version="[8.0.0]" />
   </ItemGroup>
 
   <ItemGroup>
@@ -47,6 +44,11 @@
          here — we want the assembly on the test's compile path, not as an analyzer that would
          double-run when RoslynMcp.Host.Stdio's own transitive analyzer copy is already present. -->
     <ProjectReference Include="..\..\analyzers\ServerSurfaceCatalogAnalyzer\ServerSurfaceCatalogAnalyzer.csproj" />
+    <!-- Restores the ReferenceAssemblies.Net.Net80 reference pack before tests run; no assembly
+         flows from it. The download lives there, not here, because a PackageDownload of
+         Microsoft.NETCore.App.Ref in this net10.0 project collides with the SDK's implicit one
+         (NU1505) whenever the net10 targeting pack is not installed. -->
+    <ProjectReference Include="..\ReferencePackRestore\ReferencePackRestore.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <Target Name="CopyGitFixtureWorkerProbe" AfterTargets="Build">
