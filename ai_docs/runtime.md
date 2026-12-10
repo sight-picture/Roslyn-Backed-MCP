@@ -31,8 +31,8 @@ See `justfile` for the full recipe list, including packaging, Docker, and securi
 
 ## Platform And Tooling
 
-- .NET SDK: `11.0.100` (`rollForward: latestFeature`) — see `global.json`; the target framework stays `net10.0`, so the .NET 10 runtime must also be installed to run the server and tests; CI also runs an exact-floor build/workspace probe with bounded native fork admission late-child metadata/copy cases.
-- Primary v1 OS target: Windows. macOS and Linux are supported wherever the .NET 10 SDK is available.
+- .NET SDK: `11.0.100` (`rollForward: latestFeature`) — see `global.json`; the target framework stays `net10.0`, so the .NET 10 runtime must also be installed to build and to run the in-process tests; the server itself rolls forward to the newest installed GA runtime (10 or later; `RollForward=LatestMajor`, opt-out `DOTNET_ROLL_FORWARD=Minor`, [ADR 0052](../docs/decisions/0052-host-rolls-forward-to-newest-runtime.md)), and so do spawned-host and `evaluate_csharp` script-worker tests; CI also runs an exact-floor build/workspace probe with bounded native fork admission late-child metadata/copy cases.
+- Primary v1 OS target: Windows. macOS and Linux are supported wherever the .NET 10 SDK or a later SDK is available.
 - Main local validation entry point: `just ci`; use the canonical runtime row in [AGENTS.md § Validation runtime](../AGENTS.md#validation-runtime) before invoking it. Use `just full` only when the informational coverage/live-network lane is required.
 - Test framework: MSTest (`[TestClass]`, `[TestMethod]`)
 - Fast raw commands:

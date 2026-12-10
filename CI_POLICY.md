@@ -62,7 +62,7 @@ The router emits typed leg fields. Keep their concerns separate:
 - `eng/ci.runsettings` enables `TreatNoTestsAsError`; an accidentally empty filter is a failure.
 - Keep pull-request coverage disabled. Keep dispatch/schedule coverage unsharded until coverage merge semantics are explicitly implemented.
 - Keep matrix `fail-fast: false` so independent OS/shard failures stay visible in one run.
-- Keep the exact SDK-floor lane isolated from hosted-image SDKs and bounded to restore, Release build, a representative MSBuildWorkspace load, and the native fork admission late-child metadata/copy cases. The latest-`10.0.x` matrix owns the complete suite.
+- Keep the exact SDK-floor lane isolated from hosted-image SDKs and bounded to restore, Release build, a representative MSBuildWorkspace load, the native fork admission late-child metadata/copy cases, and the runtime roll-forward check (the test step sets `DOTNET_ROLL_FORWARD=LatestMajor`, so its testhost runs on runtime 11 with SDK 11 MSBuild; ADR 0052). The latest-`10.0.x` matrix owns the complete suite.
 
 ## Docs Route Test Selection
 
@@ -101,7 +101,7 @@ Guard contract (`DocsTierTestConsumerContractTests`; its class summary lists the
 | Changelog-fragment validation | Full release verifier on the artifact-owning leg of code and policy-doc routes; `evidence-lint` on the evidence route |
 | AI-doc and shipped-skill validation | Artifact-owning leg; includes policy-doc PRs |
 | Restore, Release build, test | Every pull-request/test leg |
-| Exact declared SDK floor | Concurrent `sdk-floor` job on code PRs, merge groups, dispatch, and schedule; exact version assertion + restore/build + representative MSBuildWorkspace load + native fork admission late-child metadata/copy cases |
+| Exact declared SDK floor | Concurrent `sdk-floor` job on code PRs, merge groups, dispatch, and schedule; exact version assertion + restore/build + runtime 11 assertion + representative MSBuildWorkspace load + native fork admission late-child metadata/copy cases + runtime roll-forward check |
 | Publish/hash | Artifact-owning leg of code and policy-doc routes (uploaded from code routes only) |
 | Fail-closed NuGet vulnerability audit (`eng/verify-nuget-audit.ps1`: `NuGetAuditMode=all`, NU1900-NU1904 as errors; also `just vuln-audit`) | Concurrent Linux `quality` job on code PRs, merge groups, dispatch, and schedule; independent of test shards and SDK floor |
 | Changed-file formatter gate | `quality` job on code PRs and merge groups, after audit restore and a checked Debug build of the repository analyzer; new ENDOFLINE, FINALNEWLINE, IDE1006, IMPORTS, and WHITESPACE findings on touched files fail, tracked baseline debt is reported not suppressed |
