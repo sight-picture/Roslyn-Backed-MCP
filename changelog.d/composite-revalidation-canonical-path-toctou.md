@@ -1,5 +1,5 @@
 ---
-category: Changed — BREAKING
+category: Fixed
 ---
 
-- **Changed — BREAKING:** `CompositeWriteSetAdmission` now returns `Task<IReadOnlyList<string>>` with link-resolved canonical write-set paths remapped before composite disk writes. Closes `composite-revalidation-canonical-path-toctou`.
+- **Fixed:** `apply_composite` now writes to the link-resolved path that passed root validation, so a link changed between validation and write cannot redirect it; for a file reached through a symbolic link or junction, `appliedFiles` names the resolved target. Closes `composite-revalidation-canonical-path-toctou`.

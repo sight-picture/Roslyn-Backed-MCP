@@ -49,49 +49,19 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public void LocatorRefusal_SingleMode_HandleMetadataAndSourceEachSucceed()
+    public void LocatorPrecedence_PreservesHandleThenMetadataThenSource()
     {
-        var handle = SymbolLocatorFactory.Create(symbolHandle: "handle");
+        var handle = SymbolLocatorFactory.Create(Sentinel, 1, 2, "handle", "metadata");
         Assert.AreEqual("handle", handle.SymbolHandle);
         Assert.IsFalse(handle.HasMetadataName);
         Assert.IsFalse(handle.HasSourceLocation);
-        var metadata = SymbolLocatorFactory.Create(metadataName: "metadata");
+        var metadata = SymbolLocatorFactory.Create(Sentinel, 1, 2, metadataName: "metadata");
         Assert.AreEqual("metadata", metadata.MetadataName);
         Assert.IsFalse(metadata.HasSourceLocation);
         var source = SymbolLocatorFactory.Create(Sentinel, 1, 2);
         Assert.AreEqual(Sentinel, source.FilePath);
         Assert.AreEqual(1, source.Line);
         Assert.AreEqual(2, source.Column);
-    }
-
-    [TestMethod]
-    public void LocatorRefusal_MixedLocator_RejectsHandleAndMetadata()
-    {
-        var ex = Assert.ThrowsExactly<PublicArgumentException>(() =>
-            SymbolLocatorFactory.Create(symbolHandle: "handle", metadataName: "metadata"));
-        StringAssert.Contains(ex.PublicMessage, "symbolHandle");
-        StringAssert.Contains(ex.PublicMessage, "metadataName");
-        StringAssert.Contains(ex.PublicMessage, "mutually exclusive");
-    }
-
-    [TestMethod]
-    public void LocatorRefusal_MixedLocator_RejectsMetadataAndSource()
-    {
-        var ex = Assert.ThrowsExactly<PublicArgumentException>(() =>
-            SymbolLocatorFactory.Create(filePath: Sentinel, metadataName: "metadata"));
-        StringAssert.Contains(ex.PublicMessage, "metadataName");
-        StringAssert.Contains(ex.PublicMessage, "filePath");
-        StringAssert.Contains(ex.PublicMessage, "mutually exclusive");
-    }
-
-    [TestMethod]
-    public void LocatorRefusal_MixedLocator_RejectsHandleAndSource()
-    {
-        var ex = Assert.ThrowsExactly<PublicArgumentException>(() =>
-            SymbolLocatorFactory.Create(filePath: Sentinel, line: 1, column: 2, symbolHandle: "handle"));
-        StringAssert.Contains(ex.PublicMessage, "symbolHandle");
-        StringAssert.Contains(ex.PublicMessage, "filePath");
-        StringAssert.Contains(ex.PublicMessage, "mutually exclusive");
     }
 
     [TestMethod]

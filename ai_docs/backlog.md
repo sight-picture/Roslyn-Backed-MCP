@@ -571,6 +571,7 @@
 | `workspace-load-non-csharp-projects-silently-ready` | Low | — | **Name VB and F# projects as skipped on workspace load** — they load with no diagnostic, report ready, and compile_check then fails. [type: bug] [source: skipped-project remediation 2026-12-10] | M | items/workspace-load-non-csharp-projects-silently-ready.md |
 | `project-diagnostics-file-filter-drops-workspace-entries` | Low | — | **Match workspace entries by filePath in the project_diagnostics file filter** — entries without a location, such as skipped projects, are dropped. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/project-diagnostics-file-filter-drops-workspace-entries.md |
 | `sdk-warning-severity-classifier-english-only` | Low | — | **Classify known SDK warnings independently of message language** — a non-English host reports them as errors and isReady false. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/sdk-warning-severity-classifier-english-only.md |
+| `symbol-locator-mixed-input-silently-accepted` | Low | — | BLOCKED: next major — refuses calls that now succeed (release-policy.md Rule 1). **Reject mixed or partial symbol locators** — they resolve silently by precedence although descriptions call them mutually exclusive. [type: bug] [source: mcp-surface-audit 20260924-1305] | S | items/symbol-locator-mixed-input-silently-accepted.md |
 
 ## Defer
 
