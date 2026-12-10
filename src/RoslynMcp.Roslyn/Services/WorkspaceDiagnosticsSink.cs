@@ -14,7 +14,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// so the diagnostics-sink concern is independently testable and the manager stays focused on
 /// orchestration. Severity is normalized at ingress (via
 /// <see cref="WorkspaceDiagnosticSeverityClassifier"/>) and once more after open, before the
-/// session is published (<see cref="MarkSkippedProjectsAsync"/>), which preserves the contract
+/// session is published (<see cref="ReclassifyAfterOpenAsync"/>), which preserves the contract
 /// that <c>workspace_load</c>, <c>workspace_status</c>, <c>project_diagnostics</c>, and the
 /// <c>roslyn://workspaces</c> resource all see the same severity.
 /// </summary>
@@ -59,11 +59,13 @@ internal sealed class WorkspaceDiagnosticsSink
 
     /// <summary>
     /// Downgrades the refusals of unsupported projects (see <see cref="UnsupportedProjectDiagnostic"/>)
-    /// to Info severity and records the skipped project file, keeping queue order. Runs after the
-    /// open: whether a skipped project is still needed depends on the loaded solution.
+    /// to Info severity and records the skipped project file, and downgrades replayed NuGet restore
+    /// warnings (see <see cref="RestoreWarningDiagnostics"/>) to Warning, keeping queue order. Runs
+    /// after the open: both decisions depend on the loaded solution.
     /// </summary>
-    public async Task MarkSkippedProjectsAsync(
-        Solution loaded, string workspaceId, ILogger logger, CancellationToken ct)
+    internal async Task ReclassifyAfterOpenAsync(
+        Solution loaded, RestoreWarningDiagnostics restoreWarnings, string workspaceId, ILogger logger,
+        CancellationToken ct)
     {
         var skipped = 0;
         for (var remaining = _queue.Count; remaining > 0 && _queue.TryDequeue(out var diagnostic); remaining--)
@@ -74,6 +76,11 @@ internal sealed class WorkspaceDiagnosticsSink
             {
                 diagnostic = diagnostic with { Severity = "Info", FilePath = projectPath };
                 skipped++;
+            }
+            else if (diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" }
+                && restoreWarnings.IsRestoreWarning(diagnostic.Message, ct))
+            {
+                diagnostic = diagnostic with { Severity = "Warning" };
             }
 
             _queue.Enqueue(diagnostic);

@@ -9,7 +9,7 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// `workspace_status`, `roslyn://workspaces`, and `project_diagnostics` — sees the same
 /// severity for the same diagnostic. Previously the normalization was applied only inside
 /// `DiagnosticService.GetDiagnosticsAsync`, so other readers leaked the raw `Error` severity
-/// for informational SDK messages like "PackageReference X will not be pruned".
+/// for informational SDK messages such as the missing-Git-repository warning.
 /// </summary>
 public static class WorkspaceDiagnosticSeverityClassifier
 {
@@ -59,10 +59,11 @@ public static class WorkspaceDiagnosticSeverityClassifier
     }
 
     /// <summary>
-    /// Recognizes actual SDK warnings that MSBuildWorkspace reports as Failure. Unlike
+    /// Recognizes actual SDK task warnings that MSBuildWorkspace reports as Failure. Unlike
     /// presentation-only VS toolchain downgrades, these do not indicate a failed native load.
     /// Match complete diagnostic bodies so project paths and task-error fragments cannot
-    /// turn a real failure into a warning.
+    /// turn a real failure into a warning. NuGet restore warnings are not matched by text:
+    /// see <see cref="RestoreWarningDiagnostics"/>.
     /// </summary>
     internal static bool IsKnownSdkWarning(string message)
     {
@@ -81,22 +82,9 @@ public static class WorkspaceDiagnosticSeverityClassifier
         // Microsoft.Build.Tasks.Git.LocateRepository logs this as a warning when a
         // detached source copy has no repository; Git read/task failures remain errors.
         const string missingRepository = "Unable to locate repository with working directory that contains directory '";
-        if (message.StartsWith(missingRepository, StringComparison.Ordinal)
+        return message.StartsWith(missingRepository, StringComparison.Ordinal)
             && message.EndsWith("'.", StringComparison.Ordinal)
-            && message.Length > missingRepository.Length + 2)
-            return true;
-
-        // NU1510: exact NuGet.Commands Error_RestorePruningDirectPackageReference body.
-        const string pruningPrefix = "PackageReference ";
-        const string pruningSuffix = " will not be pruned. This package is automatically available and does not need to be referenced explicitly. Remove the PackageReference item.";
-        if (message.StartsWith("NU1510: ", StringComparison.Ordinal)) message = message[8..];
-        if (!message.StartsWith(pruningPrefix, StringComparison.Ordinal)
-            || !message.EndsWith(pruningSuffix, StringComparison.Ordinal))
-            return false;
-        var packageLength = message.Length - pruningPrefix.Length - pruningSuffix.Length;
-        if (packageLength <= 0) return false;
-        var package = message.AsSpan(pruningPrefix.Length, packageLength);
-        return !package.ContainsAny(' ', '\t');
+            && message.Length > missingRepository.Length + 2;
     }
 
     /// <summary>Delegates VS-MSBuild detection to the shared Core policy.</summary>

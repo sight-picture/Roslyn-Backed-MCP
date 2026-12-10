@@ -123,15 +123,21 @@ internal class WorkspaceSessionLoader
 
             admissionExecution?.Complete();
             admissionExecution?.ThrowIfRefused();
+            using var restoreWarnings = new RestoreWarningDiagnostics(
+                workspace.CurrentSolution.Projects.Select(project => project.FilePath),
+                MsBuildMetadataHelper.GetWorkspaceGlobalProperties(workspace));
             foreach (var message in nativeFailures)
             {
+                if (restoreWarnings.IsRestoreWarning(message, ct))
+                    continue;
                 if (await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(message, workspace.CurrentSolution, ct)
                         .ConfigureAwait(false) is null)
                     throw new PublicInvalidOperationException(
                         "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
                         InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
             }
-            await diagnostics.MarkSkippedProjectsAsync(workspace.CurrentSolution, workspaceId, logger, ct)
+            await diagnostics.ReclassifyAfterOpenAsync(
+                    workspace.CurrentSolution, restoreWarnings, workspaceId, logger, ct)
                 .ConfigureAwait(false);
 
             analyzerLease = AnalyzerReferenceIsolation.RetargetFileReferencesToShadowLoader(

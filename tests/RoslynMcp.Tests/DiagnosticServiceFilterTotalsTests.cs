@@ -472,8 +472,6 @@ public sealed class DiagnosticServiceFilterTotalsTests : SharedWorkspaceTestBase
 public sealed class WorkspaceDiagnosticSeverityClassifierTests
 {
     [TestMethod]
-    [DataRow("PackageReference Foo will not be pruned. This package is automatically available and does not need to be referenced explicitly. Remove the PackageReference item.")]
-    [DataRow("NU1510: PackageReference Foo will not be pruned. This package is automatically available and does not need to be referenced explicitly. Remove the PackageReference item.")]
     [DataRow("Unable to locate repository with working directory that contains directory 'C:/work/quoted'project'.")]
     public void Classify_FailureWithSdkWarning_ReturnsWarning(string message)
     {
