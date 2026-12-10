@@ -28,6 +28,7 @@
 | Repo scripts | `scripts/` | `seed-issue-labels.ps1` | — |
 | Plugin runtime | `hooks/`, `.claude-plugin/` | `hooks/hooks.json`, `plugin.json`, `marketplace.json`, `mcp.json` | See Claude Code Plugin Layer |
 | Codex publication boundary | `.codex/` | `.codex/hooks.json`, `.codex/hooks/pre-publish-changelog.ps1` | — |
+| Reference-pack restore | `tests/ReferencePackRestore/` | `ReferencePackRestore.csproj` (restore-only `netstandard2.0` project holding the `Microsoft.NETCore.App.Ref [8.0.0]` download) | Referenced by `tests/RoslynMcp.Tests/RoslynMcp.Tests.csproj`; guarded by `ServerSurfaceCatalogAnalyzerTests.cs` |
 | Shard-discovery fixtures | `tests/RoslynMcp.ShardDiscoveryFixtures/` | `DiscoveryFixtures.cs` | Exercised by `tests/RoslynMcp.Tests/TestShardPlanContractTests.cs` |
 | Test probe executables | `tests/GitFixtureWorkerProbe/`, `tests/InotifyWatcherProbe/`, `tests/ProcessPipeWorkerProbe/` | `Program.cs` (child-process and watcher probes) | Launched by `tests/RoslynMcp.Tests/` (`FileWatcherSharedWatcherTests.cs`, `ProcessProbeOutputTests.cs`, `Helpers/PwshScriptRunnerTests.cs`) |
 | CI workflows | `.github/workflows/` | `ci.yml` (PR validation), `publish-nuget.yml` (release publish) | Policy: `CI_POLICY.md` |
