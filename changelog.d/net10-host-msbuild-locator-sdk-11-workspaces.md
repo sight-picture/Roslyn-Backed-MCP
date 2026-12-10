@@ -1,5 +1,0 @@
----
-category: Fixed
----
-
-- **Fixed:** In-process MSBuild results (`evaluate_msbuild_property`, `evaluate_msbuild_items`, `get_msbuild_properties`, restore-staleness and restore planning) now agree with the compiler: they come from the .NET SDK that compiles and builds the workspace, chosen by the first loaded workspace's global.json as the compiler's build host chooses it, instead of SDK 10 for a workspace the compiler builds with SDK 11. This covers single-target projects; the net11.0 instance of a `net10.0;net11.0` project still compiles at C# 14 (tracked separately). When that first load hits a global.json pinning an SDK the server cannot resolve while the server's working directory is inside the workspace, `workspace_load` now returns the `InternalError` envelope with `unresolvedSdk`, as it already did for any other working directory, instead of a generic `InvalidOperation` error (minor per operator ruling 2026-12-10; recorded in ADR 0052). Part of `net10-host-msbuild-locator-sdk-11-workspaces`.
