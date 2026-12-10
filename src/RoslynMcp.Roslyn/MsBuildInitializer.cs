@@ -63,7 +63,7 @@ public static class MsBuildInitializer
                 instance = FirstSdkInstance(AppContext.BaseDirectory);
             }
 
-            MSBuildLocator.RegisterInstance(instance ?? throw new InvalidOperationException(NoInstancesMessage));
+            MSBuildLocator.RegisterInstance(instance ?? throw InvalidOperationErrors.Internal(NoInstancesMessage));
         });
     }
 
