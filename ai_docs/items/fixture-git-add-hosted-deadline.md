@@ -35,3 +35,8 @@ Related umbrella gate-timing-tests-fail-under-machine-load includes earlier vali
 2026-10-15: Base Windows shard probe run38768845490 passed (52 native git add completions; maximum4.498seconds), so the original hosted failure was not naturally reproduced. An isolated one-worker executable invoking the actual base helper failed after native Git exit with three queued continuations; the async helper completed. PR1785 migrates every helper caller and the backdated commit runner without increasing the30second deadline. This proves the scheduling defect, not causality for the hosted timeout; fresh hosted validation is pending.
 
 2026-10-15: PR1781 final headfd46c825 passed full local4144/0/19 and all hosted Windows/Linux legs after the async Git helper and actionlint fixture-isolation repair. Merged as a591ebfc31936573ee9aed2071f332f8b7061c97. Natural old hosted timeout remains unattributed; the controlled one-worker regression is separate causal evidence.
+
+## Notes
+
+- 2026-12-10: PR 2322 (release v5.4.1, version fields and changelog only), run 48644632338 attempt 1, `windows-hosted-2-of-6`: `ReleaseEvidenceContractTests.ReleaseDiff_AcceptsOnlyAVersionAndConsumedFragmentBumpAsync` failed in fixture setup. `git push --quiet origin <sha>:refs/pull/<n>/head` into a local bare repository was still running at the 30 s deadline (`phase=process exit; processExited=False; elapsedMs=30002`, 0 bytes on both pipes), so this witness is a native process that had not exited, not a pipe drain or a queued continuation. Another consumer of the mechanism: `tests/RoslynMcp.Tests/ReleaseEvidenceContractTests.cs` `GitAsync`.
+- Base `e5b8eef7` passed `verify-release-base` run 48633762875 (unsharded). One operator-approved rerun of the failed jobs (attempt 2) passed.
