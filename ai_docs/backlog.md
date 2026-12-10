@@ -255,6 +255,7 @@
 | `rehydrate-warning-logs-exception-message` | Medium | — | **Stop writing exception messages in the evicted-workspace rehydrate warning** — log the type only, per the published observability contract; sweep other ex.Message logs. [type: bug] [source: B-P1 impl review 2026-12-10] | S | items/rehydrate-warning-logs-exception-message.md |
 | `workspace-resource-read-unresolved-sdk-diagnostic` | Medium | — | **Report the unresolved SDK on workspace resource reads** — a stale auto-reload that fails on a global.json pin returns a generic protocol error. [type: bug] [source: PR 2307 follow-up, operator 2026-12-09] | S | items/workspace-resource-read-unresolved-sdk-diagnostic.md |
 | `apphost-without-dotnet-on-path-fails-load` | Medium | — | **Load workspaces when the apphost has no dotnet on PATH or DOTNET_ROOT** — every workspace_load fails generically despite installed SDKs. [type: bug] [source: PR 2314 review 2026-12-10] | S | items/apphost-without-dotnet-on-path-fails-load.md |
+| `move-type-drops-disabled-using-from-source` | Medium | — | **Keep a disabled conditional `using` in the source file when its first type moves** — the inactive block is leading trivia of that type, so it leaves with it and other configurations stop compiling. [type: bug] [source: 5.4.0 pre-release review 2026-12-10] | S | items/move-type-drops-disabled-using-from-source.md |
 
 ## Low
 
