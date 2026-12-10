@@ -28,22 +28,38 @@ public sealed class ServerSurfaceCatalogAnalyzerTests
     {
         var expectedPackage = ReferenceAssemblies.Net.Net80.ReferenceAssemblyPackage
             ?? throw new AssertFailedException("ReferenceAssemblies.Net.Net80 must declare a reference-pack package.");
-        var projectPath = Path.Combine(
-            TestFixtureFileSystem.FindRepositoryRoot(),
-            "tests",
-            "RoslynMcp.Tests",
-            "RoslynMcp.Tests.csproj");
-        var packageDownload = XDocument.Load(projectPath)
-            .Descendants("PackageDownload")
-            .SingleOrDefault(element => string.Equals(
-                (string?)element.Attribute("Include"),
-                expectedPackage.Id,
-                StringComparison.OrdinalIgnoreCase));
+        var testsRoot = Path.Combine(TestFixtureFileSystem.FindRepositoryRoot(), "tests");
+        var testProject = XDocument.Load(Path.Combine(testsRoot, "RoslynMcp.Tests", "RoslynMcp.Tests.csproj"));
+        var restoreProject = XDocument.Load(Path.Combine(testsRoot, "ReferencePackRestore", "ReferencePackRestore.csproj"));
 
+        var packageDownload = PackageDownloadsOf(restoreProject, expectedPackage.Id).SingleOrDefault();
         Assert.IsNotNull(packageDownload,
             "ReferenceAssemblies.Net.Net80 must be restored before tests run; runtime download is not offline-safe.");
         Assert.AreEqual($"[{expectedPackage.Version}]", (string?)packageDownload.Attribute("Version"),
             "The restore-time package must match ReferenceAssemblies.Net.Net80's exact baseline.");
+
+        // NU1505 guard: a .NETCoreApp project that downloads Microsoft.NETCore.App.Ref collides with the
+        // SDK's implicit download of the same id whenever its targeting pack is not installed.
+        Assert.IsFalse(PackageDownloadsOf(testProject, expectedPackage.Id).Any(),
+            "The net10.0 test project must not download the reference pack itself (NU1505 on SDK roots without the net10 targeting pack).");
+        Assert.AreEqual("netstandard2.0", restoreProject.Descendants("TargetFramework").SingleOrDefault()?.Value,
+            "The restore-only project must target netstandard2.0, which has no implicit Microsoft.NETCore.App.Ref download.");
+        Assert.IsFalse(restoreProject.Descendants("TargetFrameworks").Any(),
+            "The restore-only project must declare a single netstandard2.0 target.");
+
+        var restoreReference = testProject.Descendants("ProjectReference").SingleOrDefault(element =>
+            ((string?)element.Attribute("Include"))?.Replace('\\', '/').EndsWith(
+                "ReferencePackRestore/ReferencePackRestore.csproj", StringComparison.OrdinalIgnoreCase) == true);
+        Assert.IsNotNull(restoreReference,
+            "Restoring the test project alone must restore the reference pack through its project reference.");
+        Assert.AreEqual("false", (string?)restoreReference.Attribute("ReferenceOutputAssembly"),
+            "The restore-only project supplies no assembly to the tests.");
+
+        static IEnumerable<XElement> PackageDownloadsOf(XDocument project, string packageId) =>
+            project.Descendants("PackageDownload").Where(element => string.Equals(
+                (string?)element.Attribute("Include"),
+                packageId,
+                StringComparison.OrdinalIgnoreCase));
     }
 
     // Minimal stand-ins for the ModelContextProtocol.Server attribute shapes — only
