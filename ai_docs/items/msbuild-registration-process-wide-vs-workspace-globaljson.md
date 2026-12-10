@@ -14,7 +14,7 @@
 
 ## Evidence
 
-- Row `net10-host-msbuild-locator-sdk-11-workspaces` (B-P1) anchors the registration at the FIRST loaded workspace's directory; this is the remainder. Probe logs (2026-12-09): `C:/Users/daryl/AppData/Local/Temp/claude/s/450311228699/scratchpad/net11-host-replan/probe-rf-pin10-cwdout.log` vs `C:/Users/daryl/AppData/Local/Temp/claude/s/450311228699/scratchpad/net11-host-replan/probe-wd-pin10-cwdout.log`.
+- Row `net10-host-msbuild-locator-sdk-11-workspaces` (B-P1) anchors the registration at the FIRST loaded workspace's directory; this is the remainder. Probe logs (2026-12-09, local, not retained): `probe-rf-pin10-cwdout.log` vs `probe-wd-pin10-cwdout.log`.
 - MSBuildLocator registers one MSBuild per process; the BuildHost honours each workspace's own global.json.
 - Impact P2 (in-process MSBuild results disagree with compilation for the later workspace); reach L2 (one server session over repos pinned to different SDK majors); origin pre-existing.
 - Depends on `net10-host-msbuild-locator-sdk-11-workspaces` (B-P1 introduces the workspace anchor).
