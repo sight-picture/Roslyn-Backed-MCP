@@ -1,6 +1,6 @@
 # buildhost-not-responding-interface-extraction-linux — BuildHost "not responding" fails an interface-extraction integration test on a Linux shard
 
-**row:** `buildhost-not-responding-interface-extraction-linux` · **pri:** `Medium` · **size:** `M` · **verified:** `06f573278f595bad894c1b205b42df806fd3748e`
+**row:** `buildhost-not-responding-interface-extraction-linux` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -20,3 +20,8 @@
 - Attempt 2 on the same head: the leg passed (intermittent).
 - Not seen in runs 48424355255 (main dispatch, full Linux suite), 48416900304, 47980172504, 47971802826.
 - Impact P2 (intermittent red on a required check; blocks merges until rerun); reach L1 on hosted Linux shards; origin pre-existing (unknown).
+
+## Notes
+
+- 2026-12-10, PR #2318 (head 6cdb9a13), run 48577227612 attempt 1, job `validate-leg (windows-hosted-6-of-6)` 149261474860: the same failure on **hosted Windows**, so it is not Linux-only. 1 of 1315 failed — `Extraction_Preserves_Header_Boundaries_Through_Serialized_Preview_And_Apply ("cross-project",False,"block",False,"struct")`, `[BuildHost PID 4680] The BuildHost process is not responding` after loading four fixture projects (`BuildHost Runtime Version: .NET 11.0.1`, MSBuild 11.0.101), then `RPC channel closed; process exiting`.
+- Attempt 2 on the same head (operator-approved single rerun): `validate` passed. The attempt 1 result stands as the red record.
