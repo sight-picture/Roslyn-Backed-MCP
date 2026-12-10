@@ -1,6 +1,6 @@
 # msbuild-registration-process-wide-vs-workspace-globaljson — In-process MSBuild stays on the first workspace's SDK for later workspaces with a different global.json pin
 
-**row:** `msbuild-registration-process-wide-vs-workspace-globaljson` · **pri:** `Medium` · **size:** `M` · **verified:** `06f573278f595bad894c1b205b42df806fd3748e` · **deps:** `net10-host-msbuild-locator-sdk-11-workspaces`
+**row:** `msbuild-registration-process-wide-vs-workspace-globaljson` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -17,4 +17,4 @@
 - Row `net10-host-msbuild-locator-sdk-11-workspaces` (B-P1) anchors the registration at the FIRST loaded workspace's directory; this is the remainder. Probe logs (2026-12-09, local, not retained): `probe-rf-pin10-cwdout.log` vs `probe-wd-pin10-cwdout.log`.
 - MSBuildLocator registers one MSBuild per process; the BuildHost honours each workspace's own global.json.
 - Impact P2 (in-process MSBuild results disagree with compilation for the later workspace); reach L2 (one server session over repos pinned to different SDK majors); origin pre-existing.
-- Depends on `net10-host-msbuild-locator-sdk-11-workspaces` (B-P1 introduces the workspace anchor).
+- The workspace anchor this builds on shipped in PR #2313.
