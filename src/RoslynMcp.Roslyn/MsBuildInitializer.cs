@@ -1,6 +1,7 @@
 using Microsoft.Build.Locator;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn;
 
@@ -46,25 +47,42 @@ public static class MsBuildInitializer
         {
             var workspaceDirectory = Path.GetDirectoryName(Path.GetFullPath(loadedPath))
                 ?? throw InvalidOperationErrors.Internal("The loaded workspace path has no containing directory.");
-            VisualStudioInstance? instance;
+            VisualStudioInstance instance;
             try
             {
-                instance = FirstSdkInstance(workspaceDirectory);
+                instance = SelectSdkInstance(workspaceDirectory, logger);
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException noInstance)
             {
-                // The SDK resolver failed from the workspace directory (typically a global.json pin it
-                // cannot satisfy). Register what the server resolves outside any workspace; the BuildHost
-                // then reports a pin as unresolvedSdk, and any other resolver failure recurs below.
-                // Fixed text only: the resolver's message carries absolute paths, and operator logs never
-                // include exception text (docs/stdio-client-integration.md).
-                logger.LogWarning(
-                    "Could not resolve a .NET SDK from the workspace directory; registering MSBuild from the server's directory instead.");
-                instance = FirstSdkInstance(AppContext.BaseDirectory);
+                // Only a failed selection: RegisterInstance's own refusals say nothing about installed SDKs.
+                MsBuildUnavailableDiagnostic.AttachIfNoUsableSdk(noInstance, MsBuildUnavailableDiagnostic.RuntimeDotnetRoot());
+                throw;
             }
 
-            MSBuildLocator.RegisterInstance(instance ?? throw InvalidOperationErrors.Internal(NoInstancesMessage));
+            MSBuildLocator.RegisterInstance(instance);
         });
+    }
+
+    private static VisualStudioInstance SelectSdkInstance(string workspaceDirectory, ILogger logger)
+    {
+        VisualStudioInstance? instance;
+        try
+        {
+            instance = FirstSdkInstance(workspaceDirectory);
+        }
+        catch (InvalidOperationException)
+        {
+            // The SDK resolver failed from the workspace directory (typically a global.json pin it
+            // cannot satisfy). Register what the server resolves outside any workspace; the BuildHost
+            // then reports a pin as unresolvedSdk, and any other resolver failure recurs below.
+            // Fixed text only: the resolver's message carries absolute paths, and operator logs never
+            // include exception text (docs/stdio-client-integration.md).
+            logger.LogWarning(
+                "Could not resolve a .NET SDK from the workspace directory; registering MSBuild from the server's directory instead.");
+            instance = FirstSdkInstance(AppContext.BaseDirectory);
+        }
+
+        return instance ?? throw InvalidOperationErrors.Internal(NoInstancesMessage);
     }
 
     private static VisualStudioInstance? FirstSdkInstance(string workingDirectory) =>

@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Resources;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -129,6 +131,28 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
         Assert.AreEqual("NoSuchMemberOnAnimalService", first.GetProperty("member").GetString(),
             $"blockingDependencies entries must carry a camelCase 'member' key. Envelope: {json}");
         StringAssert.Contains(first.GetProperty("reason").GetString(), "not found in type 'AnimalService'");
+    }
+
+    [TestMethod]
+    public void MsbuildUnavailable_IsAppendedWithoutChangingTheReleasedEnvelope()
+    {
+        // msbuild-unavailable-error-field: an installation directory with no sdk folder attaches the cause.
+        var failure = new InvalidOperationException("No instances of MSBuild could be detected.");
+        var released = JsonNode.Parse(ToolErrorHandler.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
+        var runtimeOnlyRoot = Path.Combine(TestTempRoot.Current, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(runtimeOnlyRoot);
+        MsBuildUnavailableDiagnostic.AttachIfNoUsableSdk(failure, runtimeOnlyRoot);
+
+        var envelope = JsonNode.Parse(ToolErrorHandler.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
+
+        var json = envelope.ToJsonString();
+        Assert.AreEqual("InvalidOperation", (string?)envelope["category"], json);
+        Assert.IsFalse(released.ContainsKey("msbuildUnavailable"), released.ToJsonString());
+        Assert.AreEqual("msbuildUnavailable", envelope.Last().Key, json);
+        var field = envelope["msbuildUnavailable"]!.AsObject();
+        CollectionAssert.AreEqual(new[] { "runtimeVersion", "remediation" }, field.Select(static p => p.Key).ToArray(), json);
+        Assert.IsTrue(envelope.Remove("msbuildUnavailable"));
+        Assert.AreEqual(released.ToJsonString(), envelope.ToJsonString());
     }
 
     [TestMethod]

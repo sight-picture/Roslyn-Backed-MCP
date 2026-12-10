@@ -35,26 +35,66 @@ internal sealed class StdioHostLaunch : IAsyncDisposable
         string stateRoot,
         string workingDirectory,
         string? sinkValue,
-        IReadOnlyDictionary<string, string>? extraEnvironment = null)
+        IReadOnlyDictionary<string, string>? extraEnvironment = null) =>
+        Launch(CreateStartInfo("dotnet", stateRoot, workingDirectory, sinkValue), extraEnvironment);
+
+    /// <summary>
+    /// Launches the host with the muxer of <paramref name="dotnetRoot"/>, so the runtime and every SDK the
+    /// server can see come from that installation. The inherited locator and MSBuild variables are removed:
+    /// this test process's own MSBuild registration exports some of them, and any of them would let the
+    /// child find the machine's SDK.
+    /// </summary>
+    public static StdioHostLaunch StartOnDotnetRoot(
+        string dotnetRoot,
+        string stateRoot,
+        string workingDirectory,
+        string? sinkValue,
+        IReadOnlyDictionary<string, string> extraEnvironment)
+    {
+        var muxer = Path.Combine(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        var startInfo = CreateStartInfo(muxer, stateRoot, workingDirectory, sinkValue);
+        var environment = startInfo.Environment;
+        foreach (var variable in new[]
+        {
+            "DOTNET_HOST_PATH",
+            "DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR",
+            "MSBUILD_EXE_PATH",
+            "MSBuildExtensionsPath",
+            "MSBuildSDKsPath",
+            "DOTNET_ROLL_FORWARD",
+        })
+        {
+            environment.Remove(variable);
+        }
+
+        environment["DOTNET_ROOT"] = dotnetRoot;
+        environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";
+        // Prepended, not filtered: MSBuildLocator takes the first PATH entry that holds dotnet.
+        environment["PATH"] = dotnetRoot + Path.PathSeparator + environment["PATH"];
+        return Launch(startInfo, extraEnvironment);
+    }
+
+    private static ProcessStartInfo CreateStartInfo(
+        string dotnet,
+        string stateRoot,
+        string workingDirectory,
+        string? sinkValue)
     {
         Assert.IsTrue(
             Path.GetFullPath(stateRoot).StartsWith(Path.GetFullPath(TestTempRoot.Current), StringComparison.OrdinalIgnoreCase),
             "A wire test must isolate XDG_STATE_HOME under the test temp root.");
         var hostDll = typeof(HostAssemblyMarker).Assembly.Location;
         Assert.IsTrue(File.Exists(hostDll), $"Build the host before the wire test: {hostDll}");
-        var process = new Process
+        var startInfo = new ProcessStartInfo(dotnet, $"\"{hostDll}\"")
         {
-            StartInfo = new ProcessStartInfo("dotnet", $"\"{hostDll}\"")
-            {
-                WorkingDirectory = workingDirectory,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            },
+            WorkingDirectory = workingDirectory,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
         };
-        var environment = process.StartInfo.Environment;
+        var environment = startInfo.Environment;
         environment["XDG_STATE_HOME"] = stateRoot;
         if (sinkValue is null)
         {
@@ -76,11 +116,17 @@ internal sealed class StdioHostLaunch : IAsyncDisposable
             environment.Remove(variable);
         }
 
+        return startInfo;
+    }
+
+    private static StdioHostLaunch Launch(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string>? extraEnvironment)
+    {
         foreach (var (name, value) in extraEnvironment ?? new Dictionary<string, string>())
         {
-            environment[name] = value;
+            startInfo.Environment[name] = value;
         }
 
+        var process = new Process { StartInfo = startInfo };
         Assert.IsTrue(process.Start());
         return new StdioHostLaunch(process);
     }

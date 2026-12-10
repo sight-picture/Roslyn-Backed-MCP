@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using RoslynMcp.Roslyn;
@@ -27,6 +28,9 @@ public sealed class MsBuildRuntimeAgreementTests
 
     private const string ReleasedInternalErrorMessage =
         "An unexpected internal error occurred. Retry once; if the failure repeats, report the correlation ID to the server operator.";
+
+    private const string ReleasedInvalidOperationMessage =
+        "The operation is not valid in the current state. Check the tool contract and retry.";
 
     private const string FallbackWarning =
         "Could not resolve a .NET SDK from the workspace directory; registering MSBuild from the server's directory instead.";
@@ -178,6 +182,7 @@ public sealed class MsBuildRuntimeAgreementTests
             Assert.IsTrue(envelope.TryGetProperty("unresolvedSdk", out var sdk), $"[{serverCwd}] missing unresolvedSdk: {json}");
             Assert.AreEqual(UnresolvableSdk, sdk.GetProperty("requestedVersion").GetString(), $"[{serverCwd}] {json}");
             Assert.AreEqual("global.json", sdk.GetProperty("globalJson").GetString(), $"[{serverCwd}] {json}");
+            Assert.IsFalse(envelope.TryGetProperty("msbuildUnavailable", out _), $"[{serverCwd}] {json}");
         }
 
         // The fallback is never silent, and its warning is a fixed sentence: operator logs never carry
@@ -204,6 +209,123 @@ public sealed class MsBuildRuntimeAgreementTests
 
         Assert.IsTrue(stderr.Any(line => line.Contains(FallbackWarning, StringComparison.Ordinal)),
             $"[{serverCwd}] the registration fallback must log its fixed warning: {string.Join(" | ", stderr)}");
+    }
+
+    /// <summary>
+    /// A .NET installation with a runtime but no SDK the server can load keeps the released
+    /// InvalidOperation envelope and gains <c>msbuildUnavailable</c>. The host runs on a synthesized
+    /// installation. Each layout pins the registration path it takes: the SDK resolver fails (fallback
+    /// warning logged), or it enumerates nothing usable (no warning). The last layout has an SDK directory
+    /// in the runtime's band that the resolver cannot use, so the load fails without the field.
+    /// </summary>
+    [TestMethod]
+    [Timeout(600000)]
+    [DataRow("no-sdk", true, true)]
+    [DataRow("no-sdk-bad-pin", true, true)]
+    [DataRow("future-sdk-only", true, false)]
+    [DataRow("unusable-sdk-in-band", false, true)]
+    public async Task FirstLoad_NoUsableSdk_ReportsMsbuildUnavailable(string layout, bool expectField, bool expectFallback)
+    {
+        var root = NewRoot();
+        var dotnetRoot = Path.Combine(root, "dotnet");
+        try
+        {
+            CreateRuntimeOnlyDotnetRoot(dotnetRoot);
+            var fixtureDirectory = Path.Combine(root, "fixture");
+            Directory.CreateDirectory(fixtureDirectory);
+            switch (layout)
+            {
+                case "no-sdk":
+                    break;
+                case "no-sdk-bad-pin":
+                    File.WriteAllText(Path.Combine(fixtureDirectory, "global.json"),
+                        "{\"sdk\":{\"version\":\"" + UnresolvableSdk + "\",\"rollForward\":\"disable\"}}");
+                    break;
+                case "future-sdk-only":
+                    // Complete enough for the resolver to list it and for the locator to read its version.
+                    var futureSdk = Directory.CreateDirectory(Path.Combine(dotnetRoot, "sdk", "99.0.100")).FullName;
+                    File.WriteAllText(Path.Combine(futureSdk, "dotnet.dll"), string.Empty);
+                    File.WriteAllText(Path.Combine(futureSdk, "Microsoft.Build.dll"), string.Empty);
+                    File.WriteAllText(Path.Combine(futureSdk, ".version"), "0000000\n99.0.100\n");
+                    break;
+                case "unusable-sdk-in-band":
+                    // No dotnet.dll, so the resolver ignores it.
+                    Directory.CreateDirectory(Path.Combine(dotnetRoot, "sdk", "10.0.100"));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(layout));
+            }
+
+            var project = WriteVersionProbeProject(fixtureDirectory, Environment.Version.Major);
+            await using var host = await InitializeHostAsync(StdioHostLaunch.StartOnDotnetRoot(
+                dotnetRoot,
+                Path.Combine(root, "state"),
+                fixtureDirectory,
+                sinkValue: "disabled",
+                SanctionedRoot(root)));
+            var (isError, payload) = await host.CallToolAsync(
+                2,
+                "workspace_load",
+                Arguments(("path", project), ("prewarm", false), ("autoRestore", false)),
+                WorkspaceCallTimeout);
+            using (payload)
+            {
+                var envelope = payload.RootElement;
+                var json = envelope.GetRawText();
+                Assert.IsTrue(isError, $"[{layout}] expected isError=true: {json}");
+                Assert.AreEqual("InvalidOperation", envelope.GetProperty("category").GetString(), $"[{layout}] {json}");
+                Assert.AreEqual(ReleasedInvalidOperationMessage, envelope.GetProperty("message").GetString(), $"[{layout}] {json}");
+                Assert.AreEqual("InvalidOperationException", envelope.GetProperty("exceptionType").GetString(), $"[{layout}] {json}");
+                Assert.IsFalse(envelope.TryGetProperty("unresolvedSdk", out _), $"[{layout}] {json}");
+                Assert.AreEqual(expectField, envelope.TryGetProperty("msbuildUnavailable", out var unavailable), $"[{layout}] {json}");
+                if (expectField)
+                {
+                    Assert.AreEqual(Environment.Version.ToString(3), unavailable.GetProperty("runtimeVersion").GetString(), $"[{layout}] {json}");
+                    StringAssert.Contains(
+                        unavailable.GetProperty("remediation").GetString(),
+                        $"Install the .NET {Environment.Version.Major}.{Environment.Version.Minor} SDK",
+                        $"[{layout}] {json}");
+                }
+
+                Assert.IsFalse(json.Contains(nameof(MsBuildRuntimeAgreementTests), StringComparison.Ordinal),
+                    $"[{layout}] the envelope must carry no path: {json}");
+            }
+
+            await host.StopAsync();
+            var stderr = host.Stderr.Snapshot();
+            Assert.AreEqual(expectFallback, stderr.Any(line => line.Contains(FallbackWarning, StringComparison.Ordinal)),
+                $"[{layout}] unexpected registration path: {string.Join(" | ", stderr)}");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(dotnetRoot);
+        }
+    }
+
+    /// <summary>The muxer, the host resolver and this test process's own runtime; no <c>sdk</c> directory.</summary>
+    private static void CreateRuntimeOnlyDotnetRoot(string dotnetRoot)
+    {
+        var runtime = Path.TrimEndingDirectorySeparator(Path.GetFullPath(RuntimeEnvironment.GetRuntimeDirectory()));
+        var installed = Path.GetFullPath(Path.Combine(runtime, "..", "..", ".."));
+        var muxer = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        Directory.CreateDirectory(dotnetRoot);
+        File.Copy(Path.Combine(installed, muxer), Path.Combine(dotnetRoot, muxer));
+        foreach (var resolver in Directory.EnumerateDirectories(Path.Combine(installed, "host", "fxr")))
+        {
+            CopyFiles(resolver, Path.Combine(dotnetRoot, "host", "fxr", Path.GetFileName(resolver)));
+        }
+
+        CopyFiles(runtime, Path.Combine(dotnetRoot, "shared", "Microsoft.NETCore.App", Path.GetFileName(runtime)));
+    }
+
+    // The resolver and shared-framework directories are flat.
+    private static void CopyFiles(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        }
     }
 
     private static async Task AssertInProcessAgreesWithCompilerAsync(
@@ -269,13 +391,18 @@ public sealed class MsBuildRuntimeAgreementTests
         }
     }
 
-    private static async Task<StdioHostLaunch> StartHostAsync(string root, string workingDirectory)
-    {
-        var host = StdioHostLaunch.Start(
+    private static Task<StdioHostLaunch> StartHostAsync(string root, string workingDirectory) =>
+        InitializeHostAsync(StdioHostLaunch.Start(
             Path.Combine(root, "state"),
             workingDirectory,
             sinkValue: "disabled",
-            new Dictionary<string, string> { ["ROSLYNMCP_SANCTIONED_ROOTS"] = root });
+            SanctionedRoot(root)));
+
+    private static Dictionary<string, string> SanctionedRoot(string root) =>
+        new() { ["ROSLYNMCP_SANCTIONED_ROOTS"] = root };
+
+    private static async Task<StdioHostLaunch> InitializeHostAsync(StdioHostLaunch host)
+    {
         try
         {
             await StdioHostLaunch.WaitForLineAsync(host.Stderr, "Startup surface:");

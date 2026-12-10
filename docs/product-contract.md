@@ -89,13 +89,22 @@ Consumers must treat `null` as unknown and must not claim the build is current.
 A failed tool call returns `isError: true` and a JSON envelope with `error`, `category`, `tool`, and
 `message`. Classified failures also carry `exceptionType`; unexpected failures carry
 `category: "InternalError"` and a `correlationId` instead. Optional fields appear only when they
-apply: `schemaHint`, `closestMatches`, `blockingDependencies`, `unresolvedSdk`, and `_meta`.
+apply: `schemaHint`, `closestMatches`, `blockingDependencies`, `unresolvedSdk`, `msbuildUnavailable`,
+and `_meta`.
 `unresolvedSdk` may appear on an `InternalError` when the workspace's global.json pins a .NET SDK the
 server cannot resolve. It is present only when the server can validate the resolver's report and the
 pinning global.json is in the loaded file's directory, an ancestor, or a descendant; otherwise the
 envelope is unchanged. Shape: `{requestedVersion, globalJson, remediation}`, where `globalJson` is relative
 to the loaded solution or project file's directory with `/` separators; `category`, `message`, and
 `correlationId` are unchanged. Consumers must ignore fields they do not recognize. Server-authored public-message refusals report the BCL base name (`ArgumentException` or `InvalidOperationException`) as `exceptionType`, never the internal class name.
+
+`msbuildUnavailable` may appear on the `InvalidOperation` envelope of `workspace_load` when the server
+cannot select an MSBuild and the .NET installation that runs it has no SDK at or below the runtime's
+major.minor version. Shape: `{runtimeVersion, remediation}`; neither carries a path. `category`,
+`message`, and `exceptionType` are unchanged, and it never appears together with `unresolvedSdk`.
+After installing the named SDK, load the workspace again. A server that was not started with the
+`dotnet` command and finds dotnet through neither `PATH` nor `DOTNET_ROOT` must instead be restarted
+with one of them pointing to that installation.
 
 An unknown `workspaceId` (never loaded, or lost with a prior process) reports
 `category: "WorkspaceNotFound"` and `exceptionType: "WorkspaceNotFoundException"`, on the plain path
