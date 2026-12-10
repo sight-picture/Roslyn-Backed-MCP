@@ -30,13 +30,14 @@ public static class MsBuildInitializer
     /// <summary>
     /// Registers the MSBuild of the SDK that <paramref name="loadedPath"/>'s directory resolves
     /// (its <c>global.json</c>, as the Roslyn BuildHost resolves it) if none has been registered yet,
-    /// so in-process evaluation uses the SDK that compiles and builds the workspace. When that
-    /// directory pins an SDK the host cannot resolve, registration falls back to the SDK the server
-    /// resolves outside any workspace, and the load proceeds so the BuildHost reports the pin.
+    /// so in-process evaluation uses the SDK that compiles and builds the workspace. When no SDK
+    /// resolves from that directory (typically a global.json pin the host cannot satisfy), registration
+    /// falls back to the SDK the server resolves outside any workspace, and the load proceeds so the
+    /// BuildHost reports the pin.
     /// Safe to call multiple times; subsequent calls are no-ops.
     /// </summary>
     /// <param name="loadedPath">The solution or project file being opened.</param>
-    /// <param name="logger">Receives a warning when the workspace's SDK pin cannot be resolved.</param>
+    /// <param name="logger">Receives a fixed warning (no resolver text) when no SDK resolves from the workspace directory.</param>
     public static void EnsureInitializedForWorkspaceLoad(string loadedPath, ILogger logger)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(loadedPath);
@@ -50,13 +51,15 @@ public static class MsBuildInitializer
             {
                 instance = FirstSdkInstance(workspaceDirectory);
             }
-            catch (InvalidOperationException unresolvedPin)
+            catch (InvalidOperationException)
             {
-                // The SDK resolver rejected the workspace's global.json. Register what the server
-                // resolves outside any workspace; the BuildHost then reports the pin (unresolvedSdk).
+                // The SDK resolver failed from the workspace directory (typically a global.json pin it
+                // cannot satisfy). Register what the server resolves outside any workspace; the BuildHost
+                // then reports a pin as unresolvedSdk, and any other resolver failure recurs below.
+                // Fixed text only: the resolver's message carries absolute paths, and operator logs never
+                // include exception text (docs/stdio-client-integration.md).
                 logger.LogWarning(
-                    "The workspace's .NET SDK could not be resolved for in-process MSBuild ({Reason}); registering the server's default SDK instead",
-                    unresolvedPin.Message);
+                    "Could not resolve a .NET SDK from the workspace directory; registering MSBuild from the server's directory instead.");
                 instance = FirstSdkInstance(AppContext.BaseDirectory);
             }
 

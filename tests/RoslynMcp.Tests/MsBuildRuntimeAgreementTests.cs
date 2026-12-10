@@ -28,6 +28,12 @@ public sealed class MsBuildRuntimeAgreementTests
     private const string ReleasedInternalErrorMessage =
         "An unexpected internal error occurred. Retry once; if the failure repeats, report the correlation ID to the server operator.";
 
+    private const string FallbackWarning =
+        "Could not resolve a .NET SDK from the workspace directory; registering MSBuild from the server's directory instead.";
+
+    // Fragments of hostfxr's resolver message (InvalidOperationException.Message from MSBuildLocator).
+    private static readonly string[] ResolverTextMarkers = ["hostfxr", "Requested SDK version", "A compatible .NET SDK was not found"];
+
     private static readonly TimeSpan WorkspaceCallTimeout = TimeSpan.FromMinutes(4);
 
     private static readonly Regex LanguageVersionPattern = new(@"Language version: (?<version>[0-9]+\.[0-9]+)", RegexOptions.CultureInvariant);
@@ -127,7 +133,7 @@ public sealed class MsBuildRuntimeAgreementTests
     /// T1d: on the process's first load, a workspace whose <c>global.json</c> pins an SDK the host cannot
     /// resolve still returns the released InternalError envelope plus <c>unresolvedSdk</c>, whatever the
     /// server cwd. The anchored registration query rejects the pin; registration falls back to the server's
-    /// own SDK (with a warning on stderr) so the BuildHost reports the pin.
+    /// own SDK, with a fixed warning that carries no resolver text or path, so the BuildHost reports the pin.
     /// </summary>
     [TestMethod]
     [Timeout(600000)]
@@ -174,8 +180,29 @@ public sealed class MsBuildRuntimeAgreementTests
             Assert.AreEqual("global.json", sdk.GetProperty("globalJson").GetString(), $"[{serverCwd}] {json}");
         }
 
-        // The fallback is never silent: the loader's logger names the rejected pin before falling back.
-        await StdioHostLaunch.WaitForLineAsync(host.Stderr, "registering the server's default SDK instead");
+        // The fallback is never silent, and its warning is a fixed sentence: operator logs never carry
+        // exception text (docs/stdio-client-integration.md), and the resolver's text holds absolute paths.
+        // Wait for the fallback warning, or any resolver text, then drain stderr before judging it.
+        _ = await host.Stderr.WaitForMatchAsync(
+            line => line.Contains(FallbackWarning, StringComparison.Ordinal) ||
+                    ResolverTextMarkers.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)),
+            "the MSBuild registration fallback warning",
+            TimeSpan.FromSeconds(20));
+        await host.StopAsync();
+        var stderr = host.Stderr.Snapshot();
+        foreach (var line in stderr)
+        {
+            // The pinning global.json's absolute path is what the resolver text carries; the host's own
+            // content-root line legitimately names the working directory.
+            foreach (var leak in ResolverTextMarkers.Append(Path.Combine(fixtureRoot, "global.json")))
+            {
+                Assert.IsFalse(line.Contains(leak, StringComparison.OrdinalIgnoreCase),
+                    $"[{serverCwd}] stderr leaked SDK resolver text or the global.json path ('{leak}'): {line}");
+            }
+        }
+
+        Assert.IsTrue(stderr.Any(line => line.Contains(FallbackWarning, StringComparison.Ordinal)),
+            $"[{serverCwd}] the registration fallback must log its fixed warning: {string.Join(" | ", stderr)}");
     }
 
     private static async Task AssertInProcessAgreesWithCompilerAsync(
