@@ -181,7 +181,8 @@ public sealed class MsBuildRuntimeAgreementTests
         }
 
         // The fallback is never silent, and its warning is a fixed sentence: operator logs never carry
-        // exception text (docs/stdio-client-integration.md), and the resolver's text holds absolute paths.
+        // exception text (the stdio integration guide's observability contract), and the resolver's text holds
+        // absolute paths.
         // Wait for the fallback warning, or any resolver text, then drain stderr before judging it.
         _ = await host.Stderr.WaitForMatchAsync(
             line => line.Contains(FallbackWarning, StringComparison.Ordinal) ||
