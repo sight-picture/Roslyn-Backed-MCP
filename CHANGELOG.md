@@ -16,6 +16,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Maintenance
 
+## [5.4.0] - 2026-12-10
+
+### Fixed
+
+- **Fixed:** Analyzer shadow dependency resolution now surfaces `IOException` from shadow-copy/load instead of treating it as a missing dependency. Closes `analyzer-shadow-resolve-swallows-io`.
+- **Fixed:** Hosted shard duration profiling no longer includes test classes when any run in that class reports zero duration ticks. Closes `ci-duration-profile-excludes-zero-run-class-samples`.
+- **Fixed:** Updated the .NET `Microsoft.Extensions.*` and `System.Security.Cryptography.Xml` packages to 11.0.1, so the server ships `System.Text.Json` 11.0.1, which fixes the high-severity denial-of-service advisory GHSA-jhxf-6qff-p2jg (CVE-2026-128145).
+- **Fixed:** `just verify-docs` enforces that every shipped ADR under `docs/decisions/` appears exactly once in the decision index. Closes `docs-decision-index-completeness`.
+- **Fixed:** Documentation link validation resolves destinations from Markdig `LinkInline` AST nodes so parenthesized filenames and code-block-adjacent links validate correctly. Closes `markdown-link-destination-parser`.
+- **Fixed:** Moving a top-level type no longer leaves an `#if`/`#endif` pair around nothing in the retained source file. A pair that still encloses any text is kept. Closes `movedecl-keepdirectives-empty-if-pairs`.
+- **Fixed:** In-process MSBuild results (`evaluate_msbuild_property`, `evaluate_msbuild_items`, `get_msbuild_properties`, restore-staleness and restore planning) now agree with the compiler: they come from the .NET SDK that compiles and builds the workspace, chosen by the first loaded workspace's global.json as the compiler's build host chooses it, instead of SDK 10 for a workspace the compiler builds with SDK 11. This covers single-target projects; the net11.0 instance of a `net10.0;net11.0` project still compiles at C# 14 (tracked separately). When that first load hits a global.json pinning an SDK the server cannot resolve while the server's working directory is inside the workspace, `workspace_load` now returns the `InternalError` envelope with `unresolvedSdk`, as it already did for any other working directory, instead of a generic `InvalidOperation` error (minor per operator ruling 2026-12-10; recorded in ADR 0052). Part of `net10-host-msbuild-locator-sdk-11-workspaces`.
+- **Fixed:** `scaffold_type` preview/apply now emits interface member stubs with LF-only newlines so scaffolded files do not mix CRLF blank separators into LF-oriented project layout. Closes `scaffold-type-mixed-line-endings`.
+- **Fixed:** Solution-snapshot undo now treats project-reference alias and `EmbedInteropTypes` changes as unrestorable when `ReferenceKeys` differ, instead of ignoring metadata-only drift. Closes `undo-reference-keys-ignore-aliases-and-embed-interop`.
+- **Fixed:** Workspace load finalization reuses a single physical-path resolution per document when deciding in-project containment versus link refusal, avoiding inconsistent observations between the two checks. Closes `workspace-finalizer-double-physical-resolution`.
+- **Fixed:** A solution project that Roslyn cannot open because of its file extension (for example `.wixproj`, `.vcxproj` or `.vcxitems`) is now reported as a skipped project, `WORKSPACE_FAILURE` at `Info` with `filePath`, instead of an `Error` that made `isReady` false; it stays `Error` while a loaded project's `ProjectReference` to it is unresolved, and a retained fork containing a skipped project is no longer refused. Closes `workspace-load-unsupported-project-as-error`.
+- **Fixed:** Workspace load/reload sets `restoreRequired` when the active `project.assets.json` records a NuGet restore error (for example NU1201), so `restoreHint` and auto-restore routing engage after a failed restore. A restore or package-signing warning escalated to an error does not set it. Closes `workspace-reload-restore-failure-not-flagged`.
+- **Fixed:** The workspace status verbose resource projection is now a summary superset of the non-verbose fields via `WorkspaceStatusVerboseDto`. Closes `workspace-status-verbose-not-superset`.
+
+### Changed
+
+- **Changed:** The server, and the `evaluate_csharp` script worker it launches, now run on the newest installed GA .NET runtime (10 or later) instead of only on .NET 10, so the server also starts on a machine with only .NET 11 installed. Scripts see that runtime's behavior and `Environment.Version`. Opt out with `DOTNET_ROLL_FORWARD=Minor`. Part of `net10-host-msbuild-locator-sdk-11-workspaces`.
+- **Changed:** An ambiguous `metadataName` reply from `go_to_definition` or `find_references` that would exceed a 32,000-byte budget (`ROSLYNMCP_DISAMBIGUATION_RESPONSE_MAX_BYTES`) is now split into pages: `candidates` holds one page, `hasMore` and `nextCandidateOffset` continue it through the new `candidateOffset` parameter, and `count` stays the total number of candidates. Closes `symbol-disambiguation-response-byte-budget`.
+
+### Added
+
+- **Added:** `workspace_load` now returns an optional `msbuildUnavailable {runtimeVersion, remediation}` error field when the .NET installation running the server has a runtime but no .NET SDK the server can load MSBuild from; the error category, message and exception type are unchanged. Closes `msbuild-unavailable-error-field`.
+- **Added:** When `workspace_load`, `workspace_reload` or a gated stale auto-reload fails because the workspace's global.json pins a .NET SDK the server cannot resolve, the `InternalError` envelope can now carry an optional `unresolvedSdk` field (`requestedVersion`, `globalJson` relative to the loaded file's directory, `remediation`). The field is present only when the server can validate the resolver's report and the pinning global.json is in the loaded file's directory, an ancestor or a descendant; `category`, `message` and `correlationId` are unchanged. Closes `workspace-load-unresolved-sdk-diagnostic`.
+
+### Maintenance
+
+- **Maintenance:** CI runner parity contract tests now assert pinned `actions/setup-dotnet@` SHA shape and cross-job consistency instead of a single hard-coded commit, so Dependabot SHA bumps do not require test edits. Closes `ci-contract-test-pins-exact-action-sha`.
+- **Maintenance:** Moved `AtomicFileWriter` out of `CompositeApplyOrchestrator.cs` into `AtomicFileWriter.cs` with unchanged behavior. Closes `composite-apply-orchestrator-extract-atomic-file-writer`.
+- **Maintenance:** Documented fail-loud behavior when shared ancestor directory watchers cannot be registered (no silent degrade mode). Closes `file-watcher-degrade-on-ancestor-watch-failure`.
+- **Maintenance:** `PreviewCodeFixAsync` now locates diagnostics through the shared `DiagnosticDocumentLookup` and `ICompilationCache` instead of a private uncached compile path. Closes `find-diagnostic-at-position-duplicates-lookup`.
+- **Maintenance:** The test suite's .NET 8 reference-pack download now lives in a restore-only `netstandard2.0` project, so restore no longer fails with NU1505 (duplicate `Microsoft.NETCore.App.Ref` download) on SDK roots that lack the net10 targeting pack, such as the SDK-floor CI job after .NET SDK 10.0.405.
+- **Maintenance:** Documented that `PersistentCompositeStorage.TryPeek` is the non-consuming disk read path after removing the `TryRead` compat shim; tests use `TryPeek`/`TryClaim` only. Closes `persistent-composite-storage-tryread-shim`.
+- **Maintenance:** `find_type_consumers` debug logging now records `typeQueryLength` with workspace and limit context instead of echoing the caller's raw type query. Closes `type-consumer-debug-log-caller-input`.
+- **Maintenance:** Confirmed the undo solution-diff `SourceCodeKind` restore is exercised by `RevertAsync_SolutionSnapshot_RestoresPreApplySourceCodeKind` and retained with an explicit test anchor comment. Closes `undo-sourcecodekind-restore-possibly-dead`.
+- **Maintenance:** Cancel and join test-held MRTR, auto-load, and elicitation calls before their transports are disposed. Closes `workspace-mrtr-wire-test-timeout-ownership`, and `mcp-sdk-client-cancellation-notification-unobserved`, which the ModelContextProtocol 2.4.1 bump fixed (the 2.3.0 client dropped `notifications/cancelled`).
+- **Maintenance:** Restore `RoslynMcp.ShardDiscoveryFixtures` in `eng/prepare-test-fixtures.ps1` and lock the behavior with a contract test so fresh worktrees and planner parity tests get `project.assets.json`. Closes `worktree-test-fixture-restore`.
+
 ## [5.3.0] - 2026-12-06
 
 ### Fixed
