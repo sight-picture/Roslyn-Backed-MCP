@@ -661,6 +661,13 @@ internal static class ToolErrorHandler
             return internalError.ToJsonString(JsonDefaults.Indented);
         }
 
+        // msbuild-unavailable-error-field: a first workspace load on an installation with no loadable SDK.
+        // Category, message and exceptionType are unchanged; the envelope gains the cause.
+        if (MsBuildUnavailableDiagnostic.From(ex) is { } msbuildUnavailable)
+        {
+            return BuildErrorEnvelope(info, toolName, ex, "msbuildUnavailable", msbuildUnavailable);
+        }
+
         if (ex is SymbolNotFoundException { ClosestMatches.Count: > 0 } symbolNotFound)
         {
             return BuildErrorEnvelope(info, toolName, ex, "closestMatches", symbolNotFound.ClosestMatches);

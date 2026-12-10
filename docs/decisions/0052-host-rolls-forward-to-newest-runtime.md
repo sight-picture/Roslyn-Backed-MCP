@@ -50,8 +50,12 @@ SDK 11 while the BuildHost honours the pin.
    scope; restore and build keep their own runtime) and `ROSLYNMCP_EXPECT_RUNTIME_MAJOR=11`, fails
    closed unless a runtime 11 is installed, and runs
    `MsBuildRuntimeAgreementTests.FloorRuntime_RollsForwardToExpectedMajor`.
-5. The runtime-without-any-SDK case keeps its generic error for now; an optional
-   `msbuildUnavailable` error field is decided and tracked as row `msbuild-unavailable-error-field`.
+5. A first load that cannot select an MSBuild because the installation running the server has no SDK
+   at or below the runtime's major.minor keeps the released `InvalidOperation` category, message and
+   exception type, and gains the optional `msbuildUnavailable {runtimeVersion, remediation}` error
+   field (operator decision 2026-12-09; additive under the release-policy error-envelope ruling). The
+   cause is read from that installation's `sdk` directory, because the locator reports it exactly like
+   an unsatisfiable `global.json` pin, or as an empty result.
 
 ### Rejected
 
@@ -110,7 +114,8 @@ SDK 11 while the BuildHost honours the pin.
 | Single-target projects only: the `net11.0` instance of a `net10.0;net11.0` project still compiles at C# 14 in the workspace while `dotnet build` uses C# 15. Both hosts behave the same. | Row `multitarget-net11-instance-compiles-at-csharp14` |
 | Registration is process-wide and anchored at the **first** loaded workspace. A later workspace whose `global.json` pins a different SDK is evaluated in-process with the first workspace's SDK while its BuildHost honours its own pin. | Row `msbuild-registration-process-wide-vs-workspace-globaljson` |
 | Under `DOTNET_ROLL_FORWARD=Minor`, a workspace pinned to SDK 11 is evaluated in-process with SDK 10 (C# 14) while the BuildHost compiles with SDK 11 (C# 15). Silent; the opt-out's documented cost. | None (accepted) |
-| A runtime with no usable SDK still fails `workspace_load` with the generic `InvalidOperation`. | Row `msbuild-unavailable-error-field` |
+| A server not started with the `dotnet` command, with neither `PATH` nor `DOTNET_ROOT` locating dotnet, cannot pick up a newly installed SDK by loading again: `MSBuildLocator` caches its search for dotnet for the process lifetime. It needs a restart with one of them set, which the `msbuildUnavailable` remediation says. | None (locator behaviour) |
+| Pre-existing: an apphost launch (for example the global-tool shim) with no dotnet on `PATH` and no `DOTNET_ROOT` fails `workspace_load` with the generic `InvalidOperation`, and no `msbuildUnavailable`, even when SDKs are installed; released 5.3.0 behaves the same. | None (pre-existing) |
 | The Docker image's runtime stage is still `sdk:10.0`, so `net11.0` workspaces cannot restore or build in the container. Moving it to `sdk:11.0` needs this ADR's roll-forward (that image has no .NET 10 runtime). | Row `docker-runtime-sdk-11` |
 | The server can run on GA majors not yet tested (12 and later; prereleases are excluded by `LatestMajor`). | Opt-out above |
 | A rolled-forward runtime may lose part of the ReadyToRun cold-start benefit. Measured on a non-ReadyToRun build: `initialize` median 399 ms on runtime 11 vs 512 ms on runtime 10. The published ReadyToRun build was not measured. | None |
