@@ -84,6 +84,16 @@ report `pending` while a newer version found by an earlier check keeps `updateAv
 `checkStatus` describes the latest check, not the validity of `updateAvailable`.
 Consumers must treat `null` as unknown and must not claim the build is current.
 
+### Skipped projects (`WORKSPACE_FAILURE` at `Info`)
+
+A `*proj` or `.vcxitems` project that Roslyn cannot open because of its file extension (for example
+`.wixproj` or `.vcxproj`) is skipped: it is not part of the loaded workspace. It appears in the workspace
+diagnostics as `WORKSPACE_FAILURE` at severity `Info`, with `filePath` naming the project file and
+Roslyn's message giving the reason. It is not counted as an error or a warning and does not make
+`isReady` false. It stays `Error` while a loaded project's `ProjectReference` to it is unresolved, and
+also when any unresolved `ProjectReference` cannot be traced to an existing project file. Every other
+load failure keeps its severity.
+
 ### Tool error envelope
 
 A failed tool call returns `isError: true` and a JSON envelope with `error`, `category`, `tool`, and

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
@@ -85,13 +86,14 @@ internal class WorkspaceSessionLoader
             workspace = (effectiveProperties is { Count: > 0 })
                 ? MSBuildWorkspace.Create(effectiveProperties)
                 : MSBuildWorkspace.Create();
-            var nativeFailureCount = 0;
+            // Kept apart from the bounded diagnostics sink, so eviction cannot hide a failure.
+            var nativeFailures = new ConcurrentQueue<string>();
             if (admissionExecution is not null)
                 workspace.RegisterWorkspaceFailedHandler(args =>
                 {
                     if (args.Diagnostic.Kind == Microsoft.CodeAnalysis.WorkspaceDiagnosticKind.Failure
                         && !WorkspaceDiagnosticSeverityClassifier.IsKnownSdkWarning(args.Diagnostic.Message))
-                        Interlocked.Increment(ref nativeFailureCount);
+                        nativeFailures.Enqueue(args.Diagnostic.Message);
                 });
             if (globalProperties is { Count: > 0 })
             {
@@ -121,10 +123,16 @@ internal class WorkspaceSessionLoader
 
             admissionExecution?.Complete();
             admissionExecution?.ThrowIfRefused();
-            if (admissionExecution is not null && Volatile.Read(ref nativeFailureCount) != 0)
-                throw new PublicInvalidOperationException(
-                    "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
-                    InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
+            foreach (var message in nativeFailures)
+            {
+                if (await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(message, workspace.CurrentSolution, ct)
+                        .ConfigureAwait(false) is null)
+                    throw new PublicInvalidOperationException(
+                        "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
+                        InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
+            }
+            await diagnostics.MarkSkippedProjectsAsync(workspace.CurrentSolution, workspaceId, logger, ct)
+                .ConfigureAwait(false);
 
             analyzerLease = AnalyzerReferenceIsolation.RetargetFileReferencesToShadowLoader(
                 workspace.CurrentSolution,

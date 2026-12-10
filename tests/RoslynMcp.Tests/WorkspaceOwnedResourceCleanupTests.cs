@@ -193,7 +193,7 @@ public sealed class WorkspaceOwnedResourceCleanupTests
         }
     }
 
-    private sealed class FakeAdmissionLifetime : IWorkspaceAdmissionLifetime
+    internal sealed class FakeAdmissionLifetime : IWorkspaceAdmissionLifetime
     {
         public Exception? DisposeFailure { get; set; }
         public string? WarningOnDispose { get; set; }
