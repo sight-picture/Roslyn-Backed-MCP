@@ -30,6 +30,21 @@ public sealed class MovedDeclarationFileWriterTests
     }
 
     [TestMethod]
+    [DataRow("#if true\nusing System.Diagnostics;\n#endif\npublic class Moved { }\npublic class Stays { }\n")]
+    [DataRow("public class Moved { }\npublic class Stays\n{\n    void M()\n    {\n#if DEBUG\n        System.Console.WriteLine();\n#endif\n    }\n}\n")]
+    [DataRow("public class Moved { }\n#if NEVER_DEFINED\npublic class Disabled { }\n#endif\npublic class Stays { }\n")]
+    public void RemoveDeclaration_KeepsConditionalsThatStillGuardText(string source)
+    {
+        var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
+        var moved = root.Members.OfType<ClassDeclarationSyntax>().First(member => member.Identifier.ValueText == "Moved");
+        var text = MovedDeclarationFileWriter.RemoveDeclaration(root, moved).ToFullString();
+
+        StringAssert.Contains(text, "#if ");
+        StringAssert.Contains(text, "#endif");
+        Assert.IsFalse(text.Contains("class Moved", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public void RemoveDeclaration_PreservesNonemptyConditionalWrappingRemainingTypes()
     {
         const string source = """

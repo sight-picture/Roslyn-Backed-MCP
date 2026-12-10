@@ -134,11 +134,14 @@ internal static class MovedDeclarationFileWriter
     }
 
     /// <summary>
-    /// <c>SyntaxRemoveOptions.KeepDirectives</c> can leave balanced <c>#if</c>/<c>#endif</c>
-    /// pairs with no remaining members when the conditional only wrapped the removed declaration.
+    /// <c>SyntaxRemoveOptions.KeepDirectives</c> can leave an <c>#if</c>/<c>#endif</c> pair around
+    /// nothing when the conditional only wrapped the removed declaration. A pair is dropped only when
+    /// whitespace is all it encloses: anything else (imports, statements, disabled text, comments,
+    /// other directives) would change meaning or be lost without its guard.
     /// </summary>
     private static CompilationUnitSyntax StripEmptyConditionalDirectivePairs(CompilationUnitSyntax root)
     {
+        var text = root.ToFullString();
         var removals = new HashSet<SyntaxTrivia>();
         foreach (var ifDirective in root.DescendantTrivia(descendIntoTrivia: true)
                      .Select(trivia => trivia.GetStructure())
@@ -154,8 +157,7 @@ internal static class MovedDeclarationFileWriter
 
             var innerStart = related[0].FullSpan.End;
             var innerEnd = related[^1].FullSpan.Start;
-            if (root.DescendantNodes().Any(node => node is MemberDeclarationSyntax member &&
-                    member.SpanStart >= innerStart && member.Span.End <= innerEnd))
+            if (!text.AsSpan(innerStart, innerEnd - innerStart).IsWhiteSpace())
             {
                 continue;
             }
@@ -166,9 +168,10 @@ internal static class MovedDeclarationFileWriter
             }
         }
 
+        // Removing an inner pair can leave the pair around it empty.
         return removals.Count == 0
             ? root
-            : root.ReplaceTrivia(removals, static (_, _) => default);
+            : StripEmptyConditionalDirectivePairs(root.ReplaceTrivia(removals, static (_, _) => default));
     }
 
     private static SyntaxTriviaList GetFilePrelude(CompilationUnitSyntax root) =>

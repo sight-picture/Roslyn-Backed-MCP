@@ -2,4 +2,4 @@
 category: Fixed
 ---
 
-- **Fixed:** Workspace load/reload sets `restoreRequired` when the active `project.assets.json` records NuGet restore error logs (for example NU1201), so `restoreHint` and auto-restore routing engage after a failed restore. Closes `workspace-reload-restore-failure-not-flagged`.
+- **Fixed:** Workspace load/reload sets `restoreRequired` when the active `project.assets.json` records a NuGet restore error (for example NU1201), so `restoreHint` and auto-restore routing engage after a failed restore. A restore warning escalated to an error (NU1500-NU1999) does not set it. Closes `workspace-reload-restore-failure-not-flagged`.

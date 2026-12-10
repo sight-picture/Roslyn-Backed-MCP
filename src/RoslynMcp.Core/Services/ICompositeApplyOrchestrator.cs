@@ -13,7 +13,7 @@ namespace RoslynMcp.Core.Services;
 /// <param name="claimedWorkspaceId">The workspace id stored in the claimed record.</param>
 /// <param name="writeSet">The file path of every mutation in the claimed record.</param>
 /// <param name="ct">Cancellation token.</param>
-public delegate Task<IReadOnlyList<string>> CompositeWriteSetAdmission(
+public delegate Task CompositeWriteSetAdmission(
     string claimedWorkspaceId,
     IReadOnlyList<string> writeSet,
     CancellationToken ct);

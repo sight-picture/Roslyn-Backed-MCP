@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
@@ -611,7 +612,9 @@ internal class RestoreStalenessDetector
 
     /// <summary>
     /// NuGet records failed restore attempts (for example NU1201) in <c>project.assets.json</c>
-    /// <c>logs</c> even when other sections look structurally valid.
+    /// <c>logs</c> even when other sections look structurally valid. A restore warning escalated to an
+    /// error (NU1500-NU1999, for example an audit finding under <c>TreatWarningsAsErrors</c>) does not
+    /// count: the graph is resolved, so analysis works and restoring again cannot clear it.
     /// </summary>
     private static bool AssetsFileContainsRestoreErrorLog(JsonElement root)
     {
@@ -631,7 +634,8 @@ internal class RestoreStalenessDetector
                 continue;
             }
 
-            if (string.Equals(level.GetString(), "Error", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(level.GetString(), "Error", StringComparison.OrdinalIgnoreCase) &&
+                !IsRestoreWarningCode(entry))
             {
                 return true;
             }
@@ -639,6 +643,14 @@ internal class RestoreStalenessDetector
 
         return false;
     }
+
+    private static bool IsRestoreWarningCode(JsonElement logEntry) =>
+        logEntry.TryGetProperty("code", out var code) &&
+        code.ValueKind == JsonValueKind.String &&
+        code.GetString() is { } value &&
+        value.StartsWith("NU", StringComparison.Ordinal) &&
+        int.TryParse(value.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
+        number is >= 1500 and <= 1999;
 
     private static void AddVersion(Dictionary<string, HashSet<string>> versions, string packageId, string? version)
     {

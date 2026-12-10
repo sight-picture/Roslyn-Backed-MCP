@@ -77,7 +77,11 @@ public sealed class RestoreStalenessDetectorTests
     }
 
     [TestMethod]
-    public void IsRestoreRequired_AssetsErrorLog_ReturnsTrue()
+    [DataRow("NU1201", true)]
+    // Restore warnings escalated to errors leave the dependency graph resolved.
+    [DataRow("NU1605", false)]
+    [DataRow("NU1903", false)]
+    public void IsRestoreRequired_AssetsErrorLog_OnlyForRestoreErrors(string code, bool expected)
     {
         var project = WriteProject("RestoreErrorLog.csproj", PackageReferenceProject);
         WriteAssets(project, "Newtonsoft.Json", "13.0.3");
@@ -93,15 +97,17 @@ public sealed class RestoreStalenessDetectorTests
 
         writer.WriteStartArray("logs");
         writer.WriteStartObject();
-        writer.WriteString("code", "NU1201");
+        writer.WriteString("code", code);
         writer.WriteString("level", "Error");
-        writer.WriteString("message", "Package incompatible with project");
+        writer.WriteString("message", "Restore log entry");
         writer.WriteEndObject();
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.Flush();
+        writer.Dispose();
+        stream.Dispose();
 
-        Assert.IsTrue(new RestoreStalenessDetector().IsRestoreRequired(
+        Assert.AreEqual(expected, new RestoreStalenessDetector().IsRestoreRequired(
             project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
     }
 
