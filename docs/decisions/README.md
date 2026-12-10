@@ -2,7 +2,7 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0051 with 43 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0052 with 44 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
@@ -36,7 +36,7 @@ Numbering runs 0001 to 0051 with 43 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0036](0036-cyclic-interface-signature-refusal.md) | Refuse interface signature dependencies that would create a project-reference cycle | Accepted 2026-11-08 |
 | [0037](0037-interpolated-handler-contract-projection.md) | Preserve handler argument attributes only when source and contract calls bind the same constructors | Accepted 2026-11-08 |
 | [0038](0038-interface-preview-compilation.md) | Reject new compiler errors in final interface previews; compose extract-and-wire on one solution | Accepted 2026-11-08 |
-| [0039](0039-dotnet-11-sdk-floor.md) | Raise the source-build SDK floor to 11.0.100 for Roslyn 5.12 and MSBuild 18.x; keep `net10.0` | Accepted 2026-11-18 |
+| [0039](0039-dotnet-11-sdk-floor.md) | Raise the source-build SDK floor to 11.0.100 for Roslyn 5.12 and MSBuild 18.x; keep `net10.0` | Accepted 2026-11-18; runtime compatibility refined by 0052 |
 | [0040](0040-extensions-11-on-net10.md) | Move the Microsoft.Extensions runtime family to 11.x on `net10.0` | Accepted 2026-11-18 |
 | [0041](0041-stable-corrections-and-security-exception.md) | Corrections and minimal leaked-input removals ship in a 5.x minor; agent qualifies with wire evidence | Accepted 2026-11-20 | 
 | [0042](0042-default-on-bounded-file-log-sink.md) | Default-on bounded file log sink; `disabled` opt-out; `server_info.observability` reports the log path | Accepted 2026-11-20 |
@@ -49,3 +49,4 @@ Numbering runs 0001 to 0051 with 43 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0049](0049-cross-project-public-refusal-detail.md) | Cross-project preview refusals give corrective detail without echoing request values | Accepted 2026-12-04 |
 | [0050](0050-retire-tool-surface-consolidation.md) | Planned preview/apply tool merges retired; ADR 0009 buckets remain the rule for any future proposal | Accepted 2026-12-05 |
 | [0051](0051-modelcontextprotocol-2-4-servicing.md) | ModelContextProtocol 2.3.0 to 2.4.1 servicing, object-rooted output schemas, ADR 0007 pair amendment | Accepted 2026-12-05 |
+| [0052](0052-host-rolls-forward-to-newest-runtime.md) | The `net10.0` host rolls forward to the newest installed runtime; first MSBuild registration anchored at the workspace `global.json` | Accepted 2026-12-10 |

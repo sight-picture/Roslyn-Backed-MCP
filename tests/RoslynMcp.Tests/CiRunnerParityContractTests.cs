@@ -232,6 +232,24 @@ public sealed class CiRunnerParityContractTests
             "FullyQualifiedName=RoslynMcp.Tests.ForkNativeAdmissionTests.NativeBuildHost_LateChild_FirstMetadataAndCachedCopy_AreGuarded");
         StringAssert.Contains(floorJob, "--settings eng/ci.runsettings");
         Assert.AreEqual(1, CountOccurrences(floorJob, "dotnet test "));
+        // The test step, and only it, rolls the testhost forward to runtime 11 (restore/build keep
+        // their own runtime); the in-process roll is proven by the T1c test the filter names.
+        var testStep = GetNamedStepBlock(
+            floorJob,
+            "Load representative workspaces and exercise native fork admission at the SDK floor");
+        StringAssert.Contains(
+            testStep,
+            "        env:\n" +
+            "          DOTNET_ROLL_FORWARD: LatestMajor\n" +
+            "          ROSLYNMCP_EXPECT_RUNTIME_MAJOR: \"11\"\n");
+        Assert.AreEqual(1, CountOccurrences(floorJob, "DOTNET_ROLL_FORWARD"));
+        Assert.AreEqual(1, CountOccurrences(floorJob, "ROSLYNMCP_EXPECT_RUNTIME_MAJOR"));
+        var runtimeCheck = testStep.IndexOf("$_ -like 'Microsoft.NETCore.App 11.*'", StringComparison.Ordinal);
+        Assert.IsTrue(runtimeCheck >= 0, "The floor test step must fail closed without a runtime 11.");
+        Assert.IsLessThan(testStep.IndexOf("dotnet test ", StringComparison.Ordinal), runtimeCheck,
+            "The runtime 11 check must run before dotnet test.");
+        StringAssert.Contains(testStep,
+            "FullyQualifiedName=RoslynMcp.Tests.MsBuildRuntimeAgreementTests.FloorRuntime_RollsForwardToExpectedMajor");
         StringAssert.Contains(gate, "- sdk_floor\n");
         StringAssert.Contains(gate, "${{ needs.sdk_floor.result }}");
         StringAssert.Contains(gate, "DOCS_ONLY_OUTPUT: ${{ needs.route.outputs.docs_only }}");

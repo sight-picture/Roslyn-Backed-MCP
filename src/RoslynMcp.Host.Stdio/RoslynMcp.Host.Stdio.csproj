@@ -12,6 +12,12 @@
          `roslynmcp` on PATH) continues to work — only the package id changed. -->
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>roslynmcp</ToolCommandName>
+    <!-- Run on the newest installed .NET runtime (10 or later), as the Roslyn BuildHost already
+         does (Roslyn launches it with roll-forward LatestMajor). MSBuildLocator only offers SDKs
+         whose major is at most the running runtime's major, so on runtime 10 a net11.0 workspace
+         was evaluated in-process by SDK 10 while the BuildHost compiled it with SDK 11 (ADR 0052).
+         The TF stays net10.0. Opt-out: DOTNET_ROLL_FORWARD=Minor. -->
+    <RollForward>LatestMajor</RollForward>
     <!-- List on the NuGet MCP gallery (nuget.org ?packagetype=mcpserver, "MCP Server" tab).
          PackAsTool already stamps the DotnetTool package type; adding McpServer here makes pack
          emit BOTH <packageType name="McpServer" /> and <packageType name="DotnetTool" />, which

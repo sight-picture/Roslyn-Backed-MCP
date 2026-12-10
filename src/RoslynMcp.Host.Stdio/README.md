@@ -10,7 +10,7 @@ This package installs `roslynmcp`, a global .NET tool that runs the MCP server o
 
 ## Install
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download) or later. The server runs on the newest .NET runtime installed (10 or later); set `DOTNET_ROLL_FORWARD=Minor` to keep it on .NET 10.
 
 ```bash
 dotnet tool install -g Darylmcd.RoslynMcp
@@ -171,7 +171,7 @@ This server runs entirely on your local machine and does not transmit or store t
 
 ## Cross-platform notes
 
-Runs on Windows, macOS, and Linux wherever the .NET 10 SDK is available.
+Runs on Windows, macOS, and Linux wherever the .NET 10 SDK or a later SDK is available.
 
 - **MSBuild locator:** Uses `Microsoft.Build.Locator` to find the SDK. On Linux/macOS, ensure `dotnet` is on `PATH` or set `DOTNET_ROOT`.
 - **File watchers:** `FileSystemWatcher` reliability varies by OS and filesystem. NFS and some container-mounted volumes may not emit change events.

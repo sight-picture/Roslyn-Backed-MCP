@@ -1,10 +1,10 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
-using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Host.Stdio;
 using RoslynMcp.Host.Stdio.Diagnostics;
+using RoslynMcp.Tests.Helpers;
+using static RoslynMcp.Tests.Helpers.StdioHostLaunch;
 
 namespace RoslynMcp.Tests;
 
@@ -27,7 +27,7 @@ public sealed class McpLoggingLifecycleWireTests
         var deadSeed = SeedLogFile(logDirectory, deadChild.Id, agedStamp);
         var liveSeed = SeedLogFile(logDirectory, Environment.ProcessId, agedStamp);
 
-        await using var host = HostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: "file");
+        await using var host = StdioHostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: "file");
         var process = host.Process;
         var stdout = host.Stdout;
         var stderr = host.Stderr;
@@ -184,7 +184,7 @@ public sealed class McpLoggingLifecycleWireTests
     {
         var (stateRoot, foreignWorkingDirectory) = CreateIsolatedRoots();
         var logDirectory = Path.Combine(stateRoot, "roslyn-mcp", "logs");
-        await using var host = HostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: null);
+        await using var host = StdioHostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: null);
         var logFile = Path.Combine(logDirectory, $"roslyn-mcp-{host.Process.Id}.jsonl");
 
         try
@@ -245,7 +245,7 @@ public sealed class McpLoggingLifecycleWireTests
     {
         const string sentinel = "NOT-A-NUMBER-7f3a9c1e";
         var (stateRoot, foreignWorkingDirectory) = CreateIsolatedRoots();
-        await using var host = HostLaunch.Start(
+        await using var host = StdioHostLaunch.Start(
             stateRoot,
             foreignWorkingDirectory,
             sinkValue: null,
@@ -292,7 +292,7 @@ public sealed class McpLoggingLifecycleWireTests
     {
         var (stateRoot, foreignWorkingDirectory) = CreateIsolatedRoots();
         var logDirectory = Path.Combine(stateRoot, "roslyn-mcp", "logs");
-        await using var host = HostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: "disabled", extraEnvironment);
+        await using var host = StdioHostLaunch.Start(stateRoot, foreignWorkingDirectory, sinkValue: "disabled", extraEnvironment);
 
         try
         {
@@ -344,18 +344,6 @@ public sealed class McpLoggingLifecycleWireTests
         }
 
         return null;
-    }
-
-    private static JsonDocument ParseToolPayload(string response)
-    {
-        using var document = JsonDocument.Parse(response);
-        var text = document.RootElement
-            .GetProperty("result")
-            .GetProperty("content")[0]
-            .GetProperty("text")
-            .GetString();
-        Assert.IsNotNull(text);
-        return JsonDocument.Parse(text);
     }
 
     private static string SeedLogFile(string logDirectory, int pid, DateTime lastWriteUtc)
@@ -460,258 +448,5 @@ public sealed class McpLoggingLifecycleWireTests
         }
 
         return $"Directory: [{listing}]. Own log tail: [{tail}].";
-    }
-
-    private static bool HasResponseId(string message, int id)
-    {
-        using var document = JsonDocument.Parse(message);
-        return document.RootElement.TryGetProperty("id", out var responseId) &&
-            responseId.ValueKind == JsonValueKind.Number &&
-            responseId.GetInt32() == id;
-    }
-
-    private static async Task StopProcessAsync(Process process)
-    {
-        if (process.HasExited)
-        {
-            return;
-        }
-
-        process.StandardInput.Close();
-        try
-        {
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
-        }
-        catch (TimeoutException)
-        {
-            process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-        }
-    }
-
-    private static async Task PumpLinesAsync(StreamReader reader, CapturedLineStream destination)
-    {
-        while (await reader.ReadLineAsync() is { } line)
-        {
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                destination.Add(line);
-            }
-        }
-
-        destination.Complete();
-    }
-
-    private static async Task WriteMessageAsync(Process process, string json)
-    {
-        await process.StandardInput.WriteLineAsync(json);
-        await process.StandardInput.FlushAsync();
-    }
-
-    private static async Task<string> WaitForResponseAsync(
-        CapturedLineStream messages,
-        int id) =>
-        await messages.WaitForMatchAsync(
-            message =>
-            {
-                using var document = JsonDocument.Parse(message);
-                return document.RootElement.TryGetProperty("id", out var responseId) &&
-                    responseId.ValueKind == JsonValueKind.Number &&
-                    responseId.GetInt32() == id;
-            },
-            $"MCP response id {id}",
-            TimeSpan.FromSeconds(20));
-
-    private static async Task WaitForLineAsync(
-        CapturedLineStream lines,
-        string expectedText) =>
-        _ = await lines.WaitForMatchAsync(
-            line => line.Contains(expectedText, StringComparison.Ordinal),
-            $"stderr marker '{expectedText}'",
-            TimeSpan.FromSeconds(20));
-
-    /// <summary>
-    /// One launched production host with captured stdout/stderr. Always isolated: the state root must live
-    /// under <see cref="TestTempRoot.Current"/> and the sink variable is set or removed explicitly, so an
-    /// inherited developer value can never change a result or send logs to the real per-user directory.
-    /// </summary>
-    private sealed class HostLaunch : IAsyncDisposable
-    {
-        private readonly Task _pumps;
-
-        private HostLaunch(Process process)
-        {
-            Process = process;
-            _pumps = Task.WhenAll(
-                PumpLinesAsync(process.StandardOutput, Stdout),
-                PumpLinesAsync(process.StandardError, Stderr));
-        }
-
-        public Process Process { get; }
-
-        public CapturedLineStream Stdout { get; } = new();
-
-        public CapturedLineStream Stderr { get; } = new();
-
-        public static HostLaunch Start(
-            string stateRoot,
-            string workingDirectory,
-            string? sinkValue,
-            IReadOnlyDictionary<string, string>? extraEnvironment = null)
-        {
-            Assert.IsTrue(
-                Path.GetFullPath(stateRoot).StartsWith(Path.GetFullPath(TestTempRoot.Current), StringComparison.OrdinalIgnoreCase),
-                "A wire test must isolate XDG_STATE_HOME under the test temp root.");
-            var hostDll = typeof(HostAssemblyMarker).Assembly.Location;
-            Assert.IsTrue(File.Exists(hostDll), $"Build the host before the wire test: {hostDll}");
-            var process = new Process
-            {
-                StartInfo = new ProcessStartInfo("dotnet", $"\"{hostDll}\"")
-                {
-                    WorkingDirectory = workingDirectory,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                },
-            };
-            var environment = process.StartInfo.Environment;
-            environment["XDG_STATE_HOME"] = stateRoot;
-            if (sinkValue is null)
-            {
-                environment.Remove(ServerObservabilityOptions.EnvironmentVariableName);
-            }
-            else
-            {
-                environment[ServerObservabilityOptions.EnvironmentVariableName] = sinkValue;
-            }
-
-            foreach (var variable in new[]
-            {
-                JsonLinesRetentionOptions.MaxSegmentBytesVariable,
-                JsonLinesRetentionOptions.MaxSegmentsVariable,
-                JsonLinesRetentionOptions.RetentionDaysVariable,
-                JsonLinesRetentionOptions.MaxTotalBytesVariable,
-            })
-            {
-                environment.Remove(variable);
-            }
-
-            foreach (var (name, value) in extraEnvironment ?? new Dictionary<string, string>())
-            {
-                environment[name] = value;
-            }
-
-            Assert.IsTrue(process.Start());
-            return new HostLaunch(process);
-        }
-
-        public async Task InitializeAsync()
-        {
-            await WriteMessageAsync(
-                Process,
-                """
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"wire-test","version":"1.0"}}}
-                """);
-            await WaitForResponseAsync(Stdout, id: 1);
-            await WriteMessageAsync(
-                Process,
-                """
-                {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
-                """);
-        }
-
-        public async Task<JsonDocument> ReadServerInfoAsync(int id)
-        {
-            await WriteMessageAsync(
-                Process,
-                $$$$"""
-                {"jsonrpc":"2.0","id":{{{{id}}}},"method":"tools/call","params":{"name":"server_info","arguments":{}}}
-                """);
-            return ParseToolPayload(await WaitForResponseAsync(Stdout, id));
-        }
-
-        /// <summary>Exit code once the process exits within <paramref name="timeout"/>; null when it is still running.</summary>
-        public async Task<int?> WaitForExitAsync(TimeSpan timeout)
-        {
-            try
-            {
-                await Process.WaitForExitAsync().WaitAsync(timeout);
-            }
-            catch (TimeoutException)
-            {
-                return null;
-            }
-
-            await _pumps;
-            return Process.ExitCode;
-        }
-
-        public async Task StopAsync()
-        {
-            await StopProcessAsync(Process);
-            await _pumps;
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await StopAsync();
-            Process.Dispose();
-        }
-    }
-
-    private sealed class CapturedLineStream
-    {
-        private readonly ConcurrentQueue<string> _history = new();
-        private readonly Channel<string> _arrivals = Channel.CreateUnbounded<string>(
-            new UnboundedChannelOptions
-            {
-                SingleReader = true,
-                SingleWriter = true,
-            });
-
-        public void Add(string line)
-        {
-            _history.Enqueue(line);
-            Assert.IsTrue(_arrivals.Writer.TryWrite(line));
-        }
-
-        public void Complete() => _arrivals.Writer.TryComplete();
-
-        public string[] Snapshot() => _history.ToArray();
-
-        public async Task<string> WaitForMatchAsync(
-            Func<string, bool> predicate,
-            string description,
-            TimeSpan timeout)
-        {
-            using var timeoutSource = new CancellationTokenSource(timeout);
-            try
-            {
-                await foreach (var line in _arrivals.Reader.ReadAllAsync(timeoutSource.Token))
-                {
-                    if (predicate(line))
-                    {
-                        return line;
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
-            {
-            }
-
-            var snapshot = Snapshot();
-            var boundaryMatch = snapshot.FirstOrDefault(predicate);
-            if (boundaryMatch is not null)
-            {
-                return boundaryMatch;
-            }
-
-            Assert.Fail(
-                $"Timed out waiting for {description}. " +
-                $"Captured before the timeout boundary={string.Join(" | ", snapshot)}");
-            return string.Empty;
-        }
     }
 }

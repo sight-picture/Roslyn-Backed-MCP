@@ -9,7 +9,7 @@ Local-first MCP (Model Context Protocol) server for semantic C# analysis, naviga
 
 ## Quick Start
 
-Prerequisite: the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Prerequisite: the [.NET 10 SDK](https://dotnet.microsoft.com/download) or later. The server runs on the newest .NET runtime installed (10 or later).
 
 ### Option A — Install As A Global Tool
 
