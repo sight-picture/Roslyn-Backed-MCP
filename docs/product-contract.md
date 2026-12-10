@@ -86,8 +86,8 @@ Consumers must treat `null` as unknown and must not claim the build is current.
 
 ### Skipped projects (`WORKSPACE_FAILURE` at `Info`)
 
-A project that Roslyn cannot open because of its file extension (for example `.wixproj`, `.vcxproj`
-or `.vcxitems`) is skipped: it is not part of the loaded workspace. It appears in the workspace
+A `*proj` or `.vcxitems` project that Roslyn cannot open because of its file extension (for example
+`.wixproj` or `.vcxproj`) is skipped: it is not part of the loaded workspace. It appears in the workspace
 diagnostics as `WORKSPACE_FAILURE` at severity `Info`, with `filePath` naming the project file and
 Roslyn's message giving the reason. It is not counted as an error or a warning and does not make
 `isReady` false. It stays `Error` while a loaded project's `ProjectReference` to it is unresolved, and
