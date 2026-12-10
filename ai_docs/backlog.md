@@ -249,6 +249,7 @@
 | `move-type-to-project-consumer-namespace-repair` | Medium | — | **move_type_to_project changes the namespace and repairs no consumers** — rebind or refuse consumers that import the old namespace. [type: bug] [source: PR 2289 relocation cold review] | M | items/move-type-to-project-consumer-namespace-repair.md |
 | `prompts-get-unknown-workspace-internal-error` | Medium | — | **prompts/get reports an unknown workspaceId as a -32603 server fault** — map workspace-not-found at the shared prompt boundary to the caller-error category tools/call uses; wire test per family (identical on SDK 2.3.0/2.4.1). [source: sdk-2-4-1-wire-comparison 2026-12-05] [type: bug] | M | items/prompts-get-unknown-workspace-internal-error.md |
 | `fork-load-native-failure-diagnostic-discarded` | Medium | — | **Keep the native diagnostic when a retained-fork load fails** — the loader discards the message, so a hosted fork-reload failure could not be diagnosed. [type: bug] [source: PR 2299 CI run 47833155459] | S | items/fork-load-native-failure-diagnostic-discarded.md |
+| `rehydrate-warning-logs-exception-message` | Medium | — | **Stop writing exception messages in the evicted-workspace rehydrate warning** — log the type only, per the published observability contract; sweep other ex.Message logs. [type: bug] [source: B-P1 impl review 2026-12-10] | S | items/rehydrate-warning-logs-exception-message.md |
 
 ## Low
 
