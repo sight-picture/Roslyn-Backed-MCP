@@ -573,6 +573,7 @@
 | `project-diagnostics-file-filter-drops-workspace-entries` | Low | — | **Match workspace entries by filePath in the project_diagnostics file filter** — entries without a location, such as skipped projects, are dropped. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/project-diagnostics-file-filter-drops-workspace-entries.md |
 | `sdk-warning-severity-classifier-english-only` | Low | — | **Classify known SDK warnings independently of message language** — a non-English host reports them as errors and isReady false. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/sdk-warning-severity-classifier-english-only.md |
 | `symbol-locator-mixed-input-silently-accepted` | Low | — | BLOCKED: next major — refuses calls that now succeed (release-policy.md Rule 1). **Reject mixed or partial symbol locators** — they resolve silently by precedence although descriptions call them mutually exclusive. [type: bug] [source: mcp-surface-audit 20260924-1305] | S | items/symbol-locator-mixed-input-silently-accepted.md |
+| `composite-revalidation-canonical-path-toctou` | Low | — | **Close the link-swap window between the physical-path check and the write** on composite and preview-store applies; resolving paths before the guard is not a fix (it writes through links). [type: bug] [source: PR 1997 cold review follow-up 5] | S | items/composite-revalidation-canonical-path-toctou.md |
 
 ## Defer
 

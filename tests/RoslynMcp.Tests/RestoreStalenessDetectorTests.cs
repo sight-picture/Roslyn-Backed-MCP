@@ -81,6 +81,9 @@ public sealed class RestoreStalenessDetectorTests
     // Restore warnings escalated to errors leave the dependency graph resolved.
     [DataRow("NU1605", false)]
     [DataRow("NU1903", false)]
+    // Package-signing codes are split: some are errors in their own right, the rest are warnings.
+    [DataRow("NU3004", true)]
+    [DataRow("NU3018", false)]
     public void IsRestoreRequired_AssetsErrorLog_OnlyForRestoreErrors(string code, bool expected)
     {
         var project = WriteProject("RestoreErrorLog.csproj", PackageReferenceProject);

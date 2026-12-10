@@ -613,8 +613,8 @@ internal class RestoreStalenessDetector
     /// <summary>
     /// NuGet records failed restore attempts (for example NU1201) in <c>project.assets.json</c>
     /// <c>logs</c> even when other sections look structurally valid. A restore warning escalated to an
-    /// error (NU1500-NU1999, for example an audit finding under <c>TreatWarningsAsErrors</c>) does not
-    /// count: the graph is resolved, so analysis works and restoring again cannot clear it.
+    /// error (an audit finding under <c>TreatWarningsAsErrors</c>, for example) does not count: restoring
+    /// again cannot clear it, and an audit or version warning leaves the graph resolved.
     /// </summary>
     private static bool AssetsFileContainsRestoreErrorLog(JsonElement root)
     {
@@ -650,7 +650,10 @@ internal class RestoreStalenessDetector
         code.GetString() is { } value &&
         value.StartsWith("NU", StringComparison.Ordinal) &&
         int.TryParse(value.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
-        number is >= 1500 and <= 1999;
+        // NuGet's warning codes: restore (NU1500-NU1999) and package signing (NU3000-NU3099 but for
+        // the five signing errors).
+        number is (>= 1500 and <= 1999) or
+            (>= 3000 and <= 3099 and not (3001 or 3004 or 3005 or 3008 or 3034));
 
     private static void AddVersion(Dictionary<string, HashSet<string>> versions, string packageId, string? version)
     {
