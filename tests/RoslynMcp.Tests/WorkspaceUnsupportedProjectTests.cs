@@ -138,7 +138,7 @@ public sealed class WorkspaceUnsupportedProjectTests : IsolatedWorkspaceTestBase
         Assert.IsNull(other);
     }
 
-    private static WorkspaceSessionLoader CreateAdmittedLoader() => new()
+    internal static WorkspaceSessionLoader CreateAdmittedLoader() => new()
     {
         AdmissionFactoryForTesting = _ => ValueTask.FromResult<IWorkspaceAdmissionLifetime?>(
             new WorkspaceOwnedResourceCleanupTests.FakeAdmissionLifetime()),

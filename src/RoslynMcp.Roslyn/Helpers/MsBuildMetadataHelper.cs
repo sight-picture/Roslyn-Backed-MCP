@@ -110,9 +110,9 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// The one MSBuild project collection for a single <c>BuildLoadProjection</c> call.
-    /// The projection creates it and passes it to the reads it makes. Another projection,
-    /// including one running at the same time, creates its own. Disposal unloads every
+    /// One MSBuild project collection, for one set of global properties, for the reads of a single
+    /// operation (a <c>BuildLoadProjection</c> call or one load's restore-warning pass). Another
+    /// operation, including one running at the same time, creates its own. Disposal unloads every
     /// project loaded into it.
     /// </summary>
     internal sealed class SharedEvaluation : IDisposable
