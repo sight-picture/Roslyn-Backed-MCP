@@ -35,9 +35,13 @@ public sealed class DisambiguationResponsePagerTests
             Assert.IsTrue(Encoding.UTF8.GetByteCount(json) <= budget);
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            Assert.AreEqual(total, root.GetProperty("totalCandidateCount").GetInt32());
+            Assert.AreEqual(total, root.GetProperty("count").GetInt32());
             Assert.AreEqual(offset, root.GetProperty("candidateOffset").GetInt32());
-            Assert.IsTrue(root.GetProperty("count").GetInt32() > 0);
+            var pageSize = root.GetProperty("candidates").GetArrayLength();
+            Assert.IsTrue(pageSize > 0);
+            Assert.AreEqual(
+                root.GetProperty("hasMore").GetBoolean(),
+                root.GetProperty("note").GetString()!.Contains("nextCandidateOffset", StringComparison.Ordinal));
             foreach (var candidate in root.GetProperty("candidates").EnumerateArray())
             {
                 Assert.IsTrue(seenHandles.Add(candidate.GetProperty("symbolHandle").GetString()!));
@@ -51,13 +55,32 @@ public sealed class DisambiguationResponsePagerTests
             }
 
             var next = root.GetProperty("nextCandidateOffset").GetInt32();
-            Assert.AreEqual(offset + root.GetProperty("count").GetInt32(), next);
+            Assert.AreEqual(offset + pageSize, next);
             offset = next;
             Assert.IsTrue(pageCount <= total, "Continuation must always make progress.");
         } while (true);
 
         Assert.AreEqual(total, seenHandles.Count);
         Assert.IsTrue(pageCount > 1, "The byte ceiling must split the candidate list across pages.");
+    }
+
+    [TestMethod]
+    public void Page_CompleteSetKeepsTheReleasedCountAndNote()
+    {
+        var candidates = new List<JsonObject>
+        {
+            new() { ["label"] = "A", ["symbolHandle"] = "a", ["kind"] = "Method" },
+            new() { ["label"] = "B", ["symbolHandle"] = "b", ["kind"] = "Method" },
+        };
+
+        using var document = JsonDocument.Parse(new DisambiguationResponsePager().Page("Sample.Type.Member", candidates, 0));
+        var root = document.RootElement;
+        Assert.AreEqual(2, root.GetProperty("count").GetInt32());
+        Assert.AreEqual(2, root.GetProperty("candidates").GetArrayLength());
+        Assert.IsFalse(root.GetProperty("hasMore").GetBoolean());
+        Assert.AreEqual(
+            "Metadata name resolved to multiple symbols. Re-call this tool with the chosen 'symbolHandle'.",
+            root.GetProperty("note").GetString());
     }
 
     [TestMethod]

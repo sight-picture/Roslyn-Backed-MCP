@@ -12,5 +12,5 @@ internal static class CompositeAdmission
     /// sanctioned-root boundary (the boundary itself is covered through <c>OrchestrationTools</c>).
     /// </summary>
     public static readonly CompositeRedemptionAdmission AdmitAll =
-        new(null, static (_, writeSet, _) => Task.FromResult<IReadOnlyList<string>>(writeSet));
+        new(null, static (_, _, _) => Task.CompletedTask);
 }

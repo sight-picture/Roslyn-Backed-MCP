@@ -255,6 +255,7 @@
 | `rehydrate-warning-logs-exception-message` | Medium | — | **Stop writing exception messages in the evicted-workspace rehydrate warning** — log the type only, per the published observability contract; sweep other ex.Message logs. [type: bug] [source: B-P1 impl review 2026-12-10] | S | items/rehydrate-warning-logs-exception-message.md |
 | `workspace-resource-read-unresolved-sdk-diagnostic` | Medium | — | **Report the unresolved SDK on workspace resource reads** — a stale auto-reload that fails on a global.json pin returns a generic protocol error. [type: bug] [source: PR 2307 follow-up, operator 2026-12-09] | S | items/workspace-resource-read-unresolved-sdk-diagnostic.md |
 | `apphost-without-dotnet-on-path-fails-load` | Medium | — | **Load workspaces when the apphost has no dotnet on PATH or DOTNET_ROOT** — every workspace_load fails generically despite installed SDKs. [type: bug] [source: PR 2314 review 2026-12-10] | S | items/apphost-without-dotnet-on-path-fails-load.md |
+| `move-type-drops-disabled-using-from-source` | Medium | — | **Keep a disabled conditional `using` in the source file when its first type moves** — the inactive block is leading trivia of that type, so it leaves with it and other configurations stop compiling. [type: bug] [source: 5.4.0 pre-release review 2026-12-10] | S | items/move-type-drops-disabled-using-from-source.md |
 
 ## Low
 
@@ -571,6 +572,8 @@
 | `workspace-load-non-csharp-projects-silently-ready` | Low | — | **Name VB and F# projects as skipped on workspace load** — they load with no diagnostic, report ready, and compile_check then fails. [type: bug] [source: skipped-project remediation 2026-12-10] | M | items/workspace-load-non-csharp-projects-silently-ready.md |
 | `project-diagnostics-file-filter-drops-workspace-entries` | Low | — | **Match workspace entries by filePath in the project_diagnostics file filter** — entries without a location, such as skipped projects, are dropped. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/project-diagnostics-file-filter-drops-workspace-entries.md |
 | `sdk-warning-severity-classifier-english-only` | Low | — | **Classify known SDK warnings independently of message language** — a non-English host reports them as errors and isReady false. [type: bug] [source: skipped-project remediation 2026-12-10] | S | items/sdk-warning-severity-classifier-english-only.md |
+| `symbol-locator-mixed-input-silently-accepted` | Low | — | BLOCKED: next major — refuses calls that now succeed (release-policy.md Rule 1). **Reject mixed or partial symbol locators** — they resolve silently by precedence although descriptions call them mutually exclusive. [type: bug] [source: mcp-surface-audit 20260924-1305] | S | items/symbol-locator-mixed-input-silently-accepted.md |
+| `composite-revalidation-canonical-path-toctou` | Low | — | **Close the link-swap window between the physical-path check and the write** on composite and preview-store applies; resolving paths before the guard is not a fix (it writes through links). [type: bug] [source: PR 1997 cold review follow-up 5] | S | items/composite-revalidation-canonical-path-toctou.md |
 
 ## Defer
 

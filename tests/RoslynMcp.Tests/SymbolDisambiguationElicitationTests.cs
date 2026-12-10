@@ -123,7 +123,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
             return;
         }
 
-        Assert.IsTrue(doc.RootElement.GetProperty("totalCandidateCount").GetInt32() >= 2,
+        Assert.IsTrue(doc.RootElement.GetProperty("count").GetInt32() >= 2,
             "Opt-in against a non-capable client must still return the >= 2-candidate list envelope.");
         Assert.AreEqual("System.String.Format",
             doc.RootElement.GetProperty("metadataName").GetString(),
@@ -496,7 +496,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
             return;
         }
 
-        Assert.IsTrue(doc.RootElement.GetProperty("totalCandidateCount").GetInt32() >= 2,
+        Assert.IsTrue(doc.RootElement.GetProperty("count").GetInt32() >= 2,
             "Disambiguation envelope must declare >= 2 candidates.");
         Assert.AreEqual("System.String.Format",
             doc.RootElement.GetProperty("metadataName").GetString(),
@@ -557,7 +557,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             Assert.IsTrue(root.GetProperty("ambiguous").GetBoolean());
-            var total = root.GetProperty("totalCandidateCount").GetInt32();
+            var total = root.GetProperty("count").GetInt32();
             if (totalCandidateCount < 0)
                 totalCandidateCount = total;
             else

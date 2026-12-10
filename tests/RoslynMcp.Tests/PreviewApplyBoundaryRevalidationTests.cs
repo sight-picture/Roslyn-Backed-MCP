@@ -850,7 +850,9 @@ public sealed class PreviewApplyBoundaryRevalidationTests
     }
 
     [TestMethod]
-    public async Task ApplyComposite_PassesCanonicalLinkResolvedTarget_BeforeWrite()
+    [DataRow(CompositeFileMutationMode.Edit)]
+    [DataRow(CompositeFileMutationMode.Delete)]
+    public async Task ApplyComposite_RefusesAWriteThroughADirectoryLink(CompositeFileMutationMode mode)
     {
         var testRoot = Path.Combine(TestTempRoot.Current, "rmcp-composite-canonical-" + Guid.NewGuid().ToString("N"));
         var sanctionedRoot = Path.Combine(testRoot, "sanctioned");
@@ -881,14 +883,14 @@ public sealed class PreviewApplyBoundaryRevalidationTests
                 WorkspaceId,
                 1,
                 "link composite",
-                [new CompositeFileMutation(clientSuppliedPath, "// updated via canonical remap", CompositeFileMutationMode.Edit)]);
+                [new CompositeFileMutation(clientSuppliedPath, "// updated through the link", mode)]);
             var orchestrator = new CompositeApplyOrchestrator(_workspace, store);
 
             var result = await OrchestrationTools.ApplyComposite(
                 new FakeGate(), orchestrator, store, token, CancellationToken.None);
 
-            StringAssert.Contains(result, "\"success\": true");
-            Assert.AreEqual("// updated via canonical remap", File.ReadAllText(realFile));
+            StringAssert.Contains(result, "\"success\": false");
+            Assert.AreEqual("// target", File.ReadAllText(realFile));
         }
         finally
         {

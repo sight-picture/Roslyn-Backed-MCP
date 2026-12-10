@@ -56,8 +56,7 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
             return new ApplyResultDto(false, [], "Preview token is invalid, expired, or stale because the workspace changed since the preview was generated. Please create a new preview.");
         }
 
-        var (workspaceId, _, _, mutationList) = entry.Value;
-        var mutations = mutationList.ToList();
+        var (workspaceId, _, _, mutations) = entry.Value;
         // composite-redemption-admission-boundary: a token bound to a session this host never
         // admitted (a persisted record redeemed by a different host, or a closed session) is refused
         // BEFORE undo capture or the first write. The reload in CompleteApplyAsync used to be the
@@ -79,21 +78,7 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         // The caller's admission runs on the CLAIMED entry — the mutations about to be written — not on
         // an earlier peek: a persisted record can be swapped between the two. A refusal throws here,
         // before undo capture or any write, and propagates (it is not an I/O failure).
-        var canonicalWriteSet = await admission.AdmitWriteSet(
-            workspaceId,
-            mutations.Select(m => m.FilePath).ToArray(),
-            ct).ConfigureAwait(false);
-        if (canonicalWriteSet.Count != mutations.Count)
-        {
-            throw new InvalidOperationException(
-                "Composite write-set admission returned a canonical path count that does not match the claimed mutations.");
-        }
-
-        for (var i = 0; i < mutations.Count; i++)
-        {
-            if (!string.Equals(mutations[i].FilePath, canonicalWriteSet[i], StringComparison.Ordinal))
-                mutations[i] = mutations[i] with { FilePath = canonicalWriteSet[i]! };
-        }
+        await admission.AdmitWriteSet(workspaceId, mutations.Select(m => m.FilePath).ToArray(), ct).ConfigureAwait(false);
 
         var appliedFiles = new List<string>();
         var publishingCreates = false;

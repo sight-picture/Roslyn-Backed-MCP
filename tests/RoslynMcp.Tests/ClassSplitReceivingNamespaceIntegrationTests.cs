@@ -74,11 +74,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
             ["Move"], Path.GetFileName(destination), CancellationToken.None);
         Assert.IsFalse(File.Exists(destination));
         var admission = new CompositeRedemptionAdmission(workspace.WorkspaceId,
-            async (_, writeSet, ct) =>
-            {
-                await File.WriteAllTextAsync(destination, concurrent, ct).ConfigureAwait(false);
-                return writeSet;
-            });
+            (_, _, ct) => File.WriteAllTextAsync(destination, concurrent, ct));
         var result = await new CompositeApplyOrchestrator(WorkspaceManager, store)
             .ApplyCompositeAsync(preview.PreviewToken, admission, CancellationToken.None);
 

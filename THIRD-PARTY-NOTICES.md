@@ -14,13 +14,13 @@ Roslyn-Backed MCP Server uses the following open-source packages. Versions come 
 | Microsoft.CodeAnalysis.CSharp.Workspaces | 5.12.0 | MIT | https://github.com/dotnet/roslyn |
 | Microsoft.CodeAnalysis.Features | 5.12.0 | MIT | https://github.com/dotnet/roslyn |
 | Microsoft.CodeAnalysis.Workspaces.MSBuild | 5.12.0 | MIT | https://github.com/dotnet/roslyn |
-| Microsoft.Extensions.Hosting | 11.0.0 | MIT | https://github.com/dotnet/runtime |
-| Microsoft.Extensions.Http | 11.0.0 | MIT | https://github.com/dotnet/runtime |
-| Microsoft.Extensions.Logging | 11.0.0 | MIT | https://github.com/dotnet/runtime |
-| Microsoft.Extensions.Logging.Console | 11.0.0 | MIT | https://github.com/dotnet/runtime |
+| Microsoft.Extensions.Hosting | 11.0.1 | MIT | https://github.com/dotnet/runtime |
+| Microsoft.Extensions.Http | 11.0.1 | MIT | https://github.com/dotnet/runtime |
+| Microsoft.Extensions.Logging | 11.0.1 | MIT | https://github.com/dotnet/runtime |
+| Microsoft.Extensions.Logging.Console | 11.0.1 | MIT | https://github.com/dotnet/runtime |
 | ModelContextProtocol | 2.4.1 | Apache-2.0 | https://github.com/modelcontextprotocol/csharp-sdk |
 | Nito.AsyncEx | 5.1.2 | MIT | https://github.com/StephenCleary/AsyncEx |
-| System.Security.Cryptography.Xml | 11.0.0 | MIT | https://github.com/dotnet/runtime |
+| System.Security.Cryptography.Xml | 11.0.1 | MIT | https://github.com/dotnet/runtime |
 
 ## Build-Time Dependencies
 
