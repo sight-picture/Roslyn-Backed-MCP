@@ -77,5 +77,30 @@ public sealed class MsBuildUnavailableDiagnosticTests
         }
     }
 
+    [TestMethod]
+    public void AttachIfNoUsableSdk_WithAnSdkPathThatCannotBeEnumerated_AddsNothing()
+    {
+        var dotnetRoot = Path.Combine(TestTempRoot.Current, nameof(MsBuildUnavailableDiagnosticTests), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dotnetRoot);
+        var sdk = Path.Combine(dotnetRoot, "sdk");
+        // Off Windows a file in place of the directory reads as "not found", so a link to itself stands in.
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(sdk, "not a directory");
+        }
+        else
+        {
+            File.CreateSymbolicLink(sdk, sdk);
+        }
+
+        // The case under test is a read error, not a missing directory.
+        Assert.ThrowsExactly<IOException>(() => Directory.EnumerateDirectories(sdk).ToArray());
+        var failure = new InvalidOperationException("selection failed");
+
+        MsBuildUnavailableDiagnostic.AttachIfNoUsableSdk(failure, dotnetRoot);
+
+        Assert.IsNull(MsBuildUnavailableDiagnostic.From(failure));
+    }
+
     private static string[] Split(string names) => names.Split(',', StringSplitOptions.RemoveEmptyEntries);
 }
