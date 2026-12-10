@@ -82,7 +82,9 @@ SDK 11 while the BuildHost honours the pin.
   working directory was elsewhere. Release-policy Rule 1 calls a changed error category major;
   the ruling treats this as converging two envelopes for one failure onto the released shape.
   Wire evidence: `MsBuildRuntimeAgreementTests.FirstLoad_UnresolvablePin_KeepsUnresolvedSdkEnvelope`
-  (spawned host, both working directories) and the two-era `WorkspaceUnresolvedSdkWireTests`.
+  covers this first-load path with a spawned host from both working directories, in the 2026-07-28
+  request-scoped era only. `WorkspaceUnresolvedSdkWireTests` covers the same envelope on both
+  protocol eras, but in-process, where MSBuild is already registered, so it does not reach this path.
 
 ## Consumer migration
 
@@ -105,11 +107,11 @@ SDK 11 while the BuildHost honours the pin.
 
 | Residual | Tracking |
 |---|---|
-| Single-target projects only: the `net11.0` instance of a `net10.0;net11.0` project still compiles at C# 14 in the workspace while `dotnet build` uses C# 15. Both hosts behave the same. | Proposed row `multitarget-net11-instance-compiles-at-csharp14` |
-| Registration is process-wide and anchored at the **first** loaded workspace. A later workspace whose `global.json` pins a different SDK is evaluated in-process with the first workspace's SDK while its BuildHost honours its own pin. | Proposed row `msbuild-registration-process-wide-vs-workspace-globaljson` |
+| Single-target projects only: the `net11.0` instance of a `net10.0;net11.0` project still compiles at C# 14 in the workspace while `dotnet build` uses C# 15. Both hosts behave the same. | Row `multitarget-net11-instance-compiles-at-csharp14` |
+| Registration is process-wide and anchored at the **first** loaded workspace. A later workspace whose `global.json` pins a different SDK is evaluated in-process with the first workspace's SDK while its BuildHost honours its own pin. | Row `msbuild-registration-process-wide-vs-workspace-globaljson` |
 | Under `DOTNET_ROLL_FORWARD=Minor`, a workspace pinned to SDK 11 is evaluated in-process with SDK 10 (C# 14) while the BuildHost compiles with SDK 11 (C# 15). Silent; the opt-out's documented cost. | None (accepted) |
 | A runtime with no usable SDK still fails `workspace_load` with the generic `InvalidOperation`. | Row `msbuild-unavailable-error-field` |
-| The Docker image's runtime stage is still `sdk:10.0`, so `net11.0` workspaces cannot restore or build in the container. Moving it to `sdk:11.0` needs this ADR's roll-forward (that image has no .NET 10 runtime). | Proposed row `docker-runtime-sdk-11` |
+| The Docker image's runtime stage is still `sdk:10.0`, so `net11.0` workspaces cannot restore or build in the container. Moving it to `sdk:11.0` needs this ADR's roll-forward (that image has no .NET 10 runtime). | Row `docker-runtime-sdk-11` |
 | The server can run on GA majors not yet tested (12 and later; prereleases are excluded by `LatestMajor`). | Opt-out above |
 | A rolled-forward runtime may lose part of the ReadyToRun cold-start benefit. Measured on a non-ReadyToRun build: `initialize` median 399 ms on runtime 11 vs 512 ms on runtime 10. The published ReadyToRun build was not measured. | None |
 

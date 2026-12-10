@@ -4,7 +4,7 @@
 
 ## Overview
 
-- **Runtime:** C# / .NET 10, Roslyn 5.x, stdio MCP host (`PackAsTool` global tool + Claude Code plugin)
+- **Runtime:** C# / `net10.0` target, rolls forward to the newest installed GA runtime (ADR 0052), Roslyn 5.x, stdio MCP host (`PackAsTool` global tool + Claude Code plugin)
 - **Shape:** Layered — Host (transport + tools) → Roslyn (semantic services) → Core (DTOs/contracts)
 
 ## Entry points

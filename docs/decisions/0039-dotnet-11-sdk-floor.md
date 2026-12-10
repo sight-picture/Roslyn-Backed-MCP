@@ -4,7 +4,7 @@
 - **Deciders:** repository maintainers
 - **Scope:** `global.json` SDK floor, the Roslyn API family, the `Microsoft.Build*` compile family, CI SDK lanes
 - **Supersedes:** nothing
-- **Superseded by:** nothing (ADR 0040 decides the Extensions family)
+- **Superseded by:** nothing (ADR 0040 decides the Extensions family); the Compatibility row "needs only .NET 10" is amended by [ADR 0052](0052-host-rolls-forward-to-newest-runtime.md): the host runs on .NET 10 or the newest later GA runtime installed
 
 ## Context
 

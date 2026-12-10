@@ -50,7 +50,8 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
             new EventId(LogEvents.CommandProcessCompleted, LogEvents.CommandProcessCompletedName),
             "dotnet process boundary: verb={Verb} targetKind={TargetKind} outcome={Outcome} exitCode={ExitCode} durationMs={DurationMs}");
 
-    // Exported process-wide by MSBuildLocator.RegisterDefaults and by `dotnet test`; see CreateStartInfo.
+    // Exported process-wide by MSBuildLocator registration (RegisterInstance, RegisterDefaults) and by
+    // `dotnet test`; see CreateStartInfo.
     private static readonly string[] InheritedMsBuildLocationVariables =
     [
         "MSBUILD_EXE_PATH",
@@ -240,9 +241,10 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
         // from the runner's perspective, so node reuse buys nothing here.
         startInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
 
-        // MSBuildLocator.RegisterDefaults (and `dotnet test`) export these three variables into
-        // this process, pinning MSBuild to the SDK the server itself selected. A child `dotnet`
-        // resolves its own SDK from the working directory's global.json, and when that differs
+        // MSBuildLocator registration (MsBuildInitializer's RegisterInstance or RegisterDefaults) and
+        // `dotnet test` export these three variables into this process, pinning MSBuild to the SDK the
+        // server itself selected. A child `dotnet` resolves its own SDK from the working directory's
+        // global.json, and when that differs
         // (an image carrying a newer SDK, a workspace outside the server's global.json) the child
         // host is one MSBuild version while the inherited MSBUILD_EXE_PATH launches worker nodes
         // from another: every node handshake fails and the build ends "FAILED" with 0 errors.
