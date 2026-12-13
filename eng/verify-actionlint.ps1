@@ -279,7 +279,12 @@ else {
         $primaryError = $_.Exception.Message
         try {
             if ($FailApiDownloadForTest) { throw 'simulated API asset failure' }
-            Invoke-WebRequest -Uri $apiAssetUrl -Headers @{ Accept = 'application/octet-stream' } -OutFile $archivePath -UseBasicParsing
+            # Unauthenticated api.github.com calls share a 60/hour per-IP budget that hosted runners
+            # exhaust (403 rate limit exceeded); send the ambient token when CI provides one.
+            $apiHeaders = @{ Accept = 'application/octet-stream' }
+            $apiToken = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
+            if ($apiToken) { $apiHeaders['Authorization'] = "Bearer $apiToken" }
+            Invoke-WebRequest -Uri $apiAssetUrl -Headers $apiHeaders -OutFile $archivePath -UseBasicParsing
             $archiveSourceUrl = $apiAssetUrl
         }
         catch {
