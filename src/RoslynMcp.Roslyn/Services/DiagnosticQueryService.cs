@@ -192,7 +192,7 @@ internal sealed class DiagnosticQueryService
         var matchingFile = canonicalFilter is null
             ? rawWorkspace
             : rawWorkspace.Where(diagnostic =>
-                    diagnostic.Location?.FilePath is { } diagnosticPath
+                    (diagnostic.Location?.FilePath ?? diagnostic.FilePath) is { } diagnosticPath
                     && string.Equals(
                         PhysicalPathResolver.Resolve(diagnosticPath),
                         canonicalFilter,
