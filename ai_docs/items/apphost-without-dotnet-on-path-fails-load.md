@@ -1,6 +1,6 @@
 # apphost-without-dotnet-on-path-fails-load — An executable launch with no dotnet on PATH and no DOTNET_ROOT fails every workspace_load
 
-**row:** `apphost-without-dotnet-on-path-fails-load` · **pri:** `Medium` · **size:** `S` · **verified:** `a2bec1970f0a5b84f0785660e779ae10d67a71db`
+**row:** `apphost-without-dotnet-on-path-fails-load` · **pri:** `Medium` · **size:** `M` · **verified:** `a2bec1970f0a5b84f0785660e779ae10d67a71db`
 
 ## Anchors
 

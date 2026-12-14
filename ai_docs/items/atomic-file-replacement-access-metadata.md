@@ -1,16 +1,16 @@
 # atomic-file-replacement-access-metadata — Preserve DACL and Unix mode on atomic file replacement
 
-**row:** `atomic-file-replacement-access-metadata` · **pri:** `Medium` · **size:** `M`
+**row:** `atomic-file-replacement-access-metadata` · **pri:** `Medium` · **size:** `L`
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs:277`
-- `src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs:201`
-- `src/RoslynMcp.Roslyn/Services/EditService.cs:875`
+- `src/RoslynMcp.Roslyn/Services/AtomicFileWriter.cs:296`
+- `src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs:202`
+- `src/RoslynMcp.Roslyn/Services/EditService.cs:871`
 - `src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:579`
-- `src/RoslynMcp.Roslyn/Services/UndoService.cs:617`
-- `src/RoslynMcp.Roslyn/Services/UndoService.cs:625`
-- `src/RoslynMcp.Roslyn/Services/UndoService.cs:1070`
+- `src/RoslynMcp.Roslyn/Services/UndoService.cs:659`
+- `src/RoslynMcp.Roslyn/Services/UndoService.cs:667`
+- `src/RoslynMcp.Roslyn/Services/UndoService.cs:1126`
 
 ## Acceptance
 
@@ -30,6 +30,10 @@
   6. `UndoService.cs:1070` — revert-last-apply disk write.
 - **Out of scope:** `CompositeApplyOrchestrator.cs:191` (`CreateAllTextAsync`) creates a new file; creation metadata is not this defect.
 - **Related, distinct work:** PR #2231 (`WriteGuardedReplacementAsync` with explicit `access`) is guarded rollback compensation, pending merge status on #2231; it is not one of the six unguarded sites above and is out of this row's acceptance scope.
+
+## Context
+
+The shared replacement helper and its six unguarded callers in four services form one metadata-preservation boundary. Verify the caller set together. Keep create-only and guarded compensation policies distinct.
 
 ## Notes
 

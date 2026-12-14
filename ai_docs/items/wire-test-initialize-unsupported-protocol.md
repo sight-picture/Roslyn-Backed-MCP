@@ -1,11 +1,11 @@
 # wire-test-initialize-unsupported-protocol — Spawned-host wire tests send an initialize the server rejects and ignore the error
 
-**row:** `wire-test-initialize-unsupported-protocol` · **pri:** `Medium` · **size:** `S` · **verified:** `06f573278f595bad894c1b205b42df806fd3748e`
+**row:** `wire-test-initialize-unsupported-protocol` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
 - `tests/RoslynMcp.Tests/McpLoggingLifecycleWireTests.cs:54` — `initialize` with `protocolVersion` 2026-07-28.
-- `tests/RoslynMcp.Tests/McpLoggingLifecycleWireTests.cs:610-615` — `InitializeAsync` sends the same request and never checks the response.
+- `tests/RoslynMcp.Tests/Helpers/StdioHostLaunch.cs:134-141` — `InitializeAsync` sends the same request and never checks the response.
 
 ## Acceptance
 
