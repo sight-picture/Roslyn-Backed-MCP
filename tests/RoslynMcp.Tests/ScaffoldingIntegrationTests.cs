@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Diagnostics;
@@ -908,7 +910,10 @@ public class HiddenBehavior
     }
 
     [TestMethod]
-    public async Task Scaffold_Test_Internal_Target_Without_InternalsVisibleTo_Emits_Warning_And_Placeholder()
+    [DataRow("auto")]
+    [DataRow("xunit")]
+    [DataRow("nunit")]
+    public async Task Scaffold_Test_Internal_Target_Without_InternalsVisibleTo_Emits_Warning_And_Placeholder(string framework)
     {
         // scaffold-test-internal-target-accessibility regression: internal target types in an
         // assembly that does NOT grant InternalsVisibleTo to the test project would previously
@@ -930,7 +935,7 @@ internal sealed class InternalGate
 
         var preview = await Services.ScaffoldingService.PreviewScaffoldTestAsync(
             workspace.WorkspaceId,
-            new ScaffoldTestDto("SampleLib.Tests", "InternalGate", "Open", ReferenceTestFile: string.Empty),
+            new ScaffoldTestDto("SampleLib.Tests", "InternalGate", "Open", framework, ReferenceTestFile: string.Empty),
             CancellationToken.None);
 
         Assert.IsNotNull(preview.Warnings, "Inaccessible internal target should produce a warning.");
@@ -951,7 +956,11 @@ internal sealed class InternalGate
         Assert.IsFalse(
             contents.Contains("subject.Open"),
             "Inaccessible internal target should NOT emit a direct `subject.Method()` call.");
-        StringAssert.Contains(contents, "Assert.Inconclusive(");
+        StringAssert.Contains(contents, framework == "xunit" ? "Assert.Fail(" : "Assert.Inconclusive(");
+        StringAssert.Contains(contents, "is non-applicable: target is not accessible from this test assembly");
+        Assert.AreEqual(1, contents.Split("Assert.", StringSplitOptions.None).Length - 1, contents);
+        if (framework == "xunit")
+            StringAssert.Contains(contents, "[Fact]");
         StringAssert.Contains(contents, "is not visible to this test assembly");
     }
 
@@ -1226,6 +1235,96 @@ public class PlaywrightFlowTests
         // Sanity: the scaffold should still produce a valid class for AnimalService.
         StringAssert.Contains(contents, "public class AnimalServiceGeneratedTests",
             "Scaffold class declaration should be emitted normally despite sibling carry being trimmed.");
+    }
+
+    [TestMethod]
+    [DataRow("auto")]
+    [DataRow("xunit")]
+    [DataRow("nunit")]
+    public async Task Scaffold_Test_Batch_Static_Placeholders_Do_Not_Report_A_Passing_Test(string framework)
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Utilities.cs"), """
+            namespace SampleLib;
+            public static class Utilities { public static int Answer() => 42; }
+            public static class Limits { public const int Max = 10; }
+            """, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTestBatchAsync(
+            workspace.WorkspaceId,
+            new ScaffoldTestBatchDto("SampleLib.Tests",
+                [new ScaffoldTestBatchTargetDto("Utilities", "Answer"), new ScaffoldTestBatchTargetDto("Limits", null)],
+                framework),
+            CancellationToken.None);
+        var applied = await Services.RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applied.Success, applied.Error);
+
+        var methodPath = workspace.GetPath("SampleLib.Tests", "UtilitiesGeneratedTests.cs");
+        var constantsPath = workspace.GetPath("SampleLib.Tests", "LimitsGeneratedTests.cs");
+        var method = await File.ReadAllTextAsync(methodPath, CancellationToken.None);
+        var constants = await File.ReadAllTextAsync(constantsPath, CancellationToken.None);
+        if (framework == "auto")
+            await AssertAnalyzerCleanAsync(workspace.WorkspaceId, (methodPath, method), (constantsPath, constants));
+        StringAssert.Contains(method, "_ = Utilities.Answer();");
+        StringAssert.Contains(constants, "No target method specified.");
+        AssertStaticPlaceholder(method, framework);
+        AssertStaticPlaceholder(constants, framework);
+    }
+
+    private static void AssertStaticPlaceholder(string contents, string framework)
+    {
+        Assert.IsFalse(contents.Contains("var subject ="), contents);
+        if (framework == "xunit")
+        {
+            StringAssert.Contains(contents, "[Fact(Skip = \"Replace this placeholder with an assertion.\")]");
+            Assert.IsFalse(contents.Contains("Assert."), contents);
+            return;
+        }
+
+        StringAssert.Contains(contents, framework == "nunit" ? "[Test]" : "[TestMethod]");
+        StringAssert.Contains(contents, "Assert.Inconclusive(\"Replace this placeholder with an assertion.\");");
+        Assert.AreEqual(1, contents.Split("Assert.", StringSplitOptions.None).Length - 1, contents);
+    }
+
+    private async Task AssertAnalyzerCleanAsync(string workspaceId, params (string Path, string Contents)[] files)
+    {
+        const string rule = "MSTEST0032";
+        var project = Services.WorkspaceManager.GetCurrentSolution(workspaceId)
+            .Projects.Single(p => p.Name == "SampleLib.Tests");
+        foreach (var (path, contents) in files)
+        {
+            var text = SourceText.From(contents);
+            var existing = project.Documents.SingleOrDefault(d => d.FilePath == path);
+            project = (existing is null
+                ? project.AddDocument(Path.GetFileName(path), text, filePath: path)
+                : existing.WithText(text)).Project;
+        }
+
+        var compilation = await project.GetCompilationAsync(CancellationToken.None);
+        Assert.IsNotNull(compilation);
+        foreach (var (path, contents) in files)
+            Assert.AreEqual(contents, compilation.SyntaxTrees.Single(t => t.FilePath == path).GetText().ToString());
+
+        var analyzers = project.AnalyzerReferences
+            .Single(r => Path.GetFileName(r.FullPath) == "MSTest.Analyzers.dll")
+            .GetAnalyzers(LanguageNames.CSharp);
+        Assert.IsTrue(analyzers.Any(a => a.SupportedDiagnostics.Any(d => d.Id == rule)));
+        var options = compilation.Options;
+        compilation = compilation.WithOptions(options.WithSpecificDiagnosticOptions(
+            options.SpecificDiagnosticOptions.SetItem(rule, ReportDiagnostic.Error)));
+        var diagnostics = await compilation.WithAnalyzers(analyzers, project.AnalyzerOptions)
+            .GetAnalyzerDiagnosticsAsync(CancellationToken.None);
+        // Analyze the applied files, independent of unrelated tests in the sample project.
+        // Retain project-wide compiler errors, analyzer failures and locationless diagnostics.
+        var failures = diagnostics
+            .Where(d => d.Id == "AD0001" || d.Location.SourceTree is not { } tree ||
+                files.Any(file => file.Path == tree.FilePath))
+            .Concat(compilation.GetDiagnostics(CancellationToken.None))
+            .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
+            .Select(d => d.ToString()).ToArray();
+        Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
     }
 
     [TestMethod]
@@ -1591,7 +1690,10 @@ public class NestedHost
     }
 
     [TestMethod]
-    public async Task Scaffold_Test_Preview_StaticClass_Omits_NewT_InArrange()
+    [DataRow("auto")]
+    [DataRow("xunit")]
+    [DataRow("nunit")]
+    public async Task Scaffold_Test_Preview_StaticClass_Omits_NewT_InArrange(string framework)
     {
         // scaffold-test-preview-static-target-body: a `static class` target should scaffold
         // a utility-shaped body — no `new StaticUtil()` and no `var subject = ...` Arrange line.
@@ -1616,6 +1718,7 @@ public static class StaticUtil
                 "SampleLib.Tests",
                 "StaticUtil",
                 "Add",
+                framework,
                 ReferenceTestFile: string.Empty),
             CancellationToken.None);
 
@@ -1624,6 +1727,10 @@ public static class StaticUtil
         Assert.IsTrue(applyResult.Success, applyResult.Error);
         var contents = await File.ReadAllTextAsync(expectedFilePath, CancellationToken.None);
 
+        if (framework == "auto")
+            await AssertAnalyzerCleanAsync(workspace.WorkspaceId, (expectedFilePath, contents));
+        AssertStaticPlaceholder(contents, framework);
+        StringAssert.Contains(contents, "Add arguments for static method 'Add'.");
         Assert.IsFalse(contents.Contains("new StaticUtil("),
             "Static-class scaffold must NOT emit `new StaticUtil(...)` in Arrange.");
         Assert.IsFalse(contents.Contains("var subject ="),
@@ -1733,7 +1840,10 @@ namespace Beta
     }
 
     [TestMethod]
-    public async Task Scaffold_Test_Preview_ConstantsOnlyClass_Omits_NewT_InArrange()
+    [DataRow("auto")]
+    [DataRow("xunit")]
+    [DataRow("nunit")]
+    public async Task Scaffold_Test_Preview_ConstantsOnlyClass_Omits_NewT_InArrange(string framework)
     {
         // scaffold-test-preview-static-target-body: a non-static class whose only public surface
         // is `const` / static fields (classic "constants" holder e.g. `TenantConstants`) should
@@ -1761,6 +1871,7 @@ public class TenantConstants
                 "SampleLib.Tests",
                 "TenantConstants",
                 TargetMethodName: null,
+                TestFramework: framework,
                 ReferenceTestFile: string.Empty),
             CancellationToken.None);
 
@@ -1769,6 +1880,10 @@ public class TenantConstants
         Assert.IsTrue(applyResult.Success, applyResult.Error);
         var contents = await File.ReadAllTextAsync(expectedFilePath, CancellationToken.None);
 
+        if (framework == "auto")
+            await AssertAnalyzerCleanAsync(workspace.WorkspaceId, (expectedFilePath, contents));
+        AssertStaticPlaceholder(contents, framework);
+        StringAssert.Contains(contents, "No target method specified.");
         Assert.IsFalse(contents.Contains("new TenantConstants("),
             "Constants-only class scaffold must NOT emit `new TenantConstants(...)` in Arrange.");
         Assert.IsFalse(contents.Contains("var subject ="),
