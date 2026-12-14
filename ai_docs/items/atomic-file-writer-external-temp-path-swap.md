@@ -4,7 +4,7 @@
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs:250-380`
+- `src/RoslynMcp.Roslyn/Services/AtomicFileWriter.cs:220-296`
 - `tests/RoslynMcp.Tests/CompositeApplyOrchestratorTests.cs:65-250`
 
 ## Acceptance
