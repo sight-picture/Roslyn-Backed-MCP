@@ -194,7 +194,7 @@ public sealed class RefactoringService : IRefactoringService
     /// human-readable line so the total response stays well under the MCP output cap
     /// even on 200+ reference symbols.
     /// </summary>
-    private static async Task<IReadOnlyList<FileChangeDto>> BuildRenameSummaryChangesAsync(
+    internal static async Task<IReadOnlyList<FileChangeDto>> BuildRenameSummaryChangesAsync(
         Solution oldSolution, Solution newSolution, CancellationToken ct)
     {
         var summaries = new List<FileChangeDto>();
@@ -227,37 +227,51 @@ public sealed class RefactoringService : IRefactoringService
     {
         foreach (var documentId in projectChange.GetChangedDocuments())
         {
-            var oldDocument = oldSolution.GetDocument(documentId);
-            var newDocument = newSolution.GetDocument(documentId);
-            if (oldDocument is null || newDocument is null)
+            var summary = await GetChangedDocumentSummaryAsync(oldSolution, newSolution, documentId, ct)
+                .ConfigureAwait(false);
+            if (summary is not null)
             {
-                continue;
+                summaries.Add(summary);
             }
-
-            var oldText = (await oldDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            var newText = (await newDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            if (string.Equals(oldText, newText, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var oldLineCount = CountLines(oldText);
-            var newLineCount = CountLines(newText);
-            var filePath = oldDocument.FilePath ?? newDocument.FilePath ?? oldDocument.Name;
-            var netChange = newLineCount - oldLineCount;
-            var netMarker = netChange switch
-            {
-                > 0 => $"+{netChange} lines",
-                < 0 => $"{netChange} lines",
-                _ => "no net line change",
-            };
-
-            summaries.Add(new FileChangeDto(
-                filePath,
-                $"# summary=true: {oldLineCount} → {newLineCount} lines ({netMarker}). " +
-                "Full unified diff suppressed to keep the response under the MCP output cap; " +
-                "pass summary=false to see per-site edits."));
         }
+    }
+
+    private static async Task<FileChangeDto?> GetChangedDocumentSummaryAsync(
+        Solution oldSolution, Solution newSolution, DocumentId documentId, CancellationToken ct)
+    {
+        var oldDocument = oldSolution.GetDocument(documentId);
+        var newDocument = newSolution.GetDocument(documentId);
+        if (oldDocument is null || newDocument is null)
+        {
+            return null;
+        }
+
+        var oldText = (await oldDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
+        var newText = (await newDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
+        if (string.Equals(oldText, newText, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var filePath = oldDocument.FilePath ?? newDocument.FilePath ?? oldDocument.Name;
+        return CreateChangedDocumentSummary(filePath, CountLines(oldText), CountLines(newText));
+    }
+
+    private static FileChangeDto CreateChangedDocumentSummary(string filePath, int oldLineCount, int newLineCount)
+    {
+        var netChange = newLineCount - oldLineCount;
+        var netMarker = netChange switch
+        {
+            > 0 => $"+{netChange} lines",
+            < 0 => $"{netChange} lines",
+            _ => "no net line change",
+        };
+
+        return new FileChangeDto(
+            filePath,
+            $"# summary=true: {oldLineCount} → {newLineCount} lines ({netMarker}). " +
+            "Full unified diff suppressed to keep the response under the MCP output cap; " +
+            "pass summary=false to see per-site edits.");
     }
 
     private static async Task AppendAddedDocumentSummariesAsync(

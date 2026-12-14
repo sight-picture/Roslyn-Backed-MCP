@@ -28,6 +28,29 @@ public sealed class TypeMoveService : ITypeMoveService
         var sourceRoot = await sourceDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
             ?? throw new PublicInvalidOperationException("Source document must be a C# compilation unit. Select a C# source file and retry.");
 
+        var typeDecl = SelectDeclarationToMove(sourceRoot, typeName);
+        await ValidateMoveContextAsync(sourceDocument, sourceRoot, typeDecl, ct).ConfigureAwait(false);
+        var targetPath = ResolveTargetPath(sourceDocument, typeName, targetFilePath);
+        var (newSolution, targetFileName) = await PlanTargetDocumentAsync(
+            sourceDocument, sourceRoot, typeDecl, targetPath, ct).ConfigureAwait(false);
+
+        // Compute diff
+        var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        var description = $"Move type '{typeName}' to {targetFileName}";
+        var token = _previewStore.Store(
+            workspaceId,
+            newSolution,
+            _workspace.GetCurrentVersion(workspaceId),
+            description,
+            changes,
+            PreviewKind.MoveTypeToFile);
+
+        return new RefactoringPreviewDto(token, description, changes, null);
+    }
+
+    private static MemberDeclarationSyntax SelectDeclarationToMove(CompilationUnitSyntax sourceRoot, string typeName)
+    {
         var declarations = sourceRoot.DescendantNodes()
             .Where(n => NamespaceMemberClassifier.GetTypeLikeName(n) == typeName)
             .ToArray();
@@ -54,22 +77,34 @@ public sealed class TypeMoveService : ITypeMoveService
                 "move_type_to_file_preview is for extracting one type out of a file that contains multiple top-level types.");
         }
 
-        await ValidateMoveContextAsync(sourceDocument, sourceRoot, typeDecl, ct).ConfigureAwait(false);
+        return typeDecl;
+    }
 
-        // Determine target file path
+    private static string ResolveTargetPath(Document sourceDocument, string typeName, string? targetFilePath)
+    {
         var sourceDir = Path.GetDirectoryName(sourceDocument.FilePath)
             ?? throw new PublicInvalidOperationException("Source document must have an on-disk path. Select a saved C# source file and retry.");
         var resolvedTargetPath = targetFilePath ?? Path.Combine(sourceDir, $"{typeName}.cs");
         resolvedTargetPath = Path.GetFullPath(resolvedTargetPath);
 
         // Check if target file already exists in the solution
-        if (solution.Projects.SelectMany(p => p.Documents)
+        if (sourceDocument.Project.Solution.Projects.SelectMany(p => p.Documents)
             .Any(d => d.FilePath is not null &&
                       string.Equals(Path.GetFullPath(d.FilePath), resolvedTargetPath, StringComparison.OrdinalIgnoreCase)))
         {
             throw new PublicInvalidOperationException("Target file already exists in the workspace. Choose a different targetFilePath and retry.");
         }
 
+        return resolvedTargetPath;
+    }
+
+    private static async Task<(Solution Solution, string TargetFileName)> PlanTargetDocumentAsync(
+        Document sourceDocument,
+        CompilationUnitSyntax sourceRoot,
+        MemberDeclarationSyntax typeDecl,
+        string resolvedTargetPath,
+        CancellationToken ct)
+    {
         var newFileRoot = CreateMovedCompilationUnit(sourceRoot, typeDecl);
 
         // NormalizeWhitespace() can introduce a stray leading blank line and may inflate the
@@ -80,36 +115,23 @@ public sealed class TypeMoveService : ITypeMoveService
 
         // Remove the type from the source file
         var updatedSourceRoot = sourceRoot.RemoveNode(typeDecl, SyntaxRemoveOptions.KeepLeadingTrivia)
-            ?? throw new InvalidOperationException("Removing a type unexpectedly removed its compilation unit.");
+            ?? throw InvalidOperationErrors.Internal("Removing a type unexpectedly removed its compilation unit.");
 
         // Apply changes to solution
-        var newSolution = solution.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot);
+        var newSolution = sourceDocument.Project.Solution.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot);
 
         // Keep MSBuildWorkspace's document path consistent with the explicit disk write.
         var targetFileName = Path.GetFileName(resolvedTargetPath);
         var newFileText = newFileRoot.ToFullString();
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)
-            ?? throw new InvalidOperationException("The source project disappeared while preparing the type move.");
+            ?? throw InvalidOperationErrors.Internal("The source project disappeared while preparing the type move.");
         var folders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, resolvedTargetPath);
         var newDocument = targetProject.AddDocument(targetFileName, newFileText, folders: folders, filePath: resolvedTargetPath);
         newSolution = newDocument.Project.Solution;
 
         // Remove unnecessary usings from the new file by checking for CS8019 diagnostics
         newSolution = await RemoveUnusedUsingsAsync(newSolution, newDocument.Id, ct).ConfigureAwait(false);
-
-        // Compute diff
-        var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        var description = $"Move type '{typeName}' to {targetFileName}";
-        var token = _previewStore.Store(
-            workspaceId,
-            newSolution,
-            _workspace.GetCurrentVersion(workspaceId),
-            description,
-            changes,
-            PreviewKind.MoveTypeToFile);
-
-        return new RefactoringPreviewDto(token, description, changes, null);
+        return (newSolution, targetFileName);
     }
 
     private static async Task ValidateMoveContextAsync(
