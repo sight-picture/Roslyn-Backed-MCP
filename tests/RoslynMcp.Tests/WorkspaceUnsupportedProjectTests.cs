@@ -48,6 +48,14 @@ public sealed class WorkspaceUnsupportedProjectTests : IsolatedWorkspaceTestBase
             Assert.AreEqual(0, summary.WorkspaceErrorCount, Describe(status.WorkspaceDiagnostics));
             Assert.IsTrue(summary.IsReady, Describe(status.WorkspaceDiagnostics));
             AssertSkipped(status.WorkspaceDiagnostics, installer, sharedItems);
+
+            var filtered = await DiagnosticService.GetDiagnosticsAsync(
+                workspaceId, projectFilter: null, fileFilter: installer, severityFilter: null,
+                diagnosticIdFilter: null, ct: TestContext.CancellationToken);
+            Assert.HasCount(1, filtered.WorkspaceDiagnostics, Describe(filtered.WorkspaceDiagnostics));
+            AssertSkipped(filtered.WorkspaceDiagnostics, installer);
+            Assert.IsNull(filtered.WorkspaceDiagnostics[0].Location);
+            Assert.AreEqual(1, filtered.TotalInfo);
         }
     }
 

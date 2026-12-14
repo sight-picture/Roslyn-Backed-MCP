@@ -1,6 +1,6 @@
 # symbol-search-display-dedup-cross-assembly — Preserve distinct same-display search symbols
 
-**row:** `symbol-search-display-dedup-cross-assembly` · **pri:** `Low` · **size:** `S` · **verified:** `84f385ad2949078de9a9e029d66f69f25883d8a9`
+**row:** `symbol-search-display-dedup-cross-assembly` · **pri:** `Low` · **size:** `S` · **verified:** `84f385ad2949078de9a9e029d66f69f25883d8a9` · **deps:** `symbol-search-linked-project-filter`
 
 ## Anchors
 

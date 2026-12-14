@@ -219,35 +219,8 @@ internal sealed class SingleTestScaffolder
         foreach (var project in GetProjectsToSearch(solution, testProject))
         {
             ct.ThrowIfCancellationRequested();
-            var candidates = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var document in project.Documents)
-            {
-                ct.ThrowIfCancellationRequested();
-                var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-                if (root is null)
-                {
-                    continue;
-                }
-
-                foreach (var declaration in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
-                {
-                    if (declaration.Kind() is not (SyntaxKind.ClassDeclaration or SyntaxKind.StructDeclaration or
-                            SyntaxKind.RecordDeclaration or SyntaxKind.RecordStructDeclaration) ||
-                        !string.Equals(declaration.Identifier.ValueText, simpleTypeName, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    var (identity, display) = GetQualifiedTypeNames(declaration);
-                    if (isQualifiedTypeName && !string.Equals(display, targetTypeName, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    candidates[identity] = display;
-                }
-            }
-
+            var candidates = await FindProjectCandidatesAsync(
+                project, simpleTypeName, isQualifiedTypeName ? targetTypeName : null, ct).ConfigureAwait(false);
             if (candidates.Count > 0)
             {
                 return candidates.Values.Order(StringComparer.Ordinal).ToArray();
@@ -255,6 +228,47 @@ internal sealed class SingleTestScaffolder
         }
 
         return [];
+    }
+
+    private static async Task<Dictionary<string, string>> FindProjectCandidatesAsync(
+        Project project, string simpleTypeName, string? qualifiedTypeName, CancellationToken ct)
+    {
+        var candidates = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var document in project.Documents)
+        {
+            ct.ThrowIfCancellationRequested();
+            var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+            if (root is null)
+            {
+                continue;
+            }
+
+            foreach (var declaration in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (MatchSyntacticCandidate(declaration, simpleTypeName, qualifiedTypeName) is { } candidate)
+                {
+                    candidates[candidate.Identity] = candidate.Display;
+                }
+            }
+        }
+
+        return candidates;
+    }
+
+    private static (string Identity, string Display)? MatchSyntacticCandidate(
+        TypeDeclarationSyntax declaration, string simpleTypeName, string? qualifiedTypeName)
+    {
+        if (declaration.Kind() is not (SyntaxKind.ClassDeclaration or SyntaxKind.StructDeclaration or
+                SyntaxKind.RecordDeclaration or SyntaxKind.RecordStructDeclaration) ||
+            !string.Equals(declaration.Identifier.ValueText, simpleTypeName, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var names = GetQualifiedTypeNames(declaration);
+        return qualifiedTypeName is null || string.Equals(names.Display, qualifiedTypeName, StringComparison.Ordinal)
+            ? names
+            : null;
     }
 
     private static (string Identity, string Display) GetQualifiedTypeNames(TypeDeclarationSyntax declaration)

@@ -7,7 +7,7 @@
 - `src/RoslynMcp.Roslyn/Helpers/NoFollowDirectoryDeleter.cs:504`
 - `src/RoslynMcp.Roslyn/Helpers/PhysicalPathResolver.cs:162`
 - `src/RoslynMcp.Host.Stdio/Runtime/FinalPathResolver.cs:125`
-- `src/RoslynMcp.Roslyn/Services/CompositeApplyOrchestrator.cs:413`
+- `src/RoslynMcp.Roslyn/Services/AtomicFileWriter.cs:382-385`
 
 ## Acceptance
 

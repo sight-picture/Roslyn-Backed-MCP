@@ -1,6 +1,6 @@
 # rehydrate-warning-logs-exception-message — Evicted-workspace rehydrate warning writes the exception message to logs
 
-**row:** `rehydrate-warning-logs-exception-message` · **pri:** `Medium` · **size:** `S` · **verified:** `06f573278f595bad894c1b205b42df806fd3748e`
+**row:** `rehydrate-warning-logs-exception-message` · **pri:** `Medium` · **size:** `M` · **verified:** `06f573278f595bad894c1b205b42df806fd3748e`
 
 ## Anchors
 

@@ -1494,6 +1494,14 @@ public class NestedHost
         StringAssert.Contains(ambiguous.Message, "Beta.Widget");
 
         var provider = new RecordingTestNameSuggestionProvider("Describe_WhenAlphaWidgetIsReady_ReturnsAlpha");
+        var preflight = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            Services.ScaffoldingService.PreviewScaffoldTestAsync(
+                workspace.WorkspaceId,
+                new ScaffoldTestDto("SampleLib.Tests", "Widget", "Describe", ReferenceTestFile: string.Empty, UseSampling: true),
+                CancellationToken.None, provider));
+        Assert.AreEqual(ambiguous.Message, preflight.Message);
+        Assert.AreEqual(0, provider.CallCount);
+
         var preview = await Services.ScaffoldingService.PreviewScaffoldTestAsync(
             workspace.WorkspaceId,
             new ScaffoldTestDto(
@@ -1520,6 +1528,33 @@ public class NestedHost
         Assert.IsFalse(contents.Contains("using Beta;", StringComparison.Ordinal));
         StringAssert.Contains(contents, "public class WidgetGeneratedTests");
         StringAssert.Contains(contents, "new Widget(");
+    }
+
+    [TestMethod]
+    public async Task Scaffold_Test_QualifiedDuplicateTarget_ReplayKeepsSelectedNamespace()
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        await AddDuplicateWidgetFixtureAsync(workspace);
+        const string suggestion = "Describe_WhenAlphaWidgetIsReady_ReturnsAlpha";
+        var provider = new ReplayTestNameSuggestionProvider(suggestion);
+        var request = new ScaffoldTestDto(
+            "SampleLib.Tests", "Alpha.Widget", "Describe", ReferenceTestFile: string.Empty, UseSampling: true);
+
+        await Assert.ThrowsExactlyAsync<SimulatedInputRequiredException>(() =>
+            Services.ScaffoldingService.PreviewScaffoldTestAsync(
+                workspace.WorkspaceId, request, CancellationToken.None, provider));
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTestAsync(
+            workspace.WorkspaceId, request, CancellationToken.None, provider);
+        Assert.AreEqual(1, provider.SuggestCallCount);
+        Assert.AreEqual(2, provider.ConsumeCallCount);
+        var result = await Services.RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(result.Success, result.Error);
+        var contents = await File.ReadAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "WidgetGeneratedTests.cs"), CancellationToken.None);
+        StringAssert.Contains(contents, suggestion);
+        StringAssert.Contains(contents, "using Alpha;");
+        Assert.IsFalse(contents.Contains("using Beta;", StringComparison.Ordinal));
     }
 
     [TestMethod]

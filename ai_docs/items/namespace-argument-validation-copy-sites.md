@@ -21,3 +21,7 @@
 ## Context
 
 - `relocation-destination-namespace-syntax-validation` covers change_type_namespace_preview only.
+
+## Notes
+
+2026-12-14 release screen at 09d4780e. Also include scaffold_type_preview. L2 pre-existing P2 I5 TypeScaffolder.cs:32–44,77,394 maps A..B to A/B while emitting namespace A..B into PreviewCreateFileAsync (FileOperationService.cs:45–54). Verify malformed and keyword cases through ScaffoldingIntegrationTests. Assess alongside relocation-destination-namespace-syntax-validation. Stable move_file_preview (ServerSurfaceCatalog.Editing.cs:15) currently stores a token for invalid generated names (FileOperationService.cs:152–175,301–334). Throwing instead is major under Rule 1. RefactoringPreviewDto has GuidanceMessage and no Success flag. ADR 0043 applicability to empty-token guidance is uncertain. Leave group unselected for this 5.x run. Revisit on explicit policy ruling or next approved major with ADR, migration and both protocol eras.
