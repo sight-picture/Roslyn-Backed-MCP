@@ -1495,11 +1495,11 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
     private static bool IsExcludedLocalDeclaration(SyntaxNode node)
         => node is CatchDeclarationSyntax
             or SingleVariableDesignationSyntax
-            {
-                Parent: DeclarationExpressionSyntax { Parent: ArgumentSyntax }
+        {
+            Parent: DeclarationExpressionSyntax { Parent: ArgumentSyntax }
                     or DeclarationPatternSyntax or VarPatternSyntax or RecursivePatternSyntax
                     or ParenthesizedVariableDesignationSyntax
-            };
+        };
 
     /// <summary>
     /// Builds a <see cref="DeadLocalDto"/> for a flagged dead local. Returns <c>null</c>
