@@ -46,6 +46,7 @@ public sealed class DeadLocalDetectorTests
             {
                 public static void Process()
                 {
+                    var _ = 4;
                     var x = 5;
                 }
             }
@@ -617,6 +618,8 @@ public sealed class DeadLocalDetectorTests
             default);
 
         Assert.AreEqual(2, hits.Count, "Result count must be capped by Limit.");
+        Assert.AreEqual(("A", "a1"), (hits[0].ContainingMethod, hits[0].SymbolName));
+        Assert.AreEqual(("B", "b1"), (hits[1].ContainingMethod, hits[1].SymbolName));
     }
 
     private UnusedCodeAnalyzer BuildAnalyzerWithSource(string source)
