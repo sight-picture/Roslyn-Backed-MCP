@@ -1,6 +1,6 @@
 # workspace-resource-read-unresolved-sdk-diagnostic — Resource reads that hit the stale auto-reload do not report the unresolved SDK
 
-**row:** `workspace-resource-read-unresolved-sdk-diagnostic` · **pri:** `Medium` · **size:** `S` · **verified:** `a2bec1970f0a5b84f0785660e779ae10d67a71db`
+**row:** `workspace-resource-read-unresolved-sdk-diagnostic` · **pri:** `Medium` · **size:** `M` · **verified:** `a2bec1970f0a5b84f0785660e779ae10d67a71db`
 
 ## Anchors
 
