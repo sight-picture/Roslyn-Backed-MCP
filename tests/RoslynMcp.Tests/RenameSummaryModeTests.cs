@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Host.Stdio.Tools;
 
@@ -55,10 +57,26 @@ public sealed class RenameSummaryModeTests : SharedWorkspaceTestBase
         var changes = doc.RootElement.GetProperty("changes");
         Assert.IsTrue(changes.GetArrayLength() > 0, "Must produce at least one change entry.");
 
-        foreach (var change in changes.EnumerateArray())
+        var preview = PreviewStore.Retrieve(doc.RootElement.GetProperty("previewToken").GetString()!);
+        Assert.IsNotNull(preview);
+        var original = preview.Value.OriginalSolution;
+        var renamed = preview.Value.ModifiedSolution;
+        var changedIds = renamed.GetChanges(original).GetProjectChanges()
+            .SelectMany(project => project.GetChangedDocuments(onlyGetDocumentsWithTextChanges: true))
+            .ToArray();
+        Assert.IsTrue(changedIds.Length > 1, "Exercise ordering across multiple renamed files.");
+        Assert.AreEqual(changedIds.Length, changes.GetArrayLength());
+        for (var index = 0; index < changedIds.Length; index++)
         {
+            var change = changes[index];
+            var before = original.GetDocument(changedIds[index])!;
+            var oldText = await before.GetTextAsync();
+            var newText = await renamed.GetDocument(changedIds[index])!.GetTextAsync();
+            StringAssert.Contains(newText.ToString(), "GetAllAnimalsRenamedBySummary");
+            Assert.AreEqual(before.FilePath, change.GetProperty("filePath").GetString());
             var unifiedDiff = change.GetProperty("unifiedDiff").GetString();
             Assert.IsNotNull(unifiedDiff);
+            Assert.AreEqual(ExpectedSummary(oldText.Lines.Count, oldText.Lines.Count, "no net line change"), unifiedDiff);
             StringAssert.StartsWith(
                 unifiedDiff!,
                 "# summary=true:",
@@ -71,6 +89,45 @@ public sealed class RenameSummaryModeTests : SharedWorkspaceTestBase
                 $"Summary mode must not include diff hunk markers. Got: {unifiedDiff}");
         }
     }
+
+    [TestMethod]
+    public async Task Rename_Summary_Reports_Signed_Line_Changes_And_Path_Fallbacks_In_Order()
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject("Summary", LanguageNames.CSharp);
+        var addedLine = DocumentId.CreateNewId(project.Id);
+        var removedLine = DocumentId.CreateNewId(project.Id);
+        var sameCount = DocumentId.CreateNewId(project.Id);
+        var unchanged = DocumentId.CreateNewId(project.Id);
+        var original = project.Solution
+            .AddDocument(addedLine, "A.cs", "class A {}", filePath: "before.cs")
+            .AddDocument(removedLine, "B.cs", "class B {}\n")
+            .AddDocument(sameCount, "C.cs", "class C {}")
+            .AddDocument(unchanged, "D.cs", "class D {}");
+        var renamed = original
+            .WithDocumentFilePath(addedLine, "after.cs")
+            .WithDocumentText(addedLine, SourceText.From("class AA {}\n"))
+            .WithDocumentFilePath(removedLine, "new.cs")
+            .WithDocumentText(removedLine, SourceText.From("class BB {}"))
+            .WithDocumentText(sameCount, SourceText.From("class CC {}"))
+            .WithDocumentName(unchanged, "StillD.cs");
+
+        var changes = await Roslyn.Services.RefactoringService.BuildRenameSummaryChangesAsync(
+            original, renamed, CancellationToken.None);
+
+        FileChangeDto[] expected =
+        [
+            new("before.cs", ExpectedSummary(1, 2, "+1 lines")),
+            new("new.cs", ExpectedSummary(2, 1, "-1 lines")),
+            new("C.cs", ExpectedSummary(1, 1, "no net line change")),
+        ];
+        CollectionAssert.AreEqual(expected, changes.ToArray());
+    }
+
+    private static string ExpectedSummary(int before, int after, string marker) =>
+        $"# summary=true: {before} → {after} lines ({marker}). " +
+        "Full unified diff suppressed to keep the response under the MCP output cap; " +
+        "pass summary=false to see per-site edits.";
 
     [TestMethod]
     public async Task Rename_Summary_Apply_Still_Rewrites_All_References()
