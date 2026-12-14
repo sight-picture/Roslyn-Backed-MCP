@@ -2,4 +2,4 @@
 category: Changed
 ---
 
-- **Changed:** Separated dead-field and dead-local scanning from classification while preserving result order and removal diagnostics. Closes `unused-code-analyzer-dead-field-complexity` and `unused-code-analyzer-dead-local-complexity`.
+- **Changed:** Dead-field, dead-local and duplicate-helper analysis now share the same source traversal while preserving result order, classifications and diagnostics. Closes `unused-code-analyzer-dead-field-complexity`, `unused-code-analyzer-dead-local-complexity` and `unused-code-analyzer-duplicate-helper-complexity`.

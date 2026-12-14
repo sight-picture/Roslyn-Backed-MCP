@@ -656,32 +656,32 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         var results = new List<DuplicateHelperDto>();
 
         var projects = ProjectFilterHelper.ResolveProjects(solution, options.ProjectFilter);
-        foreach (var project in projects)
-        {
-            if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-
-            var compilation = await _compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
-            if (compilation is null) continue;
-
-            foreach (var tree in compilation.SyntaxTrees)
+        await VisitSourceTreesAsync(
+            workspaceId, projects, () => ShouldStopScan(results.Count, options.Limit, ct),
+            (project, model, root) =>
             {
-                if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-                if (PathFilter.IsGeneratedOrContentFile(tree.FilePath)) continue;
-
-                var semanticModel = compilation.GetSemanticModel(tree);
-                var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
-
-                foreach (var methodDecl in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
-                {
-                    if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-
-                    var hit = TryClassifyHelperAsDuplicate(methodDecl, semanticModel, project, options, ct);
-                    if (hit is not null) results.Add(hit);
-                }
-            }
-        }
-
+                CollectDuplicateHelpersInTree(root, model, project, options, results, ct);
+                return Task.CompletedTask;
+            },
+            ct).ConfigureAwait(false);
         return results;
+    }
+
+    private static void CollectDuplicateHelpersInTree(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        Project project,
+        DuplicateHelperAnalysisOptions options,
+        List<DuplicateHelperDto> results,
+        CancellationToken ct)
+    {
+        foreach (var methodDecl in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+        {
+            if (ShouldStopScan(results.Count, options.Limit, ct)) break;
+
+            var hit = TryClassifyHelperAsDuplicate(methodDecl, semanticModel, project, options, ct);
+            if (hit is not null) results.Add(hit);
+        }
     }
 
     /// <summary>
@@ -786,33 +786,42 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         DuplicateHelperAnalysisOptions analysisOptions,
         CancellationToken ct)
     {
-        if (semanticModel.GetDeclaredSymbol(methodDecl, ct) is not IMethodSymbol methodSymbol)
-            return null;
+        var methodSymbol = semanticModel.GetDeclaredSymbol(methodDecl, ct);
+        if (methodSymbol is null || !IsEligibleHelper(methodSymbol)) return null;
 
-        // Only methods on static helper classes — the idiomatic "StringHelper" /
-        // "StringExtensions" shape. Filters out random static utilities that are not
-        // re-wrappers of library primitives.
-        if (methodSymbol.ContainingType is not { IsStatic: true } hostType)
-            return null;
-
-        // Effective accessibility: min(method, type). Public method on an internal
-        // static class still surfaces here because the containing type clamps the
-        // exposure. Public-on-public is intentionally excluded (library-API surface,
-        // not a reinvented helper).
-        var effective = MinAccessibility(methodSymbol.DeclaredAccessibility, hostType.DeclaredAccessibility);
-        if (effective == Accessibility.Public) return null;
-
-        // Skip the method kinds that cannot be a single-delegation shape.
-        if (methodSymbol.MethodKind is not MethodKind.Ordinary) return null;
-
-        // Extract the delegation target. Accepts:
-        //   (a) expression-bodied method:  => Target(...);
-        //   (b) single-statement body:     { return Target(...); } OR { Target(...); }
-        //   (c) two-statement body:        { if (s is null) throw ...; return Target(...); }
-        //                                  (any first statement that is NOT an invocation)
         var (invocation, statementCount) = ExtractDelegationInvocation(methodDecl);
         if (invocation is null) return null;
 
+        var target = ResolveExternalTarget(
+            invocation, semanticModel, project, methodSymbol.ContainingType, analysisOptions.ExcludeFrameworkWrappers, ct);
+        if (target is null) return null;
+
+        // A re-wrap forwards the helper's own inputs to the target. An outermost call
+        // that merely terminates a pipeline (`GetParameters().Where(..).Select(..).ToArray()`)
+        // or specializes the target with extra arguments is real work, not a re-wrap.
+        if (!ForwardsOnlyHelperParameters(invocation, methodSymbol, semanticModel, ct))
+            return null;
+
+        return BuildDuplicateHelperDto(methodDecl, methodSymbol, project.Name, target, statementCount);
+    }
+
+    private static bool IsEligibleHelper(IMethodSymbol method)
+    {
+        if (method.ContainingType is not { IsStatic: true } hostType) return false;
+
+        // A public method on an internal static class is effectively internal.
+        return MinAccessibility(method.DeclaredAccessibility, hostType.DeclaredAccessibility) != Accessibility.Public
+            && method.MethodKind == MethodKind.Ordinary;
+    }
+
+    private static IMethodSymbol? ResolveExternalTarget(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        Project project,
+        INamedTypeSymbol hostType,
+        bool excludeFrameworkWrappers,
+        CancellationToken ct)
+    {
         // Resolve the target symbol. It must live in a NON-source assembly (BCL or
         // NuGet). A target that resolves to another project in the same solution is
         // an internal refactoring artifact, not a library-reinvention.
@@ -837,27 +846,31 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         if (SymbolEqualityComparer.Default.Equals(targetSymbol.ContainingType, hostType))
             return null;
 
-        if (IsFrameworkGlueWrapperTarget(targetSymbol, analysisOptions.ExcludeFrameworkWrappers))
+        if (IsFrameworkGlueWrapperTarget(targetSymbol, excludeFrameworkWrappers))
             return null;
 
-        // A re-wrap forwards the helper's own inputs to the target. An outermost call
-        // that merely terminates a pipeline (`GetParameters().Where(..).Select(..).ToArray()`)
-        // or specializes the target with extra arguments is real work, not a re-wrap.
-        if (!ForwardsOnlyHelperParameters(invocation, methodSymbol, semanticModel, ct))
-            return null;
+        return targetSymbol;
+    }
 
+    private static DuplicateHelperDto BuildDuplicateHelperDto(
+        MethodDeclarationSyntax methodDecl,
+        IMethodSymbol methodSymbol,
+        string projectName,
+        IMethodSymbol targetSymbol,
+        int statementCount)
+    {
         var lineSpan = methodDecl.Identifier.GetLocation().GetLineSpan();
         var confidence = statementCount <= 1 ? "high" : "medium";
 
         return new DuplicateHelperDto(
             SymbolName: methodSymbol.Name,
-            ContainingType: hostType.Name,
+            ContainingType: methodSymbol.ContainingType.Name,
             FilePath: lineSpan.Path,
             Line: lineSpan.StartLinePosition.Line + 1,
             Column: lineSpan.StartLinePosition.Character + 1,
-            ProjectName: project.Name,
+            ProjectName: projectName,
             CanonicalTarget: targetSymbol.ToDisplayString(),
-            CanonicalTargetAssembly: targetAssembly.Name,
+            CanonicalTargetAssembly: targetSymbol.ContainingAssembly.Name,
             Confidence: confidence);
     }
 
@@ -887,25 +900,33 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
 
         foreach (var argument in operation.Arguments)
         {
-            switch (argument.ArgumentKind)
-            {
-                case ArgumentKind.DefaultValue:
-                    continue;
-                case ArgumentKind.ParamArray when argument.Value is IArrayCreationOperation { IsImplicit: true } paramsArray:
-                    foreach (var element in paramsArray.Initializer?.ElementValues ?? [])
-                    {
-                        if (!TryAddForwardedParameter(element, helper, forwarded))
-                            return false;
-                    }
-                    continue;
-                default:
-                    if (!TryAddForwardedParameter(argument.Value, helper, forwarded))
-                        return false;
-                    continue;
-            }
+            if (!TryAddForwardedArgument(argument, helper, forwarded))
+                return false;
         }
 
+        // Repeated references are fine as long as every helper parameter is covered.
         return forwarded.Count == helper.Parameters.Length;
+    }
+
+    private static bool TryAddForwardedArgument(
+        IArgumentOperation argument,
+        IMethodSymbol helper,
+        HashSet<IParameterSymbol> forwarded)
+    {
+        if (argument.ArgumentKind == ArgumentKind.DefaultValue) return true;
+        if (argument.ArgumentKind != ArgumentKind.ParamArray
+            || argument.Value is not IArrayCreationOperation { IsImplicit: true } paramsArray)
+        {
+            return TryAddForwardedParameter(argument.Value, helper, forwarded);
+        }
+
+        foreach (var element in paramsArray.Initializer?.ElementValues ?? [])
+        {
+            if (!TryAddForwardedParameter(element, helper, forwarded))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool TryAddForwardedParameter(IOperation value, IMethodSymbol helper, HashSet<IParameterSymbol> forwarded)
@@ -986,17 +1007,7 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         var statements = block.Statements;
         if (statements.Count == 0 || statements.Count > 2) return (null, 0);
 
-        // Find the "delegation" statement — the last one, which must be a return of
-        // an invocation or a bare invocation (void-returning helpers). Roslyn parses
-        // `return X(...);` as ReturnStatementSyntax with Expression == InvocationExpressionSyntax.
-        var last = statements[^1];
-        InvocationExpressionSyntax? delegationInv = last switch
-        {
-            ReturnStatementSyntax { Expression: InvocationExpressionSyntax retInv } => retInv,
-            ExpressionStatementSyntax { Expression: InvocationExpressionSyntax exprInv } => exprInv,
-            _ => null
-        };
-
+        var delegationInv = GetTerminalInvocation(statements[^1]);
         if (delegationInv is null) return (null, 0);
 
         // Two-statement shape: the first statement may NOT be another invocation
@@ -1011,6 +1022,14 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
 
         return (delegationInv, statements.Count);
     }
+
+    private static InvocationExpressionSyntax? GetTerminalInvocation(StatementSyntax last)
+        => last switch
+        {
+            ReturnStatementSyntax { Expression: InvocationExpressionSyntax retInv } => retInv,
+            ExpressionStatementSyntax { Expression: InvocationExpressionSyntax exprInv } => exprInv,
+            _ => null
+        };
 
     /// <summary>
     /// Returns the more-restrictive of two accessibility values. Accessibility is
