@@ -115,7 +115,7 @@ public sealed class TypeMoveService : ITypeMoveService
 
         // Remove the type from the source file
         var updatedSourceRoot = sourceRoot.RemoveNode(typeDecl, SyntaxRemoveOptions.KeepLeadingTrivia)
-            ?? throw new InvalidOperationException("Removing a type unexpectedly removed its compilation unit.");
+            ?? throw InvalidOperationErrors.Internal("Removing a type unexpectedly removed its compilation unit.");
 
         // Apply changes to solution
         var newSolution = sourceDocument.Project.Solution.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot);
@@ -124,7 +124,7 @@ public sealed class TypeMoveService : ITypeMoveService
         var targetFileName = Path.GetFileName(resolvedTargetPath);
         var newFileText = newFileRoot.ToFullString();
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)
-            ?? throw new InvalidOperationException("The source project disappeared while preparing the type move.");
+            ?? throw InvalidOperationErrors.Internal("The source project disappeared while preparing the type move.");
         var folders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, resolvedTargetPath);
         var newDocument = targetProject.AddDocument(targetFileName, newFileText, folders: folders, filePath: resolvedTargetPath);
         newSolution = newDocument.Project.Solution;
