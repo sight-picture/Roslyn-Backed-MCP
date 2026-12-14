@@ -702,47 +702,74 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         var processedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         var projects = ProjectFilterHelper.ResolveProjects(solution, options.ProjectFilter);
+        await VisitSourceTreesAsync(
+            workspaceId, projects, () => ShouldStopScan(results.Count, options.Limit, ct),
+            (project, model, root) => CollectDeadFieldsInTreeAsync(
+                root, model, project, options, processedSymbols, results, ct),
+            ct).ConfigureAwait(false);
+        return results;
+    }
+
+    private static bool ShouldStopScan(int count, int limit, CancellationToken ct)
+        => ct.IsCancellationRequested || count >= limit;
+
+    private async Task VisitSourceTreesAsync(
+        string workspaceId,
+        IEnumerable<Project> projects,
+        Func<bool> shouldStop,
+        Func<Project, SemanticModel, SyntaxNode, Task> visit,
+        CancellationToken ct)
+    {
         foreach (var project in projects)
         {
-            if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
+            if (shouldStop()) break;
 
             var compilation = await _compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
             if (compilation is null) continue;
 
             foreach (var tree in compilation.SyntaxTrees)
             {
-                if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
+                if (shouldStop()) break;
                 if (PathFilter.IsGeneratedOrContentFile(tree.FilePath)) continue;
 
                 var semanticModel = compilation.GetSemanticModel(tree);
                 var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
-
-                foreach (var declarator in root.DescendantNodes().OfType<VariableDeclaratorSyntax>())
-                {
-                    if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-
-                    if (semanticModel.GetDeclaredSymbol(declarator, ct) is not IFieldSymbol field)
-                        continue;
-                    if (!IsCandidateSymbol(field, processedSymbols))
-                        continue;
-                    if (ShouldSkipFieldForDeadFieldAnalysis(field, options.IncludePublic))
-                        continue;
-
-                    var dto = await TryBuildDeadFieldDtoAsync(
-                        field,
-                        declarator,
-                        solution,
-                        project.Name,
-                        options.UsageKindFilter,
-                        ct).ConfigureAwait(false);
-                    if (dto is null) continue;
-
-                    results.Add(dto);
-                }
+                await visit(project, semanticModel, root).ConfigureAwait(false);
             }
         }
+    }
 
-        return results;
+    private async Task CollectDeadFieldsInTreeAsync(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        Project project,
+        DeadFieldsAnalysisOptions options,
+        HashSet<ISymbol> processedSymbols,
+        List<DeadFieldDto> results,
+        CancellationToken ct)
+    {
+        foreach (var declarator in root.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+        {
+            if (ShouldStopScan(results.Count, options.Limit, ct)) break;
+
+            if (semanticModel.GetDeclaredSymbol(declarator, ct) is not IFieldSymbol field)
+                continue;
+            if (!IsCandidateSymbol(field, processedSymbols))
+                continue;
+            if (ShouldSkipFieldForDeadFieldAnalysis(field, options.IncludePublic))
+                continue;
+
+            var dto = await TryBuildDeadFieldDtoAsync(
+                field,
+                declarator,
+                project.Solution,
+                project.Name,
+                options.UsageKindFilter,
+                ct).ConfigureAwait(false);
+            if (dto is null) continue;
+
+            results.Add(dto);
+        }
     }
 
     /// <summary>
@@ -1148,36 +1175,32 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
             return "Read";
         }
 
-        // Walk up through any `MemberAccessExpressionSyntax` wrapper so `obj.field`
-        // and bare `field` references classify the same way. Without this step a
-        // field accessed through a qualifier (e.g. `acc.ErrorCount++` or
-        // `Interlocked.Increment(ref acc.ErrorCount)`) would be pinned to the
-        // MemberAccess node whose parent is the postfix / argument — but the
-        // existing arms only match when the reference is the MemberAccess's own
-        // operand, so those write-sites silently classified as `Read`.
-        var effectiveNode = syntaxNode;
-        if (syntaxNode.Parent is MemberAccessExpressionSyntax ma && ma.Name == syntaxNode)
-        {
-            effectiveNode = ma;
-        }
-
+        var effectiveNode = GetFieldAccess(syntaxNode);
         return effectiveNode.Parent switch
         {
             AssignmentExpressionSyntax assignment when assignment.Left == effectiveNode
                 => ClassifyAssignment(assignment),
-            PrefixUnaryExpressionSyntax prefix
-                when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression)
-                => "ReadWrite",
-            PostfixUnaryExpressionSyntax postfix
-                when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression)
-                => "ReadWrite",
-            ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword)
-                => "ReadWrite",
-            ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword)
-                => "Write",
+            ArgumentSyntax argument => ClassifyFieldArgument(argument),
+            var parent when IsIncrementOrDecrement(parent) => "ReadWrite",
             _ => "Read"
         };
     }
+
+    // Lift obj.field when the field is the member name, never when it is the receiver.
+    private static SyntaxNode GetFieldAccess(SyntaxNode node)
+        => node.Parent is MemberAccessExpressionSyntax access && access.Name == node ? access : node;
+
+    private static string ClassifyFieldArgument(ArgumentSyntax argument)
+        => argument.RefKindKeyword.Kind() switch
+        {
+            SyntaxKind.RefKeyword => "ReadWrite",
+            SyntaxKind.OutKeyword => "Write",
+            _ => "Read"
+        };
+
+    private static bool IsIncrementOrDecrement(SyntaxNode? node)
+        => node?.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression
+            or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression;
 
     /// <summary>
     /// Classifies an assignment-expression LHS reference. A simple `=` is a pure
