@@ -12,34 +12,6 @@ namespace RoslynMcp.Roslyn.Services;
 
 public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
 {
-    private static readonly HashSet<string> FrameworkInvokedAttributeNames =
-    [
-        "Fact",
-        "Theory",
-        "Test",
-        "TestMethod",
-        "TestCase",
-        "DataMember",
-        "JsonProperty",
-        "JsonRequired",
-        "JsonInclude",
-        "Required",
-        "Key",
-        "Column",
-        "Table",
-        "HttpGet",
-        "HttpPost",
-        "HttpPut",
-        "HttpDelete",
-        "HttpPatch",
-        "Route",
-        "ApiController",
-        "Controller",
-        "EventHandler",
-        "MessageHandler",
-        "Subscribe"
-    ];
-
     private readonly IWorkspaceManager _workspace;
     private readonly ICompilationCache _compilationCache;
     private readonly ILogger<UnusedCodeAnalyzer> _logger;
@@ -314,126 +286,22 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         bool excludeTests,
         bool excludeConventionInvoked)
     {
-        return IsTestFixtureFiltered(symbol, excludeTests)
-            || IsConventionInvokedFiltered(symbol, excludeConventionInvoked)
+        return UnusedCodeConventions.IsTestFixtureFiltered(symbol, excludeTests)
+            || UnusedCodeConventions.IsConventionInvokedFiltered(symbol, excludeConventionInvoked)
             || IsPublicFiltered(symbol, includePublic)
             || IsEnumMemberFiltered(symbol, excludeEnums)
             || IsRecordPropertyFiltered(symbol, excludeRecordProperties)
-            || IsExcludedMethodKind(symbol)
-            || IsInterfaceImplementation(symbol)
-            || IsOverrideMember(symbol)
-            || IsProgramEntryPoint(symbol)
-            || HasFrameworkInvokedAttribute(symbol)
-            || IsContainedInTestFixture(symbol, excludeTests)
+            || IsImplicitlyInvokedMember(symbol)
+            || UnusedCodeConventions.HasFrameworkInvokedAttribute(symbol)
+            || UnusedCodeConventions.IsContainedInTestFixture(symbol, excludeTests)
             || IsExtensionMethodHostType(symbol);
     }
 
-    private static bool IsConventionInvokedFiltered(ISymbol symbol, bool excludeConventionInvoked)
-    {
-        if (!excludeConventionInvoked) return false;
-        if (symbol is INamedTypeSymbol type && IsConventionInvokedType(type)) return true;
-        return IsConventionInvokedMember(symbol);
-    }
-
-    /// <summary>
-    /// Detects types that are invoked by frameworks via reflection or convention rather than
-    /// direct C# call sites. Match by name shape and base-type chain so the analyzer doesn't
-    /// require the corresponding NuGet packages.
-    /// </summary>
-    private static bool IsConventionInvokedType(INamedTypeSymbol type)
-    {
-        // 1. EF Core migration snapshot — naming convention is enough.
-        if (type.Name.EndsWith("ModelSnapshot", StringComparison.Ordinal)) return true;
-
-        // 2. Walk base-type chain by simple name. Stop at System.Object to bound the walk.
-        for (var current = type.BaseType; current is not null; current = current.BaseType)
-        {
-            if (current.SpecialType == SpecialType.System_Object) break;
-            var baseName = current.Name;
-            if (baseName is "AbstractValidator" or "Hub" or "PageModel" or "Migration" or "ModelSnapshot")
-                return true;
-        }
-
-        // 3. ASP.NET middleware shape: public InvokeAsync(HttpContext) or Invoke(HttpContext).
-        //    Match the parameter type by simple name only so we don't pull Microsoft.AspNetCore.Http.
-        //    ASP.NET HealthCheck response-writer shape: method taking (HttpContext, HealthReport).
-        //    HealthCheck writers are registered via Action<HttpContext, HealthReport> delegates
-        //    (`ResponseWriter = MyType.WriteAsync`), so direct C# call sites don't exist even
-        //    though the method is live.
-        foreach (var member in type.GetMembers().OfType<IMethodSymbol>())
-        {
-            if (member.DeclaredAccessibility != Accessibility.Public) continue;
-
-            if (member.Name is "InvokeAsync" or "Invoke"
-                && member.Parameters.Length >= 1
-                && member.Parameters[0].Type.Name == "HttpContext")
-                return true;
-
-            if (member.Parameters.Length == 2
-                && member.Parameters[0].Type.Name == "HttpContext"
-                && member.Parameters[1].Type.Name == "HealthReport")
-                return true;
-        }
-
-        // 4. Attribute-based convention markers applied to the type declaration itself.
-        //    Covered families:
-        //      - MCP server catalogs: [McpServerToolType] / [McpServerPromptType] / [McpServerResourceType].
-        //        The ModelContextProtocol host discovers these types via reflection; no C# call
-        //        site exists for the class declaration.
-        //      - xUnit [CollectionDefinition("name")] holder types. xUnit looks them up by attribute;
-        //        the class itself is never constructed by user code.
-        foreach (var attribute in type.GetAttributes())
-        {
-            var name = attribute.AttributeClass?.Name;
-            if (name is null) continue;
-
-            var normalized = name.EndsWith("Attribute", StringComparison.Ordinal)
-                ? name[..^"Attribute".Length]
-                : name;
-
-            if (normalized is "McpServerToolType"
-                or "McpServerPromptType"
-                or "McpServerResourceType"
-                or "CollectionDefinition")
-                return true;
-        }
-
-        // 5. Reuse the existing test-fixture detection so xUnit/MSTest/NUnit fixture types are
-        //    uniformly excluded under the convention-invoked umbrella.
-        return IsLikelyTestFixtureType(type);
-    }
-
-    private static bool IsConventionInvokedMember(ISymbol symbol)
-    {
-        if (symbol.ContainingType is { } containingType && IsConventionInvokedType(containingType))
-            return true;
-
-        // Test-bridge accessor naming convention: members whose names end in
-        // `ForTest`, `ForTesting`, `_ForTest`, or `Internal` are typically internal
-        // hooks exposed for unit tests / InternalsVisibleTo consumers. Without this
-        // guard, `find_unused_symbols` reports them as `confidence=high` false
-        // positives because no direct C# caller exists in the production assembly
-        // (gh #775). Exact-suffix match is intentional — substring/case-insensitive
-        // matching would over-exclude. The whole guard is gated by
-        // `ExcludeConventionInvoked=true` (the default) via the wrapper at
-        // <see cref="IsConventionInvokedFiltered" /> — opt out to surface these.
-        if (symbol.Name.EndsWith("ForTest", StringComparison.Ordinal)
-            || symbol.Name.EndsWith("ForTesting", StringComparison.Ordinal)
-            || symbol.Name.EndsWith("_ForTest", StringComparison.Ordinal)
-            || symbol.Name.EndsWith("Internal", StringComparison.Ordinal))
-            return true;
-
-        foreach (var attribute in symbol.GetAttributes())
-        {
-            var name = attribute.AttributeClass?.Name;
-            if (name is "DbContextAttribute" or "MigrationAttribute") return true;
-        }
-
-        return false;
-    }
-
-    private static bool IsTestFixtureFiltered(ISymbol symbol, bool excludeTests) =>
-        excludeTests && symbol is INamedTypeSymbol namedType && IsLikelyTestFixtureType(namedType);
+    private static bool IsImplicitlyInvokedMember(ISymbol symbol) =>
+        IsExcludedMethodKind(symbol)
+        || IsInterfaceImplementation(symbol)
+        || IsOverrideMember(symbol)
+        || IsProgramEntryPoint(symbol);
 
     private static bool IsPublicFiltered(ISymbol symbol, bool includePublic) =>
         !includePublic && symbol.DeclaredAccessibility == Accessibility.Public;
@@ -458,11 +326,6 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
 
     private static bool IsProgramEntryPoint(ISymbol symbol) =>
         symbol is IMethodSymbol { Name: "Main", IsStatic: true };
-
-    private static bool IsContainedInTestFixture(ISymbol symbol, bool excludeTests) =>
-        excludeTests &&
-        symbol.ContainingType is not null &&
-        IsLikelyTestFixtureType(symbol.ContainingType);
 
     private static bool IsExtensionMethodHostType(ISymbol symbol) =>
         symbol is INamedTypeSymbol { IsStatic: true } staticType &&
@@ -596,44 +459,6 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
             if (name is null) continue;
             if (name is "JsonPropertyNameAttribute" or "JsonPropertyAttribute" or "JsonIncludeAttribute"
                 or "DataMemberAttribute")
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// BUG-N6: xUnit/NUnit/MSTest types are invoked by the test host via reflection; treat as
-    /// non-dead-code candidates when <paramref name="excludeTests"/> is true.
-    /// </summary>
-    private static bool IsLikelyTestFixtureType(INamedTypeSymbol type)
-    {
-        foreach (var attribute in type.GetAttributes())
-        {
-            var n = attribute.AttributeClass?.Name;
-            if (n is "TestFixtureAttribute" or "TestClassAttribute" or "CollectionAttribute")
-                return true;
-        }
-
-        if (type.Name.EndsWith("Tests", StringComparison.Ordinal) ||
-            type.Name.EndsWith("Test", StringComparison.Ordinal))
-            return true;
-
-        return false;
-    }
-
-    private static bool HasFrameworkInvokedAttribute(ISymbol symbol)
-    {
-        foreach (var attribute in symbol.GetAttributes())
-        {
-            var name = attribute.AttributeClass?.Name;
-            if (string.IsNullOrWhiteSpace(name)) continue;
-
-            var normalized = name.EndsWith("Attribute", StringComparison.Ordinal)
-                ? name[..^"Attribute".Length]
-                : name;
-
-            if (FrameworkInvokedAttributeNames.Contains(normalized))
                 return true;
         }
 
@@ -846,7 +671,7 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         if (SymbolEqualityComparer.Default.Equals(targetSymbol.ContainingType, hostType))
             return null;
 
-        if (IsFrameworkGlueWrapperTarget(targetSymbol, excludeFrameworkWrappers))
+        if (UnusedCodeConventions.IsFrameworkGlueWrapperTarget(targetSymbol, excludeFrameworkWrappers))
             return null;
 
         return targetSymbol;
@@ -942,51 +767,6 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
 
         forwarded.Add(parameter);
         return true;
-    }
-
-    /// <summary>
-    /// Thin forwarders to framework hosting/HTTP extension entry points are usually intentional
-    /// composition glue (minimal APIs, service registration, test extensions), not reinvented
-    /// primitive helpers.
-    /// </summary>
-    private static bool IsFrameworkGlueWrapperTarget(IMethodSymbol targetSymbol, bool excludeFrameworkWrappers)
-    {
-        if (!excludeFrameworkWrappers) return false;
-
-        var targetAssemblyName = targetSymbol.ContainingAssembly?.Name;
-        if (IsFrameworkGlueNamespaceOrAssembly(targetAssemblyName))
-            return true;
-
-        for (var ns = targetSymbol.ContainingNamespace;
-             ns is { IsGlobalNamespace: false };
-             ns = ns.ContainingNamespace)
-        {
-            var display = ns.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if (display.StartsWith("global::", StringComparison.Ordinal))
-                display = display["global::".Length..];
-
-            if (IsFrameworkGlueNamespaceOrAssembly(display))
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool IsFrameworkGlueNamespaceOrAssembly(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return false;
-
-        return string.Equals(name, "Microsoft.AspNetCore", StringComparison.Ordinal)
-            || name.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal)
-            || string.Equals(name, "System.Net.Http", StringComparison.Ordinal)
-            || name.StartsWith("System.Net.Http.", StringComparison.Ordinal)
-            || string.Equals(name, "Serilog.Extensions.Hosting", StringComparison.Ordinal)
-            || name.StartsWith("Serilog.Extensions.Hosting.", StringComparison.Ordinal)
-            || string.Equals(name, "Microsoft.Extensions.DependencyInjection", StringComparison.Ordinal)
-            || name.StartsWith("Microsoft.Extensions.DependencyInjection.", StringComparison.Ordinal)
-            || string.Equals(name, "Microsoft.Extensions.Http.Resilience", StringComparison.Ordinal)
-            || name.StartsWith("Microsoft.Extensions.Http.Resilience.", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1524,4 +1304,210 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
             Column: lineSpan.StartLinePosition.Character + 1,
             ProjectName: projectName);
     }
+}
+
+internal static class UnusedCodeConventions
+{
+    private static readonly HashSet<string> FrameworkInvokedAttributeNames =
+    [
+        "Fact",
+        "Theory",
+        "Test",
+        "TestMethod",
+        "TestCase",
+        "DataMember",
+        "JsonProperty",
+        "JsonRequired",
+        "JsonInclude",
+        "Required",
+        "Key",
+        "Column",
+        "Table",
+        "HttpGet",
+        "HttpPost",
+        "HttpPut",
+        "HttpDelete",
+        "HttpPatch",
+        "Route",
+        "ApiController",
+        "Controller",
+        "EventHandler",
+        "MessageHandler",
+        "Subscribe"
+    ];
+
+    internal static bool IsConventionInvokedFiltered(ISymbol symbol, bool excludeConventionInvoked)
+    {
+        if (!excludeConventionInvoked) return false;
+        if (symbol is INamedTypeSymbol type && IsConventionInvokedType(type)) return true;
+        return IsConventionInvokedMember(symbol);
+    }
+
+    /// <summary>
+    /// Detects types that are invoked by frameworks via reflection or convention rather than
+    /// direct C# call sites. Match by name shape and base-type chain so the analyzer doesn't
+    /// require the corresponding NuGet packages.
+    /// </summary>
+    private static bool IsConventionInvokedType(INamedTypeSymbol type) =>
+        type.Name.EndsWith("ModelSnapshot", StringComparison.Ordinal)
+        || HasFrameworkBaseType(type)
+        || type.GetMembers().OfType<IMethodSymbol>().Any(IsMiddlewareOrHealthCheckWriter)
+        || HasConventionMarker(type)
+        || IsLikelyTestFixtureType(type);
+
+    private static bool HasFrameworkBaseType(INamedTypeSymbol type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (current.SpecialType == SpecialType.System_Object) break;
+            var baseName = current.Name;
+            if (baseName is "AbstractValidator" or "Hub" or "PageModel" or "Migration" or "ModelSnapshot")
+                return true;
+        }
+
+        return false;
+    }
+
+    // ASP.NET discovers middleware by name and registers health check response writers as delegates.
+    private static bool IsMiddlewareOrHealthCheckWriter(IMethodSymbol member)
+    {
+        if (member.DeclaredAccessibility != Accessibility.Public
+            || member.Parameters.Length == 0
+            || member.Parameters[0].Type.Name != "HttpContext")
+            return false;
+
+        return member.Name is "InvokeAsync" or "Invoke"
+            || (member.Parameters.Length == 2 && member.Parameters[1].Type.Name == "HealthReport");
+    }
+
+    private static bool HasConventionMarker(INamedTypeSymbol type)
+    {
+        foreach (var attribute in type.GetAttributes())
+        {
+            var name = attribute.AttributeClass?.Name;
+            if (name is null) continue;
+
+            if (NormalizeAttributeName(name) is "McpServerToolType"
+                or "McpServerPromptType"
+                or "McpServerResourceType"
+                or "CollectionDefinition")
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsConventionInvokedMember(ISymbol symbol)
+    {
+        if (symbol.ContainingType is { } containingType && IsConventionInvokedType(containingType))
+            return true;
+
+        // Test-bridge accessor naming convention: members whose names end in
+        // `ForTest`, `ForTesting`, `_ForTest`, or `Internal` are typically internal
+        // hooks exposed for unit tests / InternalsVisibleTo consumers. Without this
+        // guard, `find_unused_symbols` reports them as `confidence=high` false
+        // positives because no direct C# caller exists in the production assembly
+        // (gh #775). Exact-suffix match is intentional — substring/case-insensitive
+        // matching would over-exclude. The whole guard is gated by
+        // `ExcludeConventionInvoked=true` (the default) via the wrapper at
+        // <see cref="IsConventionInvokedFiltered" /> — opt out to surface these.
+        if (symbol.Name.EndsWith("ForTest", StringComparison.Ordinal)
+            || symbol.Name.EndsWith("ForTesting", StringComparison.Ordinal)
+            || symbol.Name.EndsWith("Internal", StringComparison.Ordinal))
+            return true;
+
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            var name = attribute.AttributeClass?.Name;
+            if (name is "DbContextAttribute" or "MigrationAttribute") return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsTestFixtureFiltered(ISymbol symbol, bool excludeTests) =>
+        excludeTests && symbol is INamedTypeSymbol namedType && IsLikelyTestFixtureType(namedType);
+
+    internal static bool IsContainedInTestFixture(ISymbol symbol, bool excludeTests) =>
+        excludeTests &&
+        symbol.ContainingType is not null &&
+        IsLikelyTestFixtureType(symbol.ContainingType);
+
+    // Fixture types participate in both explicit test exclusions and convention-based discovery.
+    private static bool IsLikelyTestFixtureType(INamedTypeSymbol type)
+    {
+        foreach (var attribute in type.GetAttributes())
+        {
+            var n = attribute.AttributeClass?.Name;
+            if (n is "TestFixtureAttribute" or "TestClassAttribute" or "CollectionAttribute")
+                return true;
+        }
+
+        if (type.Name.EndsWith("Tests", StringComparison.Ordinal) ||
+            type.Name.EndsWith("Test", StringComparison.Ordinal))
+            return true;
+
+        return false;
+    }
+
+    private static string NormalizeAttributeName(string name) =>
+        name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^"Attribute".Length] : name;
+
+    internal static bool HasFrameworkInvokedAttribute(ISymbol symbol)
+    {
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            var name = attribute.AttributeClass?.Name;
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            if (FrameworkInvokedAttributeNames.Contains(NormalizeAttributeName(name)))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Thin forwarders to framework hosting/HTTP extension entry points are usually intentional
+    /// composition glue (minimal APIs, service registration, test extensions), not reinvented
+    /// primitive helpers.
+    /// </summary>
+    internal static bool IsFrameworkGlueWrapperTarget(IMethodSymbol targetSymbol, bool excludeFrameworkWrappers)
+    {
+        if (!excludeFrameworkWrappers) return false;
+
+        var targetAssemblyName = targetSymbol.ContainingAssembly?.Name;
+        if (IsFrameworkGlueNamespaceOrAssembly(targetAssemblyName))
+            return true;
+
+        for (var ns = targetSymbol.ContainingNamespace;
+             ns is { IsGlobalNamespace: false };
+             ns = ns.ContainingNamespace)
+        {
+            var display = ns.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (display.StartsWith("global::", StringComparison.Ordinal))
+                display = display["global::".Length..];
+
+            if (IsFrameworkGlueNamespaceOrAssembly(display))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsFrameworkGlueNamespaceOrAssembly(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        return MatchesRoot(name, "Microsoft.AspNetCore")
+            || MatchesRoot(name, "System.Net.Http")
+            || MatchesRoot(name, "Serilog.Extensions.Hosting")
+            || MatchesRoot(name, "Microsoft.Extensions.DependencyInjection")
+            || MatchesRoot(name, "Microsoft.Extensions.Http.Resilience");
+    }
+
+    private static bool MatchesRoot(string name, string root) =>
+        name.StartsWith(root, StringComparison.Ordinal)
+        && (name.Length == root.Length || name[root.Length] == '.');
 }

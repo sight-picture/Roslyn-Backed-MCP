@@ -40,6 +40,62 @@ public sealed class UnusedSymbolScanFailSafeTests
     private const string WorkspaceId = "unused-scan-fail-safe-test-ws";
 
     [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    public async Task FindUnusedSymbols_ConventionAndFixtureExclusions_AreIndependent(
+        bool excludeConventions, bool excludeTests)
+    {
+        const string source = """
+            namespace Sample;
+            class FactAttribute : System.Attribute { }
+            class McpServerToolTypeAttribute : System.Attribute { }
+            class MigrationAttribute : System.Attribute { }
+            class HttpContext { }
+            class HealthReport { }
+            class Hub { }
+            class Intermediate : Hub { }
+            class Chat : Intermediate { void OnChat() { } }
+            class DataModelSnapshot { void OnSnapshot() { } }
+            [McpServerToolType] class Tools { void OnTool() { } }
+            class Middleware { public void InvokeAsync(HttpContext context, int count) { } void OnRequest() { } }
+            class Writer { public void Write(HttpContext context, HealthReport report) { } void OnReport() { } }
+            class ExampleTests { void OnFixture() { } }
+            class Ordinary
+            {
+                void Invoke(HttpContext context) { }
+                public void Write(HealthReport report, HttpContext context) { }
+                void OnOrdinary() { }
+                [Migration] void OnMigration() { }
+                [Fact] void OnFact() { }
+            }
+            """;
+        var (analyzer, manager, _) = BuildAnalyzerWithSource(source);
+        var compilation = await manager.GetCurrentSolution(WorkspaceId).Projects.Single().GetCompilationAsync();
+        Assert.IsNotNull(compilation);
+        Assert.IsEmpty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+
+        var hits = await analyzer.FindUnusedSymbolsAsync(
+            WorkspaceId,
+            new UnusedSymbolsAnalysisOptions
+            {
+                ExcludeConventionInvoked = excludeConventions,
+                ExcludeTests = excludeTests
+            },
+            default);
+
+        var expected = new List<string> { "OnOrdinary" };
+        if (!excludeConventions)
+        {
+            expected.AddRange(["OnChat", "OnSnapshot", "OnTool", "OnRequest", "OnReport", "OnMigration"]);
+            if (!excludeTests) expected.Add("OnFixture");
+        }
+
+        CollectionAssert.AreEquivalent(expected, hits.Select(hit => hit.SymbolName)
+            .Where(name => name.StartsWith("On", StringComparison.Ordinal)).ToArray());
+    }
+
+    [TestMethod]
     public async Task FindUnusedSymbols_PrivateStaticMethodInvokedEarlierInFile_IsNeverReportedUnused()
     {
         const string source = """
@@ -180,7 +236,7 @@ public sealed class UnusedSymbolScanFailSafeTests
 
         // The UnusedCodeAnalyzer built above is not exercised by this DeadCodeService-focused
         // test; discard it so the shared BuildAnalyzerWithSource helper stays reusable across
-        // all four tests in this file without an unused-variable warning.
+        // all tests in this file without an unused-variable warning.
         _ = analyzer;
     }
 

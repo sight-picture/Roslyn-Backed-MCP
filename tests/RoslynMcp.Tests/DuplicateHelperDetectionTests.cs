@@ -301,6 +301,41 @@ public sealed class DuplicateHelperDetectionTests
     }
 
     [TestMethod]
+    [DataRow("Microsoft.AspNetCore", "External", true, false)]
+    [DataRow("Microsoft.AspNetCore.Hosting", "External", true, false)]
+    [DataRow("Microsoft.AspNetCoreX", "External", true, true)]
+    [DataRow("External", "Microsoft.AspNetCore", true, false)]
+    [DataRow("External", "Microsoft.AspNetCore.Hosting", true, false)]
+    [DataRow("External", "Microsoft.AspNetCoreX", true, true)]
+    [DataRow("External", "Microsoft.AspnetCore", true, true)]
+    [DataRow("Microsoft.AspNetCore", "External", false, true)]
+    [DataRow("External", "Microsoft.AspNetCore.Hosting", false, true)]
+    public async Task FindDuplicateHelpers_FrameworkRoots_MatchOrdinalAssemblyOrNamespaceSegments(
+        string assemblyName, string targetNamespace, bool excludeWrappers, bool expectHit)
+    {
+        var library = CreateMetadataReference($$"""
+            namespace {{targetNamespace}};
+            public static class Library { public static int Forward(int value) => value; }
+            """, assemblyName);
+        var source = $$"""
+            internal static class Helpers
+            {
+                public static int Wrap(int value) => {{targetNamespace}}.Library.Forward(value);
+                public static bool IsBlank(string value) => string.IsNullOrWhiteSpace(value);
+            }
+            """;
+        Assert.AreEqual(string.Empty, await GetCompilationErrorsAsync(source, library));
+        var analyzer = BuildAnalyzerWithSource(source, library);
+        var hits = await analyzer.FindDuplicateHelpersAsync(
+            WorkspaceId,
+            new DuplicateHelperAnalysisOptions { ExcludeFrameworkWrappers = excludeWrappers },
+            default);
+
+        string[] expected = expectHit ? ["Wrap", "IsBlank"] : ["IsBlank"];
+        CollectionAssert.AreEquivalent(expected, hits.Select(hit => hit.SymbolName).ToArray());
+    }
+
+    [TestMethod]
     public async Task FindDuplicateHelpers_FrameworkExtensionForwarders_AreNotDetected_ByDefault()
     {
         var frameworkReference = CreateMetadataReference("""
