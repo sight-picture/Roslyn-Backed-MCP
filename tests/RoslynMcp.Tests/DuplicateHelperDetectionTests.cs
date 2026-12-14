@@ -447,6 +447,54 @@ public sealed class DuplicateHelperDetectionTests
     }
 
     [TestMethod]
+    public async Task FindDuplicateHelpers_BoundDelegations_PreserveTargetAndParameterCoverage()
+    {
+        var library = CreateMetadataReference("""
+            public static class Library
+            {
+                public static long Pick(long n) => n;
+                public static string Pick(string s) => s;
+                public static T Identity<T>(T item) => item;
+                public static int Optional(int n, int extra = 0) => n + extra;
+                public static int Sum(params int[] values) => values.Length;
+            }
+            """);
+        const string source = """
+            internal static class Helpers
+            {
+                public static long Widen(int n) => Library.Pick(n);
+                public static long Cast(int n) => Library.Pick((long)n);
+                public static string Text(string s) => Library.Pick(s);
+                public static int Generic(int n) => Library.Identity(n);
+                public static int Default(int n) => Library.Optional(n);
+                public static int Repeat(int a, int b) => Library.Sum(a, b, a);
+                public static int Missing(int a, int b) => Library.Sum(a, a);
+                public static int Extra(int n) => Library.Sum(n, 1);
+                public static int Twice(int n) { Library.Pick(n); return Library.Identity(n); }
+            }
+            """;
+        Assert.AreEqual(string.Empty, await GetCompilationErrorsAsync(source, library));
+        var analyzer = BuildAnalyzerWithSource(source, library);
+        var hits = await analyzer.FindDuplicateHelpersAsync(WorkspaceId, new DuplicateHelperAnalysisOptions(), default);
+
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                ("Widen", "Library.Pick(long)"),
+                ("Text", "Library.Pick(string)"),
+                ("Generic", "Library.Identity<int>(int)"),
+                ("Default", "Library.Optional(int, int)"),
+                ("Repeat", "Library.Sum(params int[])")
+            },
+            hits.Select(hit => (hit.SymbolName, hit.CanonicalTarget)).ToArray());
+        foreach (var hit in hits)
+        {
+            Assert.AreEqual("ExternalFramework", hit.CanonicalTargetAssembly);
+            Assert.AreEqual("high", hit.Confidence);
+        }
+    }
+
+    [TestMethod]
     public async Task FindDuplicateHelpers_LimitCapsResults()
     {
         // Confirm the `Limit` option clamps the result count even when more hits exist.
@@ -468,6 +516,8 @@ public sealed class DuplicateHelperDetectionTests
             default);
 
         Assert.AreEqual(2, hits.Count, "Result count must be capped by Limit.");
+        Assert.AreEqual("IsBlankA", hits[0].SymbolName);
+        Assert.AreEqual("IsBlankB", hits[1].SymbolName);
     }
 
     /// <summary>

@@ -433,6 +433,34 @@ public sealed class DeadFieldDetectorTests
     }
 
     [TestMethod]
+    public async Task FindDeadFields_QualifiedOutArgument_BlocksRemovalAtWriteSite()
+    {
+        const string source = """
+            namespace Sample;
+            internal sealed class Counter
+            {
+                private int _value;
+                public void Parse(string text)
+                {
+                    int.TryParse(text, out this._value);
+                }
+            }
+            """;
+
+        var analyzer = BuildAnalyzerWithSource(source);
+        var hits = await analyzer.FindDeadFieldsAsync(WorkspaceId, new DeadFieldsAnalysisOptions(), default);
+
+        var field = hits.Single();
+        Assert.AreEqual("_value", field.SymbolName);
+        Assert.AreEqual("never-read", field.UsageKind);
+        Assert.AreEqual(0, field.ReadReferenceCount);
+        Assert.AreEqual(1, field.WriteReferenceCount);
+        Assert.IsFalse(field.SafelyRemovable);
+        Assert.IsNotNull(field.RemovalBlockedBy);
+        Assert.AreEqual($"Write@{field.FilePath}:7:37", field.RemovalBlockedBy.Single());
+    }
+
+    [TestMethod]
     public async Task FindDeadFields_LimitCapsResults()
     {
         const string source = """
@@ -453,6 +481,8 @@ public sealed class DeadFieldDetectorTests
             default);
 
         Assert.AreEqual(2, hits.Count);
+        Assert.AreEqual("_a", hits[0].SymbolName);
+        Assert.AreEqual("_b", hits[1].SymbolName);
     }
 
     private UnusedCodeAnalyzer BuildAnalyzerWithSource(string source)
