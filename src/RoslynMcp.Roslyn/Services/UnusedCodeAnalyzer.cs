@@ -1275,24 +1275,14 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         var results = new List<DeadLocalDto>();
 
         var projects = ProjectFilterHelper.ResolveProjects(solution, options.ProjectFilter);
-        foreach (var project in projects)
-        {
-            if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-
-            var compilation = await _compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
-            if (compilation is null) continue;
-
-            foreach (var tree in compilation.SyntaxTrees)
+        await VisitSourceTreesAsync(
+            workspaceId, projects, () => ShouldStopScan(results.Count, options.Limit, ct),
+            (project, model, root) =>
             {
-                if (ct.IsCancellationRequested || results.Count >= options.Limit) break;
-                if (PathFilter.IsGeneratedOrContentFile(tree.FilePath)) continue;
-
-                var semanticModel = compilation.GetSemanticModel(tree);
-                var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
-
-                CollectDeadLocalsInTree(root, semanticModel, project.Name, options.Limit, results, ct);
-            }
-        }
+                CollectDeadLocalsInTree(root, model, project.Name, options.Limit, results, ct);
+                return Task.CompletedTask;
+            },
+            ct).ConfigureAwait(false);
 
         return results;
     }
@@ -1313,44 +1303,54 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
     {
         foreach (var bodyOwner in EnumerateMethodLikeBodyOwners(root))
         {
-            if (ct.IsCancellationRequested || results.Count >= limit) break;
+            if (ShouldStopScan(results.Count, limit, ct)) break;
+            CollectDeadLocalsInBody(bodyOwner, semanticModel, projectName, limit, results, ct);
+        }
+    }
 
-            var (body, ownerSymbol, methodName, containingTypeName) = ResolveBodyAndOwnerNames(bodyOwner, semanticModel, ct);
-            if (body is null) continue;
+    private static void CollectDeadLocalsInBody(
+        SyntaxNode bodyOwner,
+        SemanticModel semanticModel,
+        string projectName,
+        int limit,
+        List<DeadLocalDto> results,
+        CancellationToken ct)
+    {
+        var (body, ownerSymbol, methodName, containingTypeName) = ResolveBodyAndOwnerNames(bodyOwner, semanticModel, ct);
+        if (body is null || TryAnalyzeLocalFlow(semanticModel, body) is not { Succeeded: true } flow)
+            return;
 
-            DataFlowAnalysis? flow;
-            try
-            {
-                // SemanticModel.AnalyzeDataFlow throws ArgumentException for bodies
-                // it can't analyze (zero-statement blocks, unreachable code, etc.).
-                // Treat those as "no dead locals" rather than aborting the scan.
-                flow = semanticModel.AnalyzeDataFlow(body);
-            }
-            catch (ArgumentException)
-            {
-                continue;
-            }
+        var readInside = new HashSet<ISymbol>(flow.ReadInside, SymbolEqualityComparer.Default);
 
-            if (flow is null || !flow.Succeeded) continue;
+        foreach (var symbol in flow.WrittenInside)
+        {
+            if (ShouldStopScan(results.Count, limit, ct)) break;
 
-            // Build a lookup of locals that are written inside the body. We then check
-            // each one against ReadInside; absence ⇒ dead-local candidate.
-            var readInside = new HashSet<ISymbol>(flow.ReadInside, SymbolEqualityComparer.Default);
+            if (symbol is not ILocalSymbol local) continue;
+            if (!IsDeadLocalCandidate(local, readInside, ownerSymbol)) continue;
 
-            foreach (var symbol in flow.WrittenInside)
-            {
-                if (ct.IsCancellationRequested || results.Count >= limit) break;
+            var dto = BuildDeadLocalDto(local, methodName, containingTypeName, projectName);
+            if (dto is null) continue;
 
-                if (symbol is not ILocalSymbol local) continue;
-                if (readInside.Contains(symbol)) continue;
-                if (!IsLocalOwnedByBody(local, ownerSymbol)) continue;
-                if (ShouldSkipLocalForDeadLocalAnalysis(local)) continue;
+            results.Add(dto);
+        }
+    }
 
-                var dto = BuildDeadLocalDto(local, methodName, containingTypeName, projectName);
-                if (dto is null) continue;
+    private static bool IsDeadLocalCandidate(ILocalSymbol local, HashSet<ISymbol> readInside, ISymbol? ownerSymbol)
+        => !readInside.Contains(local)
+            && IsLocalOwnedByBody(local, ownerSymbol)
+            && !ShouldSkipLocalForDeadLocalAnalysis(local);
 
-                results.Add(dto);
-            }
+    private static DataFlowAnalysis? TryAnalyzeLocalFlow(SemanticModel semanticModel, SyntaxNode body)
+    {
+        try
+        {
+            return semanticModel.AnalyzeDataFlow(body);
+        }
+        catch (ArgumentException)
+        {
+            // An unsupported body must not abort analysis of subsequent owners.
+            return null;
         }
     }
 
@@ -1413,17 +1413,27 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         SemanticModel semanticModel,
         CancellationToken ct)
     {
-        SyntaxNode? body = bodyOwner switch
+        var body = GetAnalyzableBody(bodyOwner);
+        if (body is null) return (null, null, string.Empty, null);
+
+        var declaredSymbol = semanticModel.GetDeclaredSymbol(bodyOwner, ct);
+        var methodName = declaredSymbol?.Name ?? GetFallbackOwnerName(bodyOwner);
+
+        var containingTypeName = declaredSymbol?.ContainingType?.Name;
+        return (body, declaredSymbol, methodName, containingTypeName);
+    }
+
+    private static SyntaxNode? GetAnalyzableBody(SyntaxNode bodyOwner)
+        => bodyOwner switch
         {
             BaseMethodDeclarationSyntax m => (SyntaxNode?)m.Body ?? m.ExpressionBody?.Expression,
             AccessorDeclarationSyntax a => (SyntaxNode?)a.Body ?? a.ExpressionBody?.Expression,
             LocalFunctionStatementSyntax lf => (SyntaxNode?)lf.Body ?? lf.ExpressionBody?.Expression,
             _ => null
         };
-        if (body is null) return (null, null, string.Empty, null);
 
-        var declaredSymbol = semanticModel.GetDeclaredSymbol(bodyOwner, ct);
-        var methodName = declaredSymbol?.Name ?? bodyOwner switch
+    private static string GetFallbackOwnerName(SyntaxNode bodyOwner)
+        => bodyOwner switch
         {
             MethodDeclarationSyntax md => md.Identifier.ValueText,
             ConstructorDeclarationSyntax cd => cd.Identifier.ValueText,
@@ -1432,10 +1442,6 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
             AccessorDeclarationSyntax ad => ad.Keyword.ValueText,
             _ => "<anonymous>"
         };
-
-        var containingTypeName = declaredSymbol?.ContainingType?.Name;
-        return (body, declaredSymbol, methodName, containingTypeName);
-    }
 
     /// <summary>
     /// True for locals we deliberately do NOT flag as dead even when they are
@@ -1464,37 +1470,17 @@ public sealed class UnusedCodeAnalyzer : IUnusedCodeAnalyzer
         // initializer. Removing them changes API shape (visible name in nameof, etc.).
         if (local.IsConst) return true;
 
-        // Inspect the declaration syntax to filter the call-site / catch / pattern shapes.
-        foreach (var declRef in local.DeclaringSyntaxReferences)
-        {
-            var node = declRef.GetSyntax();
-
-            // out var x in Foo(out var x). Bare declaration of an out parameter at
-            // the call site — required to invoke the API. IDE0059 separately
-            // suggests collapsing to `out _`.
-            if (node is SingleVariableDesignationSyntax { Parent: DeclarationExpressionSyntax { Parent: ArgumentSyntax } })
-                return true;
-
-            // Pattern-matching designations: `if (x is Foo y)`, `switch (x) { case Foo y: ... }`.
-            // The local is required by the pattern shape; "unread" patterns are
-            // legitimately a type-test idiom (e.g. caller only cares about the success).
-            if (node is SingleVariableDesignationSyntax { Parent: DeclarationPatternSyntax }
-                or SingleVariableDesignationSyntax { Parent: VarPatternSyntax }
-                or SingleVariableDesignationSyntax { Parent: RecursivePatternSyntax })
-                return true;
-
-            // Tuple deconstruction designations: `var (_, b) = Foo();` — the named
-            // half is reachable for the user but the "unused" half is positionally
-            // required by the deconstruction shape, so flagging produces noise.
-            if (node is SingleVariableDesignationSyntax { Parent: ParenthesizedVariableDesignationSyntax })
-                return true;
-
-            // catch (Exception ex) — the local is required by the catch syntax.
-            if (node is CatchDeclarationSyntax) return true;
-        }
-
-        return false;
+        return local.DeclaringSyntaxReferences.Any(reference => IsExcludedLocalDeclaration(reference.GetSyntax()));
     }
+
+    private static bool IsExcludedLocalDeclaration(SyntaxNode node)
+        => node is CatchDeclarationSyntax
+            or SingleVariableDesignationSyntax
+            {
+                Parent: DeclarationExpressionSyntax { Parent: ArgumentSyntax }
+                    or DeclarationPatternSyntax or VarPatternSyntax or RecursivePatternSyntax
+                    or ParenthesizedVariableDesignationSyntax
+            };
 
     /// <summary>
     /// Builds a <see cref="DeadLocalDto"/> for a flagged dead local. Returns <c>null</c>
