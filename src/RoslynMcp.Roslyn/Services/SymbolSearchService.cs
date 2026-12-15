@@ -275,24 +275,20 @@ public sealed class SymbolSearchService : ISymbolSearchService
     {
         var symbols = new List<DocumentSymbolDto>();
 
-        foreach (var child in node.ChildNodes())
+        foreach (var child in node.ChildNodes().OfType<MemberDeclarationSyntax>())
         {
             if (ct.IsCancellationRequested) break;
 
             switch (child)
             {
                 case NamespaceDeclarationSyntax ns:
-                    symbols.Add(new DocumentSymbolDto(
-                        ns.Name.ToString(), "Namespace", null,
-                        ns.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        ns.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        CollectSymbols(ns, ct)));
+                    symbols.Add(Outline(ns, ns.Name.ToString(), "Namespace", CollectSymbols(ns, ct)));
                     break;
                 case FileScopedNamespaceDeclarationSyntax fns:
                     symbols.AddRange(CollectSymbols(fns, ct));
                     break;
-                case TypeDeclarationSyntax typeDecl:
-                    var kind = typeDecl switch
+                case TypeDeclarationSyntax type:
+                    var kind = type switch
                     {
                         ClassDeclarationSyntax => "Class",
                         InterfaceDeclarationSyntax => "Interface",
@@ -300,34 +296,24 @@ public sealed class SymbolSearchService : ISymbolSearchService
                         RecordDeclarationSyntax r => r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ? "RecordStruct" : "Record",
                         _ => "Type"
                     };
-                    symbols.Add(new DocumentSymbolDto(
-                        typeDecl.Identifier.Text, kind,
-                        typeDecl.Modifiers.Select(m => m.Text).ToList(),
-                        typeDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        typeDecl.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        CollectMembers(typeDecl, ct)));
+                    symbols.Add(Outline(type, type.Identifier.Text, kind, CollectSymbols(type, ct)));
                     break;
-                case EnumDeclarationSyntax enumDecl:
-                    symbols.Add(new DocumentSymbolDto(
-                        enumDecl.Identifier.Text, "Enum",
-                        enumDecl.Modifiers.Select(m => m.Text).ToList(),
-                        enumDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        enumDecl.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        enumDecl.Members.Select(m => new DocumentSymbolDto(
-                            m.Identifier.Text, "EnumMember", null,
-                            m.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                            m.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                            null)).ToList()));
+                case EnumDeclarationSyntax enumeration:
+                    symbols.Add(Outline(enumeration, enumeration.Identifier.Text, "Enum",
+                        enumeration.Members.Select(m => Outline(m, m.Identifier.Text, "EnumMember", null)).ToList()));
                     break;
-                case DelegateDeclarationSyntax delegateDecl:
-                    symbols.Add(new DocumentSymbolDto(
-                        delegateDecl.Identifier.Text, "Delegate",
-                        delegateDecl.Modifiers.Select(m => m.Text).ToList(),
-                        delegateDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        delegateDecl.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        null));
+                case DelegateDeclarationSyntax declaration:
+                    symbols.Add(Outline(declaration, declaration.Identifier.Text, "Delegate", null));
                     break;
-                case GlobalStatementSyntax:
+                case BaseFieldDeclarationSyntax field when node is TypeDeclarationSyntax:
+                    foreach (var variable in field.Declaration.Variables)
+                    {
+                        symbols.Add(Outline(field, variable.Identifier.Text, field is EventFieldDeclarationSyntax ? "Event" : "Field", null));
+                    }
+                    break;
+                default:
+                    if (node is TypeDeclarationSyntax && OutlineMember(child) is { } member)
+                        symbols.Add(member);
                     break;
             }
         }
@@ -335,80 +321,32 @@ public sealed class SymbolSearchService : ISymbolSearchService
         return symbols;
     }
 
-    private static IReadOnlyList<DocumentSymbolDto> CollectMembers(TypeDeclarationSyntax typeDecl, CancellationToken ct)
+    private static DocumentSymbolDto? OutlineMember(MemberDeclarationSyntax member) => member switch
     {
-        var members = new List<DocumentSymbolDto>();
+        MethodDeclarationSyntax method => Outline(method, method.Identifier.Text, "Method", null),
+        PropertyDeclarationSyntax property => Outline(property, property.Identifier.Text, "Property", null),
+        EventDeclarationSyntax evt => Outline(evt, evt.Identifier.Text, "Event", null),
+        ConstructorDeclarationSyntax ctor => Outline(ctor, ctor.Identifier.Text, "Constructor", null),
+        DestructorDeclarationSyntax dtor => Outline(dtor, $"~{dtor.Identifier.Text}", "Destructor", null),
+        IndexerDeclarationSyntax indexer => Outline(indexer, "this", "Indexer", null),
+        OperatorDeclarationSyntax op => Outline(op,
+            $"operator {CheckedPrefix(op.CheckedKeyword)}{op.OperatorToken.Text}", "Operator", null),
+        ConversionOperatorDeclarationSyntax conversion => Outline(conversion,
+            $"{conversion.ImplicitOrExplicitKeyword.Text} operator {CheckedPrefix(conversion.CheckedKeyword)}{conversion.Type}",
+            "ConversionOperator", null),
+        _ => null
+    };
 
-        foreach (var member in typeDecl.Members)
-        {
-            if (ct.IsCancellationRequested) break;
+    private static string CheckedPrefix(SyntaxToken keyword) => keyword.IsKind(SyntaxKind.CheckedKeyword) ? "checked " : "";
 
-            switch (member)
-            {
-                case MethodDeclarationSyntax method:
-                    members.Add(new DocumentSymbolDto(
-                        method.Identifier.Text, "Method",
-                        method.Modifiers.Select(m => m.Text).ToList(),
-                        method.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        method.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        null));
-                    break;
-                case PropertyDeclarationSyntax prop:
-                    members.Add(new DocumentSymbolDto(
-                        prop.Identifier.Text, "Property",
-                        prop.Modifiers.Select(m => m.Text).ToList(),
-                        prop.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        prop.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        null));
-                    break;
-                case FieldDeclarationSyntax field:
-                    foreach (var variable in field.Declaration.Variables)
-                    {
-                        members.Add(new DocumentSymbolDto(
-                            variable.Identifier.Text, "Field",
-                            field.Modifiers.Select(m => m.Text).ToList(),
-                            field.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                            field.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                            null));
-                    }
-                    break;
-                case EventDeclarationSyntax evt:
-                    members.Add(new DocumentSymbolDto(
-                        evt.Identifier.Text, "Event",
-                        evt.Modifiers.Select(m => m.Text).ToList(),
-                        evt.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        evt.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        null));
-                    break;
-                case ConstructorDeclarationSyntax ctor:
-                    members.Add(new DocumentSymbolDto(
-                        ctor.Identifier.Text, "Constructor",
-                        ctor.Modifiers.Select(m => m.Text).ToList(),
-                        ctor.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        ctor.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        null));
-                    break;
-                case TypeDeclarationSyntax nestedType:
-                    var kind = nestedType switch
-                    {
-                        ClassDeclarationSyntax => "Class",
-                        InterfaceDeclarationSyntax => "Interface",
-                        StructDeclarationSyntax => "Struct",
-                        // Mirror the top-level CollectSymbols switch so a nested `record struct`
-                        // surfaces as "RecordStruct" instead of being collapsed to "Record".
-                        RecordDeclarationSyntax r => r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ? "RecordStruct" : "Record",
-                        _ => "Type"
-                    };
-                    members.Add(new DocumentSymbolDto(
-                        nestedType.Identifier.Text, kind,
-                        nestedType.Modifiers.Select(m => m.Text).ToList(),
-                        nestedType.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                        nestedType.GetLocation().GetLineSpan().EndLinePosition.Line + 1,
-                        CollectMembers(nestedType, ct)));
-                    break;
-            }
-        }
-
-        return members;
+    private static DocumentSymbolDto Outline(
+        MemberDeclarationSyntax declaration, string name, string kind, IReadOnlyList<DocumentSymbolDto>? children)
+    {
+        var span = declaration.GetLocation().GetLineSpan();
+        var modifiers = declaration is NamespaceDeclarationSyntax or EnumMemberDeclarationSyntax
+            ? null
+            : declaration.Modifiers.Select(m => m.Text).ToList();
+        return new DocumentSymbolDto(name, kind, modifiers,
+            span.StartLinePosition.Line + 1, span.EndLinePosition.Line + 1, children);
     }
 }
