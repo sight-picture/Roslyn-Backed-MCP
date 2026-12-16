@@ -16,3 +16,7 @@
 ## Evidence
 
 - PR 1964 states the Linux gap in its body, changelog fragment and class remarks. .NET has no openat/unlinkat, so this needs libc interop. Parent-chain components of the root itself are followed by the OS on both platforms (caller trust boundary).
+
+## Notes
+
+2026-12-16: PR 2350 routes test-result and coverage cleanup through NoFollowDirectoryDeleter, so the path-based portable walk now covers those sites too.
