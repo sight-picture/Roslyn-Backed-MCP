@@ -44,12 +44,12 @@ public sealed class SymbolSearchService : ISymbolSearchService
         var results = new List<SymbolDto>();
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
 
-        var (allowedProjectPaths, earlyEmpty) = ResolveAllowedProjectPaths(solution, projectFilter);
-        if (earlyEmpty)
+        var selectedProjects = ResolveSelectedProjects(solution, projectFilter);
+        if (selectedProjects is { Count: 0 })
             return [];
 
         await RunPrimaryPatternSearchAsync(
-            solution, query, maxResults, kindFilter, namespaceFilter, allowedProjectPaths, results, seenKeys, ct).ConfigureAwait(false);
+            solution, query, maxResults, kindFilter, namespaceFilter, selectedProjects, results, seenKeys, ct).ConfigureAwait(false);
 
         // symbol-search-partial-match-gap: FQN-substring pass. Only runs when we still have
         // budget under `maxResults` — most queries are single-word simple-name lookups and the
@@ -57,26 +57,25 @@ public sealed class SymbolSearchService : ISymbolSearchService
         if (results.Count < maxResults && !ct.IsCancellationRequested)
         {
             await RunFqnSubstringFallbackAsync(
-                solution, workspaceId, _compilationCache, query, maxResults, kindFilter, namespaceFilter, allowedProjectPaths, results, seenKeys, ct).ConfigureAwait(false);
+                solution, workspaceId, _compilationCache, query, maxResults, kindFilter, namespaceFilter, selectedProjects, results, seenKeys, ct).ConfigureAwait(false);
         }
 
         return results;
     }
 
-    private static (HashSet<string>? AllowedProjectPaths, bool EarlyEmpty) ResolveAllowedProjectPaths(
-        Solution solution, string? projectFilter)
+    // null = unfiltered (whole solution). Otherwise the projects whose name matches, so admission
+    // is by declaring project. A linked file has one path in several projects, so a path-based
+    // check would admit a sibling-only declaration.
+    private static IReadOnlyList<Project>? ResolveSelectedProjects(Solution solution, string? projectFilter)
     {
         if (projectFilter is null)
-            return (null, false);
+            return null;
 
-        var allowedProjectPaths = solution.Projects
-            .Where(project => string.Equals(project.Name, projectFilter, StringComparison.OrdinalIgnoreCase))
-            .SelectMany(project => project.Documents)
-            .Where(document => !string.IsNullOrWhiteSpace(document.FilePath))
-            .Select(document => Path.GetFullPath(document.FilePath!))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A blank filter names no project. Handle it before the helper, which treats blank as "all".
+        if (string.IsNullOrWhiteSpace(projectFilter))
+            return [];
 
-        return (allowedProjectPaths, allowedProjectPaths.Count == 0);
+        return ProjectFilterHelper.FilterProjects(solution, projectFilter).ToList();
     }
 
     private static async Task RunPrimaryPatternSearchAsync(
@@ -85,19 +84,45 @@ public sealed class SymbolSearchService : ISymbolSearchService
         int limit,
         string? kindFilter,
         string? namespaceFilter,
-        HashSet<string>? allowedProjectPaths,
+        IReadOnlyList<Project>? selectedProjects,
         List<SymbolDto> results,
         HashSet<string> seenKeys,
         CancellationToken ct)
     {
-        var symbols = await SymbolFinder.FindSourceDeclarationsWithPatternAsync(
-            solution, query, SymbolFilter.All, ct).ConfigureAwait(false);
+        if (selectedProjects is null)
+        {
+            var symbols = await SymbolFinder.FindSourceDeclarationsWithPatternAsync(
+                solution, query, SymbolFilter.All, ct).ConfigureAwait(false);
+            AddDeclarations(symbols, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct);
+            return;
+        }
 
+        foreach (var project in selectedProjects)
+        {
+            var symbols = await SymbolFinder.FindSourceDeclarationsWithPatternAsync(
+                project, query, SymbolFilter.All, ct).ConfigureAwait(false);
+            if (!AddDeclarations(symbols, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct))
+                return;
+        }
+    }
+
+    private static bool AddDeclarations(
+        IEnumerable<ISymbol> symbols,
+        int limit,
+        string? kindFilter,
+        string? namespaceFilter,
+        Solution solution,
+        List<SymbolDto> results,
+        HashSet<string> seenKeys,
+        CancellationToken ct)
+    {
         foreach (var symbol in symbols)
         {
-            if (!TryAddSymbol(symbol, limit, kindFilter, namespaceFilter, allowedProjectPaths, solution, results, seenKeys, ct))
-                break;
+            if (!TryAddSymbol(symbol, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct))
+                return false;
         }
+
+        return true;
     }
 
     private static async Task RunFqnSubstringFallbackAsync(
@@ -108,12 +133,13 @@ public sealed class SymbolSearchService : ISymbolSearchService
         int limit,
         string? kindFilter,
         string? namespaceFilter,
-        HashSet<string>? allowedProjectPaths,
+        IReadOnlyList<Project>? selectedProjects,
         List<SymbolDto> results,
         HashSet<string> seenKeys,
         CancellationToken ct)
     {
-        foreach (var project in solution.Projects)
+        IEnumerable<Project> projects = selectedProjects is null ? solution.Projects : selectedProjects;
+        foreach (var project in projects)
         {
             if (ct.IsCancellationRequested) break;
             if (results.Count >= limit) break;
@@ -121,27 +147,29 @@ public sealed class SymbolSearchService : ISymbolSearchService
             var compilation = await compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
             if (compilation is null) continue;
 
-            if (!CollectFqnMatchesForCompilation(
-                compilation, query, limit, kindFilter, namespaceFilter, allowedProjectPaths, solution, results, seenKeys, ct))
+            // Filtered: walk only this project's own source. The merged view (compilation.GlobalNamespace)
+            // also contains referenced assemblies' types, which a project filter must not admit.
+            var root = selectedProjects is null ? compilation.GlobalNamespace : compilation.Assembly.GlobalNamespace;
+            if (!CollectFqnMatchesForNamespace(
+                root, query, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct))
             {
                 break;
             }
         }
     }
 
-    private static bool CollectFqnMatchesForCompilation(
-        Compilation compilation,
+    private static bool CollectFqnMatchesForNamespace(
+        INamespaceSymbol root,
         string query,
         int limit,
         string? kindFilter,
         string? namespaceFilter,
-        HashSet<string>? allowedProjectPaths,
         Solution solution,
         List<SymbolDto> results,
         HashSet<string> seenKeys,
         CancellationToken ct)
     {
-        foreach (var typeSymbol in RoslynSymbolTraversal.EnumerateNamedTypes(compilation.GlobalNamespace))
+        foreach (var typeSymbol in RoslynSymbolTraversal.EnumerateNamedTypes(root))
         {
             if (ct.IsCancellationRequested) return false;
             if (results.Count >= limit) return false;
@@ -150,7 +178,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
             if (fqn.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
-            if (!TryAddSymbol(typeSymbol, limit, kindFilter, namespaceFilter, allowedProjectPaths, solution, results, seenKeys, ct))
+            if (!TryAddSymbol(typeSymbol, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct))
                 return false;
 
             // Also walk members whose FQN (Namespace.Type.Member) matches.
@@ -164,7 +192,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
                 if (memberFqn.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
 
-                if (!TryAddSymbol(member, limit, kindFilter, namespaceFilter, allowedProjectPaths, solution, results, seenKeys, ct))
+                if (!TryAddSymbol(member, limit, kindFilter, namespaceFilter, solution, results, seenKeys, ct))
                     return false;
             }
         }
@@ -177,7 +205,6 @@ public sealed class SymbolSearchService : ISymbolSearchService
         int limit,
         string? kindFilter,
         string? namespaceFilter,
-        HashSet<string>? allowedProjectPaths,
         Solution solution,
         List<SymbolDto> results,
         HashSet<string> seenKeys,
@@ -191,14 +218,6 @@ public sealed class SymbolSearchService : ISymbolSearchService
 
         if (namespaceFilter is not null && NamespaceNameIdentity.Of(symbol.ContainingNamespace) != NamespaceNameIdentity.Of(namespaceFilter))
             return true;
-
-        if (allowedProjectPaths is not null)
-        {
-            var inAllowedProject = symbol.Locations.Any(location =>
-                location.IsInSource &&
-                allowedProjectPaths.Contains(Path.GetFullPath(location.GetLineSpan().Path)));
-            if (!inAllowedProject) return true;
-        }
 
         // Dedupe by SymbolDisplayString — same symbol surfaces from both passes for simple names.
         var key = symbol.ToDisplayString();
