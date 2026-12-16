@@ -330,4 +330,141 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(compile.Success, string.Join("; ", compile.Diagnostics?.Select(d => d.Message) ?? []));
     }
 
+    /// <summary>
+    /// extract-method-input-null-flow (shared-helper parameters): the helper parameter's nullability is
+    /// derived from the entry flow state of every hit (any None keeps the declared type; any MaybeNull widens;
+    /// otherwise a null-tested declared-nullable parameter narrows). The helper return type is not under test.
+    /// </summary>
+    [TestMethod]
+    public async Task ExtractSharedExpression_AllNonNullHits_NarrowsHelperParameter()
+    {
+        // Both hits are guarded: every entry state is NotNull, so the helper parameter narrows to `string`.
+        // Base emits `string? s` and CS8602 inside the helper.
+        await AssertSharedHelperNullFlowAsync(
+            """
+            #nullable enable
+            namespace SampleLib;
+
+            public class NullFlowSharedProbe
+            {
+                public int First(string? s)
+                {
+                    if (s is null) return 0;
+                    return s.Length + 1;
+                }
+
+                public int Second(string? s)
+                {
+                    if (s is null) return 0;
+                    return s.Length + 1;
+                }
+            }
+            """,
+            exampleLine: 9, exampleStartColumn: 16, exampleEndColumn: 28,
+            helperName: "NormalizedLength", expectedParameter: "string s");
+    }
+
+    [TestMethod]
+    public async Task ExtractSharedExpression_MixedGuardedHits_AggregatesAllHitsNotFirstHit()
+    {
+        // The example (first) hit is guarded, a later hit is not. Aggregation over all hits yields MaybeNull,
+        // so the helper parameter stays `string?`. A first-hit-only rule would emit `string` and CS8604 at Second.
+        await AssertSharedHelperNullFlowAsync(
+            """
+            #nullable enable
+            namespace SampleLib;
+
+            public class NullFlowSharedProbe
+            {
+                public int First(string? s)
+                {
+                    if (s is null) return 0;
+                    return s?.Length ?? 0;
+                }
+
+                public int Second(string? s)
+                {
+                    return s?.Length ?? 0;
+                }
+            }
+            """,
+            exampleLine: 9, exampleStartColumn: 16, exampleEndColumn: 30,
+            helperName: "NullableLength", expectedParameter: "string? s");
+    }
+
+    [TestMethod]
+    public async Task ExtractSharedExpression_NullTestedLaterHit_WidensHelperParameter()
+    {
+        // The example (declared `string s`) is non-null on entry, but a later hit is null-tested, so the
+        // helper parameter must widen to `string?`. Base emits `string s` and CS8604 at the second call site.
+        await AssertSharedHelperNullFlowAsync(
+            """
+            #nullable enable
+            namespace SampleLib;
+
+            public class NullFlowSharedProbe
+            {
+                public int First(string s)
+                {
+                    return s?.Length ?? 0;
+                }
+
+                public int Second(string s)
+                {
+                    if (s is null) System.Console.WriteLine("n");
+                    return s?.Length ?? 0;
+                }
+            }
+            """,
+            exampleLine: 8, exampleStartColumn: 16, exampleEndColumn: 30,
+            helperName: "NullableLength", expectedParameter: "string? s");
+    }
+
+    private async Task AssertSharedHelperNullFlowAsync(
+        string source, int exampleLine, int exampleStartColumn, int exampleEndColumn,
+        string helperName, string expectedParameter)
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", "NullFlowSharedProbe.cs");
+        await File.WriteAllTextAsync(fixturePath, source);
+
+        var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
+        try
+        {
+            var original = await CompileCheckService.CheckAsync(
+                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+            Assert.IsFalse(original.Diagnostics?.Any(d => d.Id.StartsWith("CS86", StringComparison.Ordinal)) ?? false,
+                "Fixture must be warning-free before extraction.");
+
+            var preview = await ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
+                loadResult.WorkspaceId, fixturePath,
+                exampleStartLine: exampleLine, exampleStartColumn: exampleStartColumn,
+                exampleEndLine: exampleLine, exampleEndColumn: exampleEndColumn,
+                helperName: helperName, helperAccessibility: "private",
+                allowCrossFile: false, CancellationToken.None);
+            var diff = preview.Changes.Single().UnifiedDiff;
+            var header = diff.Split('\n').Single(line =>
+                line.StartsWith('+') && line.Contains(helperName + "(") && line.Contains("static"));
+            StringAssert.Contains(header, expectedParameter,
+                $"Helper parameter must be '{expectedParameter}'. Diff:\n{diff}");
+
+            var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                preview.PreviewToken, "test_apply", CancellationToken.None);
+            Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+
+            var compileResult = await CompileCheckService.CheckAsync(
+                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+            var nullDiagnostics = compileResult.Diagnostics?
+                .Where(d => d.Id.StartsWith("CS86", StringComparison.Ordinal))
+                .Select(d => $"{d.Id}: {d.Message}")
+                .ToList() ?? [];
+            Assert.AreEqual(0, nullDiagnostics.Count,
+                $"Extracted helper must compile without nullable warnings. {string.Join("; ", nullDiagnostics)}\n{diff}");
+            Assert.IsTrue(compileResult.Success, "Extracted helper must compile.");
+        }
+        finally
+        {
+            WorkspaceManager.Close(loadResult.WorkspaceId);
+        }
+    }
 }
