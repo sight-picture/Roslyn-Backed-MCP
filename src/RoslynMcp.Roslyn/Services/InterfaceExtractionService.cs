@@ -341,7 +341,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
 
             var updatedRoot = root.ReplaceNodes(
                 targets,
-                (original, _) => GeneratedInterfaceReference.Create(generated, model, original.SpanStart).WithTriviaFrom(original));
+                (original, _) => GeneratedInterfaceReference.Spell(generated, model, original.SpanStart).WithTriviaFrom(original));
             solution = solution.WithDocumentSyntaxRoot(document.Id, updatedRoot);
         }
 

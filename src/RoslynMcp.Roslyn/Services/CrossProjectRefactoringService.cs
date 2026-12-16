@@ -360,7 +360,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
                     // trailing space between type and parameter name is lost
                     // (`IAnimalServiceservice` instead of `IAnimalService service`). The spelling is
                     // bound against the generated symbol at this parameter, not guessed from its name.
-                    var replacementType = GeneratedInterfaceReference.Create(generatedInterface, model, original.Type!.SpanStart)
+                    var replacementType = GeneratedInterfaceReference.Spell(generatedInterface, model, original.Type!.SpanStart)
                         .WithTriviaFrom(original.Type!);
                     return original.WithType(replacementType);
                 });

@@ -924,6 +924,111 @@ public sealed class InterfaceSameNameSiblingTests : InterfaceRouteTestBase
         AssertSnapshot(files);
     }
 
+    [TestMethod]
+    public async Task ReplaceUsages_Refuses_A_Spelling_Hidden_Behind_An_Extern_Alias()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "ItemService.cs",
+            "namespace SampleLib;\n\npublic class ItemService\n{\n    public int Compute() => 1;\n}\n",
+            "Uses.cs", "namespace Consumer;\n\npublic class Uses\n{\n}\n");
+        // Consumer reaches SampleLib only as `src::`, so no bare, qualified or global:: spelling reaches the new interface.
+        var projectPath = workspace.GetPath("Consumer", "Consumer.csproj");
+        var projectXml = System.Xml.Linq.XDocument.Load(projectPath);
+        projectXml.Descendants("ProjectReference")
+            .Single(r => r.Attribute("Include")!.Value.EndsWith("SampleLib.csproj", StringComparison.Ordinal))
+            .Add(new System.Xml.Linq.XElement("Aliases", "src"));
+        projectXml.Save(projectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("Consumer", "Uses.cs"),
+            "extern alias src;\n\nnamespace Consumer;\n\npublic class Uses\n{\n    public src::SampleLib.ItemService Item = default!;\n}\n");
+        await workspace.ReloadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        var files = Snapshot(workspace.RootPath);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            ExtractAsync(workspace, "ItemService", "IItemService", null, replaceUsages: true, sourcePath));
+
+        AssertNotRePinnable(refusal, "Uses.cs", 7, workspace.RootPath);
+        AssertSnapshot(files);
+    }
+
+    [TestMethod]
+    [DataRow("cross-project", "SampleLib", "ItemService.cs", 3)]
+    [DataRow("dependency-inversion", "Consumer", "Uses.cs", 5)]
+    public async Task A_Cross_Project_Route_Refuses_A_Spelling_Two_Assemblies_Make_Ambiguous(
+        string route, string referencingProject, string refusedFile, int refusedLine)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "ItemService.cs",
+            "namespace SampleLib;\n\npublic class ItemService\n{\n    public int Compute() => 1;\n}\n",
+            "Uses.cs", "namespace Consumer;\n\npublic class Uses\n{\n    public Uses(SampleLib.ItemService service) { }\n}\n");
+        // Two assemblies declare the generated interface's full name. One would be an early name conflict; two make the
+        // name ambiguous, which the conflict check does not see and no spelling in the referencing project resolves.
+        AddAssemblyReferences(workspace, referencingProject, "namespace Contracts { public interface IItemService { } }", "First", "Second");
+        await workspace.ReloadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        var files = Snapshot(workspace.RootPath);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewInterfaceRouteAsync(route, workspace.WorkspaceId, sourcePath, "ItemService", new CompositePreviewStore()));
+
+        AssertNotRePinnable(refusal, refusedFile, refusedLine, workspace.RootPath);
+        AssertSnapshot(files);
+    }
+
+    [TestMethod]
+    public async Task A_Global_Spelling_That_Would_Mean_Another_Type_Is_Refused()
+    {
+        // The generated N.IFoo is reachable only through `ext`; global::N.IFoo binds, but to another assembly's type.
+        using var workspace = new AdhocWorkspace();
+        ProjectId generated = ProjectId.CreateNewId(), other = ProjectId.CreateNewId(), consumer = ProjectId.CreateNewId();
+        var use = DocumentId.CreateNewId(consumer);
+        const string declaration = "namespace N { public interface IFoo { } }";
+        var solution = workspace.CurrentSolution
+            .AddProject(generated, "Generated", "Generated", LanguageNames.CSharp)
+            .AddProject(other, "Other", "Other", LanguageNames.CSharp)
+            .AddProject(consumer, "Consumer", "Consumer", LanguageNames.CSharp)
+            .AddDocument(DocumentId.CreateNewId(generated), "IFoo.cs", declaration)
+            .AddDocument(DocumentId.CreateNewId(other), "IFoo.cs", declaration)
+            .AddDocument(use, "Use.cs", Microsoft.CodeAnalysis.Text.SourceText.From("extern alias ext;\nclass C\n{\n}\n"), filePath: "Use.cs")
+            .AddProjectReference(consumer, new ProjectReference(generated, ["ext"]))
+            .AddProjectReference(consumer, new ProjectReference(other));
+        var target = (await solution.GetProject(generated)!.GetCompilationAsync())!.GetTypeByMetadataName("N.IFoo")!;
+        var document = solution.GetDocument(use)!;
+        var model = (await document.GetSemanticModelAsync())!;
+        var position = (await document.GetTextAsync()).Lines[2].Start;
+
+        var refusal = Assert.ThrowsExactly<PublicInvalidOperationException>(() => GeneratedInterfaceReference.Spell(target, model, position));
+
+        StringAssert.Contains(refusal.Message, "line 3 of 'Use.cs' cannot be re-pinned");
+    }
+
+    private static void AssertNotRePinnable(PublicInvalidOperationException refusal, string file, int line, string root)
+    {
+        StringAssert.Contains(refusal.Message, "cannot be re-pinned");
+        StringAssert.Contains(refusal.Message, $"line {line} of '{file}'");
+        Assert.IsFalse(refusal.Message.Contains(Path.GetFileName(root), StringComparison.OrdinalIgnoreCase), refusal.Message);
+    }
+
+    private static void AddAssemblyReferences(IsolatedWorkspaceScope workspace, string projectName, string source, params string[] assemblyNames)
+    {
+        var projectPath = workspace.GetPath(projectName, projectName + ".csproj");
+        var projectXml = System.Xml.Linq.XDocument.Load(projectPath);
+        foreach (var name in assemblyNames)
+        {
+            var assemblyPath = workspace.GetPath(name + ".dll");
+            var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(name,
+                [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source)],
+                [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var emitted = compilation.Emit(assemblyPath);
+            Assert.IsTrue(emitted.Success, string.Join("; ", emitted.Diagnostics));
+            projectXml.Root!.Add(new System.Xml.Linq.XElement("ItemGroup", new System.Xml.Linq.XElement("Reference",
+                new System.Xml.Linq.XAttribute("Include", name), new System.Xml.Linq.XElement("HintPath", assemblyPath))));
+        }
+
+        projectXml.Save(projectPath);
+    }
+
     private static async Task WriteAsync(IsolatedWorkspaceScope workspace, IEnumerable<(string Path, string Text)> files)
     {
         foreach (var (relative, text) in files)
