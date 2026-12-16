@@ -149,9 +149,17 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var movedDeclarations = finalRoot?.GetAnnotatedNodes(tracking.Declaration).ToArray() ?? [];
         if (movedDeclarations.Length != 1)
             throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+        // Persistence of a generated receiver type is decided on the final projection, so the check stays
+        // there. The binding refusal is raised after it, so a same-name collision still wins.
         await MovedTypeDestinationIdentity.EnsureAvailableAsync(sourceProject, finalDestination,
             NamespaceMemberClassifier.GetTypeLikeIdentifier(movedDeclarations[0]).Span,
             updatedSolution, typeDecl, ct).ConfigureAwait(false);
+        if (consumerUpdates.MovedDeclarationBroken)
+        {
+            throw new PublicInvalidOperationException(
+                "The namespace change could not preserve every binding in the moved declaration. " +
+                "Fully qualify the affected references in the source, then preview again.");
+        }
 
         if (consumerUpdates.FallbackKeptOldUsingFiles.Count > 0)
         {
@@ -534,7 +542,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             ?? throw InvalidOperationErrors.Internal("The projected destination syntax is unavailable.");
     }
 
-    private sealed record ConsumerUpdateResult(Solution Solution, IReadOnlyList<string> FallbackKeptOldUsingFiles);
+    private sealed record ConsumerUpdateResult(
+        Solution Solution, IReadOnlyList<string> FallbackKeptOldUsingFiles, bool MovedDeclarationBroken);
 
     private sealed class ConsumerBindings(
         Document sourceDocument,
@@ -542,6 +551,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         string destinationNamespace)
     {
         private const string AnnotationKind = "NamespaceRelocationBinding";
+        private const string SiblingImportKind = "NamespaceRelocationSiblingImport";
 
         // ImportOwner marks the global extern-qualified import of the old namespace that a short
         // reference reaches from another file, where that extern alias is not in scope.
@@ -865,6 +875,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     throw BindingConflict();
             }
 
+            var movedDeclaration = await RepairMovedDeclarationAsync(solution, destination.Id, ct).ConfigureAwait(false);
+            solution = movedDeclaration.Solution;
             solution = await ReconcileLinkedConsumersAsync(solution, destination.Id, ct).ConfigureAwait(false);
             foreach (var id in relevant)
             {
@@ -881,7 +893,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     throw BindingConflict();
                 }
             }
-            return new ConsumerUpdateResult(solution, fallback.ToArray());
+            return new ConsumerUpdateResult(solution, fallback.ToArray(), movedDeclaration.Broken);
         }
 
         private DocumentBindings GetBindings(DocumentId id, DocumentId destination) => _documents[
@@ -1190,6 +1202,138 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             SimpleNameSyntax simple => simple,
             _ => throw InvalidOperationErrors.Internal("The selected qualified type has no simple name."),
         };
+
+        /// <summary>
+        /// Restores the bindings of the moved declaration that the projection broke. Breakage is a
+        /// captured lookup that no longer binds its original symbol, or a compile error the original
+        /// declaration did not have (implicit bindings such as foreach or extension members are not
+        /// recorded lookups). Each enclosing namespace of the old one is trial-imported, nearest first,
+        /// and kept only when it binds that namespace, reduces the breakage and changes no other
+        /// binding. Anything still broken refuses.
+        /// </summary>
+        private async Task<(Solution Solution, bool Broken)> RepairMovedDeclarationAsync(
+            Solution solution, DocumentId destinationId, CancellationToken ct)
+        {
+            var breakage = await MovedDeclarationBreakageAsync(solution, destinationId, ct).ConfigureAwait(false);
+            if (breakage == 0)
+                return (solution, false);
+
+            var current = solution;
+            for (var length = _sourceNamespace.Length; length > 0 && breakage > 0; length--)
+            {
+                var name = string.Join(".", _sourceNamespace.Take(length));
+                var (root, model) = await GetDocumentBindingAsync(
+                    current.GetDocument(destinationId) ?? throw InvalidOperationErrors.Internal("The moved declaration document is unavailable."),
+                    ct).ConfigureAwait(false);
+                if (!NamespaceExists(model.Compilation, name))
+                    continue;
+
+                var trialRoot = AddSiblingImport(root, name, destinationId == sourceDocument.Id);
+                var trial = current.WithDocumentSyntaxRoot(destinationId, trialRoot);
+                var (trialBoundRoot, trialModel) = await GetDocumentBindingAsync(
+                    trial.GetDocument(destinationId) ?? throw InvalidOperationErrors.Internal("The moved declaration trial document is unavailable."),
+                    ct).ConfigureAwait(false);
+                var added = trialBoundRoot.GetAnnotatedNodes(SiblingImportKind).OfType<UsingDirectiveSyntax>().Single();
+                if (trialModel.GetSymbolInfo(added.NamespaceOrType, ct).Symbol is not INamespaceSymbol bound ||
+                    NamespaceNameIdentity.Of(bound) != name)
+                {
+                    continue;
+                }
+
+                var trialBreakage = await MovedDeclarationBreakageAsync(trial, destinationId, ct).ConfigureAwait(false);
+                if (trialBreakage >= breakage ||
+                    await ChangesUnrelatedBindingAsync(current, trial, destinationId, destinationId, ct).ConfigureAwait(false))
+                {
+                    continue;
+                }
+                current = trial;
+                breakage = trialBreakage;
+            }
+
+            // Still broken: the service refuses after the collision check, so a same-name collision wins.
+            return (current, breakage > 0);
+        }
+
+        private async Task<int> MovedDeclarationBreakageAsync(Solution solution, DocumentId destinationId, CancellationToken ct)
+        {
+            var document = solution.GetDocument(destinationId)
+                ?? throw InvalidOperationErrors.Internal("The moved declaration document is unavailable.");
+            var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+            var declaration = root.GetAnnotatedNodes(Declaration).SingleOrDefault()
+                ?? throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+            var data = GetBindings(destinationId, destinationId);
+            var unresolved = MarkedNodes(root, data.Lookups, lookup => lookup.Annotation)
+                .Count(pair => pair.Node.AncestorsAndSelf().Contains(declaration) &&
+                    !HasOriginalLookup(pair.Item, pair.Node, model, ct));
+            var baseline = await OriginalDeclarationErrorIdsAsync(ct).ConfigureAwait(false);
+            var extraErrors = ExtraErrorIds(ErrorIds(model, declaration.Span, ct), baseline).Count;
+            return unresolved + extraErrors;
+        }
+
+        private async Task<List<string>> OriginalDeclarationErrorIdsAsync(CancellationToken ct)
+        {
+            var model = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("Semantic model could not be created for the source document.");
+            var ids = new List<string>();
+            foreach (var reference in selectedType.DeclaringSyntaxReferences)
+            {
+                if (!string.Equals(reference.SyntaxTree.FilePath, sourceDocument.FilePath, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                ids.AddRange(ErrorIds(model, reference.GetSyntax(ct).Span, ct));
+            }
+            return ids;
+        }
+
+        private static List<string> ErrorIds(SemanticModel model, TextSpan span, CancellationToken ct) =>
+            model.GetDiagnostics(span, ct).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+                .Select(diagnostic => diagnostic.Id).ToList();
+
+        private static List<string> ExtraErrorIds(IEnumerable<string> ids, IEnumerable<string> baseline)
+        {
+            var remaining = baseline.GroupBy(id => id).ToDictionary(group => group.Key, group => group.Count());
+            var extra = new List<string>();
+            foreach (var id in ids)
+            {
+                if (remaining.TryGetValue(id, out var count) && count > 0)
+                    remaining[id] = count - 1;
+                else
+                    extra.Add(id);
+            }
+            return extra;
+        }
+
+        private static bool NamespaceExists(Compilation compilation, string dotted)
+        {
+            INamespaceSymbol current = compilation.GlobalNamespace;
+            foreach (var part in dotted.Split('.'))
+            {
+                var next = current.GetMembers(part).OfType<INamespaceSymbol>().FirstOrDefault();
+                if (next is null)
+                    return false;
+                current = next;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Adds <c>using name;</c> where the moved declaration sees it: the compilation unit for a new
+        /// file, or the moved declaration's own namespace block when it shares the source file.
+        /// </summary>
+        private CompilationUnitSyntax AddSiblingImport(CompilationUnitSyntax root, string name, bool sameFile)
+        {
+            var import = SyntaxFactory.UsingDirective(ReceivingNamespaceFactory.CreateName(name))
+                .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                .WithTrailingTrivia(DocumentEndOfLine(root))
+                .WithAdditionalAnnotations(new SyntaxAnnotation(SiblingImportKind));
+            if (!sameFile)
+                return root.WithUsings(root.Usings.Add(import));
+
+            var declaration = root.GetAnnotatedNodes(Declaration).SingleOrDefault()
+                ?? throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+            var block = declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()
+                ?? throw InvalidOperationErrors.Internal("The moved declaration has no namespace block in its file.");
+            return root.ReplaceNode(block, block.WithUsings(block.Usings.Add(import)));
+        }
 
         private async Task<bool> ChangesUnrelatedBindingAsync(
             Solution before, Solution after, DocumentId id, DocumentId destination, CancellationToken ct)
@@ -1518,6 +1662,13 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
 
         private string NamedTypeIdentity(INamedTypeSymbol symbol, bool projected)
         {
+            // An anonymous type is declared in the moved file, so its source path changes on relocation.
+            // Its shape identifies it instead.
+            if (symbol.IsAnonymousType)
+            {
+                return "anonymous{" + string.Join(",", symbol.GetMembers().OfType<IPropertySymbol>()
+                    .Select(property => property.Name + ":" + TypeIdentity(property.Type, projected))) + "}";
+            }
             var definition = symbol.OriginalDefinition;
             var key = IsSelected(definition, projected) ? "<selected>" : definition.MetadataName;
             if (definition.ContainingType is not null)
