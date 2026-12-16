@@ -41,3 +41,5 @@ Same unchanged 3c090085 base and deadlines, local Windows. Testhost-only content
 2026-12-16 root-guard, local Windows: one ~Fork run at the 150c343b working tree failed UnchangedPreview_NativePackagePreprocessing_PreservesSource (False,False) and ActualReload_CanFinishBeforeCopyOrDuringForkLoad (True) ("retained fork could not be loaded without native build errors"). Base bcde221b and head 584de186 passed 319 of 319. Cause not established.
 
 2026-12-16 workspace-lifecycle full suite at 989e714b content: 5 PowerShell process timeouts of 10 s or 30 s (CiRunnerParity, BreakingVersionGate, ChangelogFragmentRequirement, LinuxPowerShellStartupCache) passed on rerun; not reproduced on base. The original red stands.
+
+2026-12-16: ActionlintGateContractTests Network cases timed out at 120 s with no script output on local Windows: VerifyActionlint_ReleaseUrlFailure_UsesPinnedApiAsset (rewrite-paths merge run; passed alone) and VerifyActionlint_ColdDownloadThenCacheHit_LintsRealWorkflowsAndStaysOfflineOnRerun (workspace-lifecycle open run; not rerun). Hosted validate excludes Network. Cause not established; the red results stand.
