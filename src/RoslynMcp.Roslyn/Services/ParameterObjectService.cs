@@ -117,6 +117,8 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             accumulator, solution, method, groupedParameters, dtoNamespace, request.NewTypeName, callSites,
             originalTexts, perDocumentCallsites, ct).ConfigureAwait(false);
 
+        accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
+
         // Add the new DTO document last so its diff is appended cleanly; we capture no
         // pre-existing text for it (it's an Added file).
         var dtoFolderArray = dtoFolders.Count == 0 ? null : (IEnumerable<string>)dtoFolders;
@@ -126,9 +128,14 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             dtoSource,
             folders: dtoFolderArray,
             filePath: dtoFilePath);
-        accumulator = newDoc.Project.Solution;
+        accumulator = await AddToSiblingFrameworkProjectsAsync(newDoc, ct).ConfigureAwait(false);
 
-        var changes = await BuildFileChangesAsync(accumulator, solution, originalTexts, newDoc.Id, ct).ConfigureAwait(false);
+        await EnforceSharedFileOwnersStillCompileAsync(solution, accumulator, ct).ConfigureAwait(false);
+
+        // Linked and multi-target owners share one physical file, which gets one diff.
+        var changes = (await BuildFileChangesAsync(accumulator, solution, originalTexts, newDoc.Id, ct).ConfigureAwait(false))
+            .DistinctBy(change => change.FilePath, FileSystemPath.Comparer)
+            .ToList();
         if (changes.Count == 0)
             throw new InvalidOperationException(
                 "parameter_object_preview produced no changes — verify the target method actually has parameters to group.");
@@ -144,6 +151,58 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             changes,
             Warnings: null,
             CallsiteUpdates: callsiteUpdates.Count == 0 ? null : callsiteUpdates);
+    }
+
+    /// <summary>
+    /// A multi-target project loads as one Roslyn project per framework, all with one project file, and the SDK
+    /// compiles the generated file into each of them. Adds the document to the sibling projects so the stored
+    /// solution says the same: rewritten callsites and declarations in a sibling would otherwise not bind.
+    /// </summary>
+    private static async Task<Solution> AddToSiblingFrameworkProjectsAsync(Document added, CancellationToken ct)
+    {
+        var solution = added.Project.Solution;
+        var text = await added.GetTextAsync(ct).ConfigureAwait(false);
+        foreach (var sibling in solution.Projects.Where(project =>
+                     project.Id != added.Project.Id &&
+                     project.FilePath is not null &&
+                     FileSystemPath.Comparer.Equals(project.FilePath, added.Project.FilePath)))
+        {
+            solution = solution.AddDocument(
+                DocumentId.CreateNewId(sibling.Id), added.Name, text, added.Folders, added.FilePath);
+        }
+
+        return solution;
+    }
+
+    /// <summary>
+    /// A file owned by several project documents is rewritten for all of them, including owners that may not see
+    /// the generated record. Refuses the preview when such a rewrite adds compiler errors.
+    /// </summary>
+    private static async Task EnforceSharedFileOwnersStillCompileAsync(
+        Solution baseline, Solution pending, CancellationToken ct)
+    {
+        var touchedPaths = CompositeSolutionMutationPlanner.GetTouchedPaths(baseline, pending)
+            .Select(Path.GetFullPath)
+            .ToHashSet(FileSystemPath.Comparer);
+        var hasSharedFile = baseline.Projects
+            .SelectMany(project => project.Documents)
+            .Where(document => document.FilePath is not null && touchedPaths.Contains(Path.GetFullPath(document.FilePath)))
+            .GroupBy(document => Path.GetFullPath(document.FilePath!), FileSystemPath.Comparer)
+            .Any(owners => owners.Count() > 1);
+        if (!hasSharedFile) return;
+
+        var changedProjects = pending.GetChanges(baseline).GetProjectChanges()
+            .Select(change => change.ProjectId)
+            .ToArray();
+        var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(
+            baseline, pending, changedProjects, PreviewCompilationDelta.DocumentKey, ct).ConfigureAwait(false);
+        if (introduced.Count == 0) return;
+
+        var projects = string.Join(", ", introduced.Select(error => error.ProjectName).Distinct(StringComparer.Ordinal));
+        throw new PublicInvalidOperationException(
+            "parameter_object_preview refuses: a rewritten file is compiled by more than one project, and the rewrite " +
+            $"would add compiler errors ({InterfaceNullableProjection.FormatIds(introduced.Select(error => error.Diagnostic))}) " +
+            $"in {projects}. Make the new record visible to every project that compiles the file, or stop sharing the file.");
     }
 
     private static void ValidateRequest(ParameterObjectPreviewRequest request)
@@ -1233,12 +1292,12 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         CancellationToken ct)
     {
         var canonicalTarget = Path.GetFullPath(dtoFilePath);
-        var occupied = dtoProject.Documents.Any(d =>
+        var occupant = dtoProject.Solution.Projects.SelectMany(project => project.Documents).FirstOrDefault(d =>
             d.FilePath is not null &&
             string.Equals(Path.GetFullPath(d.FilePath), canonicalTarget, FileSystemPath.Comparison));
-        if (occupied)
+        if (occupant is not null)
             throw new InvalidOperationException(
-                $"parameter_object_preview refuses: project '{dtoProject.Name}' already contains a document at " +
+                $"parameter_object_preview refuses: project '{occupant.Project.Name}' already contains a document at " +
                 $"'{canonicalTarget}'. Choose a different newTypeName or dtoFolders.");
 
         if (File.Exists(canonicalTarget))

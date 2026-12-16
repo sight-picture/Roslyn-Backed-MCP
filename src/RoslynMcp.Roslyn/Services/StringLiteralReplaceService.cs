@@ -143,6 +143,9 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
                 Warnings: null);
         }
 
+        accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
+        changes = changes.DistinctBy(change => change.FilePath, FileSystemPath.Comparer).ToList();
+
         var description = $"Replace {totalHits} string literal(s) across {changes.Count} file(s)";
         var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
         return new RefactoringPreviewDto(token, description, changes, null);

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -114,6 +115,141 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
         await ApplyAsync(preview);
 
         await AssertEncodedAsync(paths[fileIndex], Utf16, expected);
+    }
+
+    // Apply boundary for physical-file reconciliation (parameter-object-physical-diff-reconciliation):
+    // one physical file owned by several project documents, previewed, applied and verified.
+
+    [TestMethod]
+    [DataRow("#if NET10_0\n public static int Run() => MultiTargetMath.Sum(1, 2);\n#endif")]
+    [DataRow("")]
+    public async Task ParameterObject_MultiTarget_ApplyWithVerify_Applies(string callerMember)
+    {
+        var (workspaceId, project) = await LoadMultiTargetAsync(callerMember);
+        var directory = Path.GetDirectoryName(project)!;
+        var mathPath = Path.Combine(directory, "MultiTargetMath.cs");
+        var projectBefore = await File.ReadAllBytesAsync(project);
+        var mathBefore = await File.ReadAllTextAsync(mathPath);
+
+        var preview = await PreviewMultiTargetAsync(workspaceId);
+        Assert.ContainsSingle(preview.Changes.Where(change => change.FilePath.EndsWith("MultiTargetArgs.cs")));
+        var outcome = await Services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
+            preview.PreviewToken, rollbackOnError: true, CancellationToken.None);
+
+        AssertApplied(outcome);
+        var dtoPath = Directory.GetFiles(directory, "MultiTargetArgs.cs", SearchOption.AllDirectories).Single();
+        CollectionAssert.AreEqual(projectBefore, await File.ReadAllBytesAsync(project),
+            "The SDK glob includes the new file, so the project file needs no item.");
+        Assert.HasCount(2, Services.WorkspaceManager.GetCurrentSolution(workspaceId).GetDocumentIdsWithFilePath(dtoPath));
+        var build = await Services.DotnetCommandRunner.RunAsync(
+            directory, project, ["build", project, "--nologo"], CancellationToken.None);
+        Assert.IsTrue(build.Succeeded, $"StdOut={build.StdOut} StdErr={build.StdErr}");
+
+        Assert.IsTrue(await Services.UndoService.RevertAsync(workspaceId, CancellationToken.None));
+        Assert.IsFalse(File.Exists(dtoPath));
+        Assert.AreEqual(mathBefore, await File.ReadAllTextAsync(mathPath));
+    }
+
+    [TestMethod]
+    public async Task ParameterObject_MultiTarget_CallCompiledByBothFrameworks_IsRefused()
+    {
+        var (workspaceId, _) = await LoadMultiTargetAsync("public static int Run() => MultiTargetMath.Sum(1, 2);");
+
+        var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => PreviewMultiTargetAsync(workspaceId));
+
+        StringAssert.Contains(refusal.Message, "does not resolve to a direct invocation");
+    }
+
+    private async Task<(string WorkspaceId, string ProjectPath)> LoadMultiTargetAsync(string callerMember)
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        // The copied Directory.Build.props sets TargetFramework, which would suppress TargetFrameworks.
+        var project = AddProject(solutionPath, "MultiTarget",
+            "<TargetFramework></TargetFramework><TargetFrameworks>net10.0;net9.0</TargetFrameworks>", "",
+            ("MultiTargetMath.cs",
+                "namespace MultiTarget; public static class MultiTargetMath { public static int Sum(int left, int right) => left + right; }"),
+            ("MultiTargetUse.cs",
+                $"namespace MultiTarget; public static class MultiTargetUse {{\n{callerMember}\n}}"));
+        await RestoreAsync(project);
+        var workspaceId = (await Services.WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+
+        var usePath = Path.Combine(Path.GetDirectoryName(project)!, "MultiTargetUse.cs");
+        Assert.HasCount(2, Services.WorkspaceManager.GetCurrentSolution(workspaceId).GetDocumentIdsWithFilePath(usePath),
+            "Each target framework owns its own document of the one file.");
+        return (workspaceId, project);
+    }
+
+    private Task<RefactoringPreviewDto> PreviewMultiTargetAsync(string workspaceId) =>
+        Services.ParameterObjectService.PreviewParameterObjectAsync(
+            workspaceId,
+            SymbolLocator.ByMetadataName("MultiTarget.MultiTargetMath.Sum"),
+            new ParameterObjectPreviewRequest(["left", "right"], "MultiTargetArgs"),
+            CancellationToken.None);
+
+    [TestMethod]
+    public async Task ParameterObject_LinkedDocument_ApplyWithVerify_WritesOneFileForBothOwners()
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var libraryDirectory = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib");
+        await File.WriteAllTextAsync(Path.Combine(libraryDirectory, "LinkedMath.cs"),
+            "namespace SampleLib; public static class LinkedMath { public static int Sum(int left, int right) => left + right; }");
+        var sharedPath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "Shared", "LinkedUse.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(sharedPath)!);
+        await File.WriteAllTextAsync(sharedPath,
+            "public static class LinkedUse { public static int Run() => SampleLib.LinkedMath.Sum(1, 2); }");
+        const string items =
+            """<ItemGroup><ProjectReference Include="..\SampleLib\SampleLib.csproj" /><Compile Include="..\Shared\LinkedUse.cs" /></ItemGroup>""";
+        const string framework = "<TargetFramework>net10.0</TargetFramework>";
+        await RestoreAsync(AddProject(solutionPath, "LinkedFirst", framework, items));
+        await RestoreAsync(AddProject(solutionPath, "LinkedSecond", framework, items));
+        var workspaceId = (await Services.WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+
+        var preview = await Services.ParameterObjectService.PreviewParameterObjectAsync(
+            workspaceId,
+            SymbolLocator.ByMetadataName("SampleLib.LinkedMath.Sum"),
+            new ParameterObjectPreviewRequest(["left", "right"], "LinkedArgs"),
+            CancellationToken.None);
+        Assert.ContainsSingle(preview.Changes.Where(change => change.FilePath == sharedPath));
+        var outcome = await Services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
+            preview.PreviewToken, rollbackOnError: true, CancellationToken.None);
+
+        AssertApplied(outcome);
+        var solution = Services.WorkspaceManager.GetCurrentSolution(workspaceId);
+        var owners = solution.GetDocumentIdsWithFilePath(sharedPath);
+        Assert.HasCount(2, owners);
+        foreach (var owner in owners)
+            StringAssert.Contains((await solution.GetDocument(owner)!.GetTextAsync()).ToString(), "new ");
+    }
+
+    private static void AssertApplied(ApplyVerifyOutcome outcome)
+    {
+        if (outcome is ApplyVerifyOutcome.RolledBack rolledBack)
+            Assert.Fail("Rolled back: " + string.Join("; ", rolledBack.IntroducedErrors.Select(error => $"{error.Id} {error.Message}")));
+        Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
+    }
+
+    private static string AddProject(
+        string solutionPath, string name, string framework, string items, params (string Name, string Source)[] files)
+    {
+        var directory = Path.Combine(Path.GetDirectoryName(solutionPath)!, name);
+        Directory.CreateDirectory(directory);
+        var projectPath = Path.Combine(directory, name + ".csproj");
+        File.WriteAllText(projectPath, $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{framework}</PropertyGroup>{items}</Project>""");
+        foreach (var (fileName, source) in files)
+            File.WriteAllText(Path.Combine(directory, fileName), source);
+
+        var solution = XDocument.Load(solutionPath);
+        solution.Root!.Add(new XElement("Project", new XAttribute("Path", $"{name}/{name}.csproj")));
+        solution.Save(solutionPath);
+        return projectPath;
+    }
+
+    private async Task RestoreAsync(string projectPath)
+    {
+        var restore = await Services.DotnetCommandRunner.RunAsync(
+            Path.GetDirectoryName(projectPath)!, projectPath, ["restore", projectPath, "--nologo"], CancellationToken.None);
+        Assert.IsTrue(restore.Succeeded, $"StdOut={restore.StdOut} StdErr={restore.StdErr}");
     }
 
     private async Task<(string WorkspaceId, string[] Paths)> LoadAsync(

@@ -1,11 +1,12 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
-/// Replaces the whole text of an existing document for rewrite previews.
+/// Text rewrites of existing documents for rewrite previews.
 /// </summary>
 internal static class DocumentTextRewrite
 {
@@ -21,5 +22,17 @@ internal static class DocumentTextRewrite
             ?? throw InvalidOperationErrors.Internal("The document to rewrite is not part of the solution.");
         var text = await document.GetTextAsync(ct).ConfigureAwait(false);
         return solution.WithDocumentText(documentId, SourceText.From(newContent, text.Encoding, text.ChecksumAlgorithm));
+    }
+
+    /// <summary>
+    /// Gives every project document of each rewritten physical file the same text, so one write satisfies all
+    /// owners. Refuses when the owners were rewritten differently.
+    /// </summary>
+    public static Task<Solution> PropagateToLinkedOwnersAsync(
+        this Solution pending, Solution baseline, CancellationToken ct)
+    {
+        var touchedPaths = CompositeSolutionMutationPlanner.GetTouchedPaths(baseline, pending)
+            .Select(Path.GetFullPath).Distinct(FileSystemPath.Comparer).ToArray();
+        return CompositeSolutionMutationPlanner.PropagateLinkedEditsAsync(baseline, pending, touchedPaths, ct);
     }
 }
