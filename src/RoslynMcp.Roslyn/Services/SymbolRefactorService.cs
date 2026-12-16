@@ -604,14 +604,19 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             return false;
         }
 
-        var originalRoot = CSharpSyntaxTree.ParseText(originalContent).GetRoot();
+        // context.Root is the document snapshot that originalContent was read from, parsed with the
+        // project's parse options. A default-option reparse would disable #if-guarded live code.
         var movedTo = new List<string>();
         foreach (var match in originalMatches)
         {
             var statementStart = match.Index + match.Groups["indent"].Length;
-            var enclosingMember = originalRoot.FindToken(statementStart).Parent?.AncestorsAndSelf()
+            var enclosingMember = context.Root.FindToken(statementStart).Parent?.AncestorsAndSelf()
                 .OfType<MemberDeclarationSyntax>().FirstOrDefault();
+            // Span, not FullSpan: disabled code between members sits in the leading trivia of the next
+            // member, outside that member's span, so it is not attributed to it. Disabled text or
+            // comments inside a method body are within the span and still match.
             if (enclosingMember is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
+                method.Span.Contains(statementStart) &&
                 string.Equals(owner.Identifier.ValueText, sourceType, StringComparison.Ordinal) &&
                 context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition))
             {
