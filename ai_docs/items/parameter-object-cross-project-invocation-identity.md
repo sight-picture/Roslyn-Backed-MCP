@@ -18,3 +18,7 @@
 ## Evidence
 
 - L2, pre-existing, P2 / I5. At exact `314c2b35d270be74de05d4b9a6ff349c2ddac7c7`, an ordinary experimental `parameter_object_preview` for `SourceTextSlicer.SliceLines` and its `startLine` and `endLine` parameters returns generic `InvalidOperation` in both eras. The resolved caller at `WorkspaceResourceTests.cs:83` is a genuine invocation, but `ParameterObjectService.cs:815–821` rejects the different compilation's normalized symbol. The read-only feasibility path shares the condition and can suppress the parameter-object tool recommendation and change the advisory guidance. Its real wire impact is not yet qualified.
+
+## Notes
+
+2026-12-16: same binding check (ParameterObjectService.BindCallSite) refuses a multi-target project whose call site two target frameworks compile; the sibling framework invocation binds to its own symbol. Reproduced on base 53ed7a4e. P2, reach L1, pre-existing.
