@@ -1484,6 +1484,30 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         Assert.IsEmpty(errors, string.Join("\n", errors));
     }
 
+    [TestMethod]
+    [DataRow(false, DisplayName = "same file")]
+    [DataRow(true, DisplayName = "new file")]
+    public async Task Preview_Keeps_Disabled_Import_In_Both_Declarations(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string guardedField = "#if GUARD\n    public Stopwatch? Watch;\n#endif\n";
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old;\n\n#if GUARD\nusing System.Diagnostics;\n#endif\n" +
+            "public class Selected\n{\n" + guardedField + "}\n" +
+            "public class Retained\n{\n" + guardedField + "}\n",
+            relocate: relocate);
+
+        foreach (var defines in new[] { Array.Empty<string>(), ["GUARD"] })
+        {
+            var compilation = await CompileSampleLibUnderDefinesAsync(modified, defines);
+            var errors = compilation.GetDiagnostics()
+                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error &&
+                    (diagnostic.Location.SourceTree?.FilePath == sourcePath || diagnostic.Location.SourceTree?.FilePath == destinationPath))
+                .ToArray();
+            Assert.IsEmpty(errors, string.Join("\n", errors.Select(error => error.ToString())));
+        }
+    }
+
     private static void AssertProjectGraph(Solution original, Solution modified)
     {
         foreach (var project in original.Projects)
