@@ -1,6 +1,6 @@
 # namespace-argument-validation-copy-sites — Validate and escape namespace strings outside change_type_namespace
 
-**row:** `namespace-argument-validation-copy-sites` · **pri:** `Medium` · **size:** `M` · **verified:** `12bc2c8b5395056e11d2772b593347500033e5b6`
+**row:** `namespace-argument-validation-copy-sites` · **pri:** `Medium` · **size:** `M` · **verified:** `12bc2c8b5395056e11d2772b593347500033e5b6` · **deps:** `relocation-destination-namespace-syntax-validation`
 
 ## Anchors
 
@@ -25,3 +25,5 @@
 ## Notes
 
 2026-12-14 release screen at 09d4780e. Also include scaffold_type_preview. L2 pre-existing P2 I5 TypeScaffolder.cs:32–44,77,394 maps A..B to A/B while emitting namespace A..B into PreviewCreateFileAsync (FileOperationService.cs:45–54). Verify malformed and keyword cases through ScaffoldingIntegrationTests. Assess alongside relocation-destination-namespace-syntax-validation. Stable move_file_preview (ServerSurfaceCatalog.Editing.cs:15) currently stores a token for invalid generated names (FileOperationService.cs:152–175,301–334). Throwing instead is major under Rule 1. RefactoringPreviewDto has GuidanceMessage and no Success flag. ADR 0043 applicability to empty-token guidance is uncertain. Leave group unselected for this 5.x run. Revisit on explicit policy ruling or next approved major with ADR, migration and both protocol eras.
+
+2026-12-16: same validation mechanism also emits unsanitized project/folder-derived namespaces at CrossProjectRefactoringService.cs:446-480 and the test scaffolders (project.Name, SingleTestScaffolder.cs:58), by reading only. A planner read folder-name sanitising as a Rule 1 correction (no throw needed); that reading is unconfirmed.
