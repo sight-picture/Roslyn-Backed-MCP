@@ -21,7 +21,7 @@ behavior.
 
 | Tool | Field |
 |---|---|
-| `scaffold_test_preview`, `scaffold_first_test_file_preview` | `warnings` (batch scaffolding reports the same way) |
+| `scaffold_test_preview`, `scaffold_first_test_file_preview` | `warnings` |
 | `split_service_with_di_preview` | `warnings` |
 | `verify_pragma_suppresses` | `reason`, `diagnosticFiresAtLineUnavailableReason` = `outside-configured-roots` |
 
@@ -31,9 +31,10 @@ behavior.
 
 | Tool | Destination |
 |---|---|
-| `extract_interface_preview`, `extract_interface_cross_project_preview`, `dependency_inversion_preview`, `extract_and_wire_interface_preview` | interface file from `interfaceName` |
+| `extract_interface_cross_project_preview`, `dependency_inversion_preview`, `extract_and_wire_interface_preview` | interface file from `interfaceName` |
 | `split_service_with_di_preview` | partition file from `partitions[].typeName` |
 | `split_class_preview` | `newFileName` |
+
 4. `apply_with_verify` revalidates its write set as the other apply routes do.
 5. The text ships in a 5.x release as `Fixed` under the dated exception in
    [release-policy.md](../release-policy.md) § Compatibility Policy.
