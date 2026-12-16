@@ -29,3 +29,5 @@
 2026-12-15, PR #2340 (head a0368a47, composite-apply message only), run 49698901935, job `validate-leg (windows-hosted-4-of-6)` 153091135300: 1 of 1205 failed, `("extract-and-wire",True,"multiline",False,"class")`, `[BuildHost PID 1228] The BuildHost process is not responding` after loading four fixture projects (BuildHost Runtime 11.0.1, MSBuild 11.0.101). Third occurrence on an unrelated diff. This red result stands as the record.
 
 2026-12-16: also seen on a local Windows host: 6 failures in one rewrite-paths broad run and 4 in one workspace-lifecycle full run; diagnostic reruns passed. Cause not proven; the original red results stand.
+
+2026-12-16, local Windows host, cross-project lane scoped run (head a6566c62): 1 of 892 failed, Extraction_Preserves_Header_Boundaries_Through_Serialized_Preview_And_Apply ("dependency-inversion",False,"line",False,"class"), [BuildHost PID 70556] The BuildHost process is not responding during workspace load. A diagnostic rerun of the class passed 21 of 21. The red result stands.

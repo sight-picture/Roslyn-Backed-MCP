@@ -225,6 +225,26 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
         }
     }
 
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Keeps_A_Source_File_Whose_Global_Using_Other_Files_Need()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (sourcePath, consumerPath) = await PrepareMoveFixtureAsync(
+            workspace,
+            "global using System.Text;\n\nnamespace Old;\n\npublic class Selected { }\n",
+            "public class Consumer { public StringBuilder? Builder; }\n");
+
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: true);
+
+        var modified = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+        var errors = await CompileErrorsInAsync(modified, sourcePath, consumerPath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+        var sourceDocument = modified.Projects.SelectMany(p => p.Documents)
+            .SingleOrDefault(d => string.Equals(d.FilePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+        Assert.IsNotNull(sourceDocument, "the global using still applies to other files, so the source file must survive");
+    }
+
     private const string MoveKindFixtureDirectory = "MoveEnumDelegateFixture";
 
     private const string EnumConsumer =

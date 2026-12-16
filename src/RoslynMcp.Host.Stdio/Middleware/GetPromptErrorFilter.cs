@@ -4,6 +4,8 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Diagnostics;
+using RoslynMcp.Host.Stdio.Tools;
 
 namespace RoslynMcp.Host.Stdio.Middleware;
 
@@ -41,9 +43,13 @@ namespace RoslynMcp.Host.Stdio.Middleware;
 ///   <item><see cref="McpProtocolException"/> (unknown prompt name, SDK-level parameter
 ///         validation) is rethrown untouched, keeping the SDK's <c>InvalidParams</c>
 ///         contract.</item>
+///   <item>A <c>workspaceId</c> the server cannot serve (<see cref="WorkspaceNotFoundException"/>,
+///         <see cref="WorkspaceEvictedException"/>) is a caller error: <c>InvalidParams</c> carrying
+///         the category and remediation <c>tools/call</c> returns, with no unexpected-failure
+///         report.</item>
 ///   <item>Caller argument shape is validated by <see cref="PromptBindingStageAdapter"/> before
-///         SDK dispatch. Handler exceptions therefore always use the sanitized unexpected-error
-///         path, even when their public type matches a JSON binding exception.</item>
+///         SDK dispatch. Every other handler exception therefore uses the sanitized unexpected-error
+///         path, even when its public type matches a JSON binding exception.</item>
 /// </list>
 /// </summary>
 internal static class GetPromptErrorFilter
@@ -116,6 +122,20 @@ internal static class GetPromptErrorFilter
         ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(exception);
+
+        if (exception is WorkspaceNotFoundException or WorkspaceEvictedException)
+        {
+            var correlationId = RequestCorrelationContext.Current ?? "unavailable";
+            var info = ToolErrorHandler.ClassifyError(exception, promptName, correlationId);
+            logger?.LogWarning(
+                "Prompt {PromptName} failed with {Category}; correlationId={CorrelationId}",
+                promptName,
+                info.Category,
+                correlationId);
+            return new McpProtocolException(
+                $"{info.Category}: {info.Message} (correlationId: {correlationId})",
+                McpErrorCode.InvalidParams);
+        }
 
         var details = UnexpectedExceptionReporting.Report(
             reporter,
