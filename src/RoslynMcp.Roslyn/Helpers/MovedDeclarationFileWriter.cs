@@ -382,16 +382,78 @@ internal static class MovedDeclarationFileWriter
         SyntaxFactory.List(imports.Select(import => QualifyImport(import, semanticModel, ct, onlyWhenRelative: true)));
 
     private static UsingDirectiveSyntax QualifyImport(
-        UsingDirectiveSyntax import, SemanticModel semanticModel, CancellationToken ct, bool onlyWhenRelative)
+        UsingDirectiveSyntax import, SemanticModel semanticModel, CancellationToken ct, bool onlyWhenRelative) =>
+        import.WithNamespaceOrType(QualifyOperand(import.NamespaceOrType, semanticModel, ct, onlyWhenRelative));
+
+    /// <summary>
+    /// Re-roots each name of an import operand that depends on where it is written. The operand is
+    /// edited from its written syntax, so <c>global::</c> and extern-alias qualifiers, which mean
+    /// the same everywhere in the file, survive; a symbol's display text would lose them.
+    /// </summary>
+    private static TypeSyntax QualifyOperand(
+        TypeSyntax operand, SemanticModel semanticModel, CancellationToken ct, bool onlyWhenRelative)
     {
-        if (import.Name is not { } name ||
-            semanticModel.GetSymbolInfo(name, ct).Symbol is not INamespaceOrTypeSymbol symbol)
-            return import;
-        if (onlyWhenRelative &&
-            string.Equals(name.WithoutTrivia().ToString(), symbol.ToDisplayString(), StringComparison.Ordinal))
-            return import;
-        return import.WithName(SyntaxFactory.ParseName(symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-            .WithTriviaFrom(name));
+        var replacements = new Dictionary<SyntaxNode, Func<SyntaxNode, SyntaxNode>>();
+        foreach (var name in operand.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+        {
+            // Only the leftmost name of a chain decides how the chain binds.
+            if (name.Parent is QualifiedNameSyntax qualified && qualified.Right == name ||
+                name.Parent is AliasQualifiedNameSyntax aliasMember && aliasMember.Name == name)
+                continue;
+            var aliasQualifier = name.Parent is AliasQualifiedNameSyntax aliased && aliased.Alias == name
+                ? aliased
+                : null;
+
+            if (name is IdentifierNameSyntax identifier &&
+                semanticModel.GetAliasInfo(identifier, ct)?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct)
+                    is { } declaration)
+            {
+                // A using alias is invisible to its siblings once scopes are flattened: expand it.
+                if (declaration.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not { } aliasImport)
+                    continue;
+                var expansion = QualifyOperand(aliasImport.NamespaceOrType,
+                    semanticModel.Compilation.GetSemanticModel(aliasImport.SyntaxTree), ct, onlyWhenRelative: false);
+                // A global alias stays visible; its expansion could need an extern alias this file lacks.
+                if (aliasImport.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword) &&
+                    expansion.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>()
+                        .Any(part => !part.Alias.Identifier.IsKind(SyntaxKind.GlobalKeyword)))
+                    continue;
+                if (aliasQualifier is null)
+                    replacements.Add(name, current => expansion.WithTriviaFrom(current));
+                else
+                    replacements.Add(aliasQualifier, current => SyntaxFactory.QualifiedName(
+                        (NameSyntax)expansion.WithoutTrivia(), ((AliasQualifiedNameSyntax)current).Name)
+                        .WithTriviaFrom(current));
+                continue;
+            }
+
+            if (aliasQualifier is not null ||
+                semanticModel.GetSymbolInfo(name, ct).Symbol is not INamespaceOrTypeSymbol symbol ||
+                symbol is ITypeParameterSymbol ||
+                // Contextual keywords bind to types but are not names to qualify.
+                symbol is IDynamicTypeSymbol && name.Identifier.ValueText == "dynamic" ||
+                symbol is INamedTypeSymbol { IsNativeIntegerType: true } &&
+                    name.Identifier.ValueText is "nint" or "nuint")
+                continue;
+
+            var container = (ISymbol?)symbol.ContainingType ?? symbol.ContainingNamespace;
+            if (container is INamespaceSymbol { IsGlobalNamespace: true })
+            {
+                if (!onlyWhenRelative)
+                    replacements.Add(name, current => SyntaxFactory.AliasQualifiedName(
+                        SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword)),
+                        ((SimpleNameSyntax)current).WithoutTrivia()).WithTriviaFrom(current));
+            }
+            else if (container is not null)
+            {
+                var prefix = SyntaxFactory.ParseName(container.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                replacements.Add(name, current => SyntaxFactory.QualifiedName(
+                    prefix, ((SimpleNameSyntax)current).WithoutTrivia()).WithTriviaFrom(current));
+            }
+        }
+
+        return operand.ReplaceNodes(replacements.Keys, (original, rewritten) =>
+            rewritten.CopyAnnotationsTo(replacements[original](rewritten))!);
     }
 
     private static (SyntaxTriviaList Before, SyntaxTriviaList After) GetSurroundingDirectives(

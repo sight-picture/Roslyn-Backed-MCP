@@ -1508,6 +1508,87 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         }
     }
 
+    public static IEnumerable<object[]> ExternImportCases()
+    {
+        (string Import, string Member, string Kept)[] shapes =
+        [
+            ("using Q = Dep::P.Wrapper<int>;", "public Q? Value;", "Dep::P.Wrapper<int>"),
+            ("using Q = Dep::P;", "public Q.Item? Value;", "Dep::P"),
+            ("using Dep::P;", "public Item? Value;", "using Dep::P;"),
+            ("using static Dep::P.Holder;", "public int Value = Number;", "Dep::P.Holder"),
+            ("using Q = System.Collections.Generic.List<Dep::P.Item>;", "public Q? Value;", "<Dep::P.Item>"),
+            ("using Q = Sib[];", "public Q? Value;", "Sib[]"),
+        ];
+        foreach (var shape in shapes)
+            foreach (var route in new[] { "in place", "same file", "new file" })
+                yield return [shape.Import, shape.Member, shape.Kept, route];
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(ExternImportCases))]
+    public async Task Preview_Preserves_Extern_Qualified_Namespace_Imports(string import, string member, string kept, string route)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, sourcePath, destinationPath) = await PreviewAliasedImportAsync(workspace, "", import, member, route);
+
+        var model = await RelocationModelAsync(modified, Path.GetFileName(destinationPath), "SampleApp");
+        Assert.IsNotNull(model.Compilation.GetTypeByMetadataName("New.Selected"));
+        var text = (await model.SyntaxTree.GetRootAsync()).ToFullString();
+        StringAssert.Contains(text, kept);
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.IsEmpty(errors, string.Join("\n", errors) + "\n" + text);
+    }
+
+    public static IEnumerable<object[]> KeywordImportCases()
+    {
+        (string FileImport, string Import, string Member)[] shapes =
+        [
+            ("using Q = System.Text;\n", "using R = Q::StringBuilder;", "public R? Value;"),
+            ("", "using A = nint;", "public A Value;"),
+            ("using System.Collections.Generic;\n", "using B = List<dynamic>;", "public B? Value;"),
+        ];
+        foreach (var shape in shapes)
+            foreach (var route in new[] { "same file", "new file" })
+                yield return [shape.FileImport, shape.Import, shape.Member, route];
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(KeywordImportCases))]
+    public async Task Preview_Keeps_Namespace_Import_Keywords_And_Alias_Qualifiers(
+        string fileImport, string import, string member, string route)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, sourcePath, destinationPath) =
+            await PreviewAliasedImportAsync(workspace, fileImport, import, member, route);
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+    }
+
+    private async Task<(Solution Modified, string SourcePath, string DestinationPath)> PreviewAliasedImportAsync(
+        IsolatedWorkspaceScope workspace, string fileImport, string import, string member, string route)
+    {
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        await WriteFixtureFileAsync(workspace, "SampleLib", "Targets.cs",
+            "namespace P; public class Wrapper<T> { } public class Item { } public static class Holder { public static int Number = 1; }");
+        await WriteFixtureFileAsync(workspace, "SampleApp", "Sib.cs", "namespace Old; public class Sib { }");
+        await WriteFixtureFileAsync(workspace, "SampleApp", "AppSource.cs",
+            "extern alias Dep;\n" + fileImport + "\nnamespace Old;\n" + import + "\n\npublic class Selected { " + member + " }\n" +
+            (route == "same file" ? "public class Retained { }\n" : ""));
+        var sourcePath = workspace.GetPath("SampleApp", RelocationFixtureDirectory, "AppSource.cs");
+        var destinationPath = route == "new file"
+            ? workspace.GetPath("SampleApp", RelocationFixtureDirectory, "Moved.cs")
+            : sourcePath;
+
+        var id = await workspace.LoadAsync();
+        var preview = await CreateService().PreviewChangeTypeNamespaceAsync(
+            id, "Selected", "Old", "New", route == "new file" ? destinationPath : null, CancellationToken.None);
+        return (PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution, sourcePath, destinationPath);
+    }
+
     private static void AssertProjectGraph(Solution original, Solution modified)
     {
         foreach (var project in original.Projects)

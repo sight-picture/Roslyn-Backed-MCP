@@ -273,6 +273,8 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     [DataRow("global,Dep", ExternBody, true, DisplayName = "global and alias, member body")]
     [DataRow("Dep", ExternRootImport, true, DisplayName = "alias only, file import")]
     [DataRow("global,Dep", ExternNamespaceImport, true, DisplayName = "global and alias, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, true, DisplayName = "alias only, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, false, DisplayName = "same file, namespace import")]
     [DataRow("Dep", ExternGuarded, true, DisplayName = "guarded extern directive")]
     [DataRow("Dep", ExternNamespaceScoped, false, DisplayName = "same file, namespace-scoped extern")]
     public async Task Relocation_Carries_Required_Extern_Aliases(string aliases, string source, bool newFile)
@@ -297,6 +299,7 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     [DataRow("global,Dep", ExternRootImport, DisplayName = "global and alias, file import")]
     [DataRow("", ExternRootImport, DisplayName = "unaliased, file import")]
     [DataRow("global,Dep", ExternNamespaceImport, DisplayName = "global and alias, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, DisplayName = "alias only, namespace import")]
     [DataRow("", ExternNamespaceImport, DisplayName = "unaliased, namespace import")]
     [DataRow(null, ExternRootImport, DisplayName = "no reference, file import")]
     public async Task MoveToProject_Resolves_Extern_Aliases_In_The_Receiver_Or_Refuses(string? receiverAliases, string source)
