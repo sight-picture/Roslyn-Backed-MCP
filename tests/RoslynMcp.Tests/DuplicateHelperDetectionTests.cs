@@ -90,6 +90,12 @@ public sealed class DuplicateHelperDetectionTests
                     var prefixed = "my-" + lowered;
                     return prefixed.Replace(' ', '-');
                 }
+
+                public static bool ObserveThenCheck(string s)
+                {
+                    System.GC.KeepAlive(s);
+                    return string.IsNullOrWhiteSpace(s);
+                }
             }
             """;
 

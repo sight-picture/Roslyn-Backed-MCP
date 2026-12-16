@@ -40,15 +40,44 @@ public sealed class UnusedSymbolScanFailSafeTests
     private const string WorkspaceId = "unused-scan-fail-safe-test-ws";
 
     [TestMethod]
-    [DataRow(true, false)]
-    [DataRow(false, false)]
-    [DataRow(false, true)]
+    [DataRow(true, false, false, false)]
+    [DataRow(false, false, false, false)]
+    [DataRow(false, true, false, false)]
+    [DataRow(true, false, true, false)]
+    [DataRow(true, false, true, true)]
     public async Task FindUnusedSymbols_ConventionAndFixtureExclusions_AreIndependent(
-        bool excludeConventions, bool excludeTests)
+        bool excludeConventions, bool excludeTests, bool includePublic, bool excludeShapes)
     {
         const string source = """
             namespace Sample;
             class FactAttribute : System.Attribute { }
+            class TheoryAttribute : System.Attribute { }
+            class TestAttribute : System.Attribute { }
+            class TestMethodAttribute : System.Attribute { }
+            class TestCaseAttribute : System.Attribute { }
+            class DataMemberAttribute : System.Attribute { }
+            class JsonPropertyAttribute : System.Attribute { }
+            class JsonRequiredAttribute : System.Attribute { }
+            class JsonIncludeAttribute : System.Attribute { }
+            class RequiredAttribute : System.Attribute { }
+            class KeyAttribute : System.Attribute { }
+            class ColumnAttribute : System.Attribute { }
+            class TableAttribute : System.Attribute { }
+            class HttpGetAttribute : System.Attribute { }
+            class HttpPostAttribute : System.Attribute { }
+            class HttpPutAttribute : System.Attribute { }
+            class HttpDeleteAttribute : System.Attribute { }
+            class HttpPatchAttribute : System.Attribute { }
+            class RouteAttribute : System.Attribute { }
+            class ApiControllerAttribute : System.Attribute { }
+            class ControllerAttribute : System.Attribute { }
+            class EventHandlerAttribute : System.Attribute { }
+            class MessageHandlerAttribute : System.Attribute { }
+            class SubscribeAttribute : System.Attribute { }
+            class TestFixtureAttribute : System.Attribute { }
+            class TestClassAttribute : System.Attribute { }
+            class CollectionAttribute : System.Attribute { }
+            class DbContextAttribute : System.Attribute { }
             class McpServerToolTypeAttribute : System.Attribute { }
             class MigrationAttribute : System.Attribute { }
             class HttpContext { }
@@ -61,6 +90,63 @@ public sealed class UnusedSymbolScanFailSafeTests
             class Middleware { public void InvokeAsync(HttpContext context, int count) { } void OnRequest() { } }
             class Writer { public void Write(HttpContext context, HealthReport report) { } void OnReport() { } }
             class ExampleTests { void OnFixture() { } }
+            class SyncMiddleware { public void Invoke(HttpContext context) { } void OnSyncRequest() { } }
+            class Migration { }
+            class AddColumns : Migration { void OnUp() { } }
+            class ModelSnapshot { }
+            class SnapshotOfModel : ModelSnapshot { void OnBuildModel() { } }
+            [TestFixture] class OnTestFixtureType { void OnInTestFixture() { } }
+            [TestClass] class OnTestClassType { void OnInTestClass() { } }
+            [Collection] class OnCollectionType { void OnInCollection() { } }
+            class OnSuffixedTest { void OnInSuffixedTest() { } }
+            class Attributed
+            {
+                [Theory] void OnTheory() { }
+                [Test] void OnTest() { }
+                [TestMethod] void OnTestMethod() { }
+                [TestCase] void OnTestCase() { }
+                [DataMember] void OnDataMember() { }
+                [JsonProperty] void OnJsonProperty() { }
+                [JsonRequired] void OnJsonRequired() { }
+                [JsonInclude] void OnJsonInclude() { }
+                [Required] void OnRequired() { }
+                [Key] void OnKey() { }
+                [Column] void OnColumn() { }
+                [Table] void OnTable() { }
+                [HttpGet] void OnHttpGet() { }
+                [HttpPost] void OnHttpPost() { }
+                [HttpPut] void OnHttpPut() { }
+                [HttpDelete] void OnHttpDelete() { }
+                [HttpPatch] void OnHttpPatch() { }
+                [Route] void OnRoute() { }
+                [ApiController] void OnApiController() { }
+                [Controller] void OnController() { }
+                [EventHandler] void OnEventHandler() { }
+                [MessageHandler] void OnMessageHandler() { }
+                [Subscribe] void OnSubscribe() { }
+            }
+            class Kinds
+            {
+                Kinds() { }
+                static Kinds() { }
+                ~Kinds() { }
+                public static Kinds operator +(Kinds left, Kinds right) => left;
+                public static implicit operator int(Kinds value) => 0;
+                static void Main() { }
+            }
+            class VirtualBase
+            {
+                protected virtual void OnVirtual() { }
+                protected virtual int OnVirtualProperty => 0;
+            }
+            class Overriding : VirtualBase
+            {
+                protected override void OnVirtual() { }
+                protected override int OnVirtualProperty => 1;
+            }
+            class Disposer : System.IDisposable { void System.IDisposable.Dispose() { } }
+            enum Shade { OnShade }
+            record Payload { int OnPayload { get; set; } }
             class Ordinary
             {
                 void Invoke(HttpContext context) { }
@@ -68,6 +154,8 @@ public sealed class UnusedSymbolScanFailSafeTests
                 void OnOrdinary() { }
                 [Migration] void OnMigration() { }
                 [Fact] void OnFact() { }
+                [DbContext] void OnDbContext() { }
+                public void OnPublic() { }
             }
             """;
         var (analyzer, manager, _) = BuildAnalyzerWithSource(source);
@@ -80,19 +168,70 @@ public sealed class UnusedSymbolScanFailSafeTests
             new UnusedSymbolsAnalysisOptions
             {
                 ExcludeConventionInvoked = excludeConventions,
-                ExcludeTests = excludeTests
+                ExcludeTests = excludeTests,
+                IncludePublic = includePublic,
+                ExcludeEnums = excludeShapes,
+                ExcludeRecordProperties = excludeShapes,
+                Limit = 500
             },
             default);
 
-        var expected = new List<string> { "OnOrdinary" };
+        // Method kinds, the entry point, overrides and explicit interface implementations never appear.
+        // Each virtual base declaration appears once; its override must not add a second entry.
+        var expected = new List<string> { "OnOrdinary", "OnVirtual", "OnVirtualProperty" };
+        if (includePublic) expected.Add("OnPublic");
+        if (includePublic && !excludeShapes) expected.Add("OnShade");
+        if (!excludeShapes) expected.Add("OnPayload");
         if (!excludeConventions)
         {
-            expected.AddRange(["OnChat", "OnSnapshot", "OnTool", "OnRequest", "OnReport", "OnMigration"]);
-            if (!excludeTests) expected.Add("OnFixture");
+            expected.AddRange(["OnChat", "OnSnapshot", "OnTool", "OnRequest", "OnReport", "OnMigration",
+                "OnSyncRequest", "OnUp", "OnBuildModel", "OnDbContext"]);
+            if (!excludeTests)
+            {
+                expected.AddRange(["OnFixture",
+                    "OnTestFixtureType", "OnInTestFixture",
+                    "OnTestClassType", "OnInTestClass",
+                    "OnCollectionType", "OnInCollection",
+                    "OnSuffixedTest", "OnInSuffixedTest"]);
+            }
         }
 
+        string[] neverReported =
+            [".ctor", ".cctor", "Finalize", "op_Addition", "op_Implicit", "Main", "System.IDisposable.Dispose"];
         CollectionAssert.AreEquivalent(expected, hits.Select(hit => hit.SymbolName)
-            .Where(name => name.StartsWith("On", StringComparison.Ordinal)).ToArray());
+            .Where(name => name.StartsWith("On", StringComparison.Ordinal) || neverReported.Contains(name))
+            .ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("Sample.Tests", true, false)]
+    [DataRow("Sample.Tests.Unit", true, false)]
+    [DataRow("SampleTests", true, false)]
+    [DataRow("SampleTesting", true, true)]
+    [DataRow("Sample.Tests", false, true)]
+    public async Task FindUnusedSymbols_ExcludeTestProjects_MatchesTestProjectNames(
+        string projectName, bool excludeTestProjects, bool expectHit)
+    {
+        var references = new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) };
+        var workspace = UnusedCodeAnalyzerTestHarness.CreateWorkspace(string.Empty, references);
+        var harness = new UnusedCodeAnalyzerTestHarness(WorkspaceId, workspace);
+        _harnesses.Add(harness);
+        var project = workspace.AddProject(ProjectInfo.Create(
+            ProjectId.CreateNewId(), VersionStamp.Create(), projectName, projectName, LanguageNames.CSharp,
+            metadataReferences: references));
+        workspace.AddDocument(project.Id, "Named.cs",
+            Microsoft.CodeAnalysis.Text.SourceText.From("class Named { void OnNamed() { } }"));
+
+        var hits = await harness.Analyzer.FindUnusedSymbolsAsync(
+            WorkspaceId,
+            new UnusedSymbolsAnalysisOptions
+            {
+                ProjectFilter = projectName,
+                ExcludeTestProjects = excludeTestProjects
+            },
+            default);
+
+        Assert.AreEqual(expectHit, hits.Any(hit => hit.SymbolName == "OnNamed"));
     }
 
     [TestMethod]
