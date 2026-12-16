@@ -1291,6 +1291,54 @@ public sealed class CompositeApplyOrchestratorTests
         Assert.AreEqual("// second", await File.ReadAllTextAsync(second));
     }
 
+    /// <summary>
+    /// A zero-write failure may only advise a same-token retry when the token is still redeemable:
+    /// the memory store keeps it, while the persistent store consumed it at claim time.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "memory store")]
+    [DataRow(true, DisplayName = "persistent store")]
+    public async Task ApplyComposite_ZeroWriteFailure_MessageMatchesTokenRedeemability(bool persistent)
+    {
+        var blocker = Path.Combine(_tempDir, "blocker");
+        await File.WriteAllTextAsync(blocker, "i am a file, not a directory");
+        var target = Path.Combine(blocker, "nested.cs");
+        var (workspace, store, _) = CreateDriftStore(persistent);
+        var token = store.Store("ws-1", 1, "zero writes", [new CompositeFileMutation(target, "// preview", CompositeFileMutationMode.Edit)]);
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store);
+
+        var failed = await orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
+
+        Assert.IsFalse(failed.Success);
+        Assert.AreEqual(0, failed.AppliedFiles.Count);
+        Assert.IsNotNull(failed.Error);
+        StringAssert.Contains(failed.Error, "correlationId=");
+
+        File.Delete(blocker);
+        if (persistent)
+        {
+            Assert.IsFalse(failed.Error!.Contains("same token", StringComparison.Ordinal), failed.Error);
+            StringAssert.Contains(failed.Error, "re-preview");
+        }
+        else
+        {
+            StringAssert.Contains(failed.Error, "retry with the same token");
+        }
+
+        var retry = await orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
+
+        Assert.AreEqual(!persistent, retry.Success, retry.Error);
+        if (persistent)
+        {
+            StringAssert.Contains(retry.Error, "invalid, expired");
+            Assert.IsFalse(File.Exists(target));
+        }
+        else
+        {
+            Assert.AreEqual("// preview", await File.ReadAllTextAsync(target));
+        }
+    }
+
     private (RecordingWorkspaceManager Workspace, CompositePreviewStore Store, string? PersistDirectory) CreateDriftStore(bool persistent)
     {
         var workspace = new RecordingWorkspaceManager { AdmittedWorkspaceIds = ["ws-1"] };
