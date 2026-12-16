@@ -50,3 +50,4 @@ Numbering runs 0001 to 0052 with 44 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0050](0050-retire-tool-surface-consolidation.md) | Planned preview/apply tool merges retired; ADR 0009 buckets remain the rule for any future proposal | Accepted 2026-12-05 |
 | [0051](0051-modelcontextprotocol-2-4-servicing.md) | ModelContextProtocol 2.3.0 to 2.4.1 servicing, object-rooted output schemas, ADR 0007 pair amendment | Accepted 2026-12-05 |
 | [0052](0052-host-rolls-forward-to-newest-runtime.md) | The `net10.0` host rolls forward to the newest installed runtime; first MSBuild registration anchored at the workspace `global.json` | Accepted 2026-12-10 |
+| [0053](0053-out-of-root-inputs-skipped-with-warning.md) | A read input outside the configured roots is skipped with a warning in an existing field; generated write destinations are refused | Accepted 2026-12-15 |

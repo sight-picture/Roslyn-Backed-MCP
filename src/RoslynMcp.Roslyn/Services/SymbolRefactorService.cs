@@ -32,6 +32,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     private readonly IWorkspaceManager _workspace;
     private readonly ICompositePreviewStore _compositePreviewStore;
     private readonly IDiRegistrationService _diRegistrationService;
+    private readonly SanctionedPathValidator _validatePath;
 
     // symbol-refactor-preview-auto-applies-without-explicit-apply-call: in-memory
     // composite chaining needs the concrete services' Solution-threading overloads.
@@ -45,8 +46,10 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         EditService editService,
         RestructureService restructureService,
         ICompositePreviewStore compositePreviewStore,
-        IDiRegistrationService diRegistrationService)
+        IDiRegistrationService diRegistrationService,
+        SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _compositePreviewStore = compositePreviewStore;
         _diRegistrationService = diRegistrationService;
@@ -543,7 +546,19 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         List<string> warnings,
         CancellationToken ct)
     {
-        var registrationInfo = await TryResolveRegistrationAsync(workspaceId, sourceType, hostRegistrationFile, ct).ConfigureAwait(false);
+        string? hostReadPath = null;
+        if (!string.IsNullOrWhiteSpace(hostRegistrationFile))
+        {
+            hostReadPath = await _validatePath.TryResolveAllowedAsync(workspaceId, hostRegistrationFile, ct).ConfigureAwait(false);
+            if (hostReadPath is null)
+            {
+                warnings.Add("hostRegistrationFile is outside the configured roots and was not read; the preview omits DI-registration deltas.");
+                return false;
+            }
+        }
+
+        var registrationInfo = await TryResolveRegistrationAsync(
+            workspaceId, sourceType, hostRegistrationFile, hostReadPath, ct).ConfigureAwait(false);
         if (registrationInfo is null)
         {
             warnings.Add(
@@ -557,7 +572,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var inSourceFile = FileSystemPath.Comparer.Equals(Path.GetFullPath(registrationFilePath), Path.GetFullPath(sourceFilePath));
         var originalContent = inSourceFile
             ? sourceOriginalContent
-            : await File.ReadAllTextAsync(registrationFilePath, ct).ConfigureAwait(false);
+            : await File.ReadAllTextAsync(hostReadPath ?? registrationFilePath, ct).ConfigureAwait(false);
         var baseContent = inSourceFile
             ? mutations.Single(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath))).UpdatedContent
                 ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.")
@@ -649,7 +664,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             .ToArray();
 
     private async Task<(string FilePath, string Lifetime)?> TryResolveRegistrationAsync(
-        string workspaceId, string sourceType, string? hostRegistrationFile, CancellationToken ct)
+        string workspaceId, string sourceType, string? hostRegistrationFile, string? hostReadPath, CancellationToken ct)
     {
         // Primary lookup: semantic scan via DiRegistrationService. Requires the workspace to
         // reference Microsoft.Extensions.DependencyInjection so that symbols resolve.
@@ -698,12 +713,14 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
 
         foreach (var candidate in candidateFiles)
         {
-            if (!File.Exists(candidate))
+            // A caller-supplied candidate keeps its spelling for identity and is read canonically.
+            var readPath = hostRegistrationFile is not null ? hostReadPath ?? candidate : candidate;
+            if (!File.Exists(readPath))
             {
                 continue;
             }
 
-            var content = await File.ReadAllTextAsync(candidate, ct).ConfigureAwait(false);
+            var content = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
             foreach (Match match in textualPattern.Matches(content))
             {
                 if (GenericsReferenceSourceType(match.Groups["generics"].Value, sourceType))

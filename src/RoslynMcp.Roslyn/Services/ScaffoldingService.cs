@@ -26,17 +26,20 @@ public sealed partial class ScaffoldingService : IScaffoldingService
     private readonly IUnexpectedExceptionReporter? _exceptionReporter;
     private readonly TypeScaffolder _typeScaffolder;
     private readonly BatchTestScaffolder _batchTestScaffolder;
+    private readonly SanctionedPathValidator _validatePath;
 
     public ScaffoldingService(
         IWorkspaceManager workspace,
         IFileOperationService fileOperationService,
         Contracts.IPreviewStore previewStore,
+        SanctionedPathValidator validatePath,
         ILogger<ScaffoldingService>? logger = null,
         IUnexpectedExceptionReporter? exceptionReporter = null)
     {
         _workspace = workspace;
         _fileOperationService = fileOperationService;
         _previewStore = previewStore;
+        _validatePath = validatePath;
         _logger = logger;
         _exceptionReporter = exceptionReporter;
         _typeScaffolder = new TypeScaffolder(workspace, fileOperationService);
@@ -44,7 +47,7 @@ public sealed partial class ScaffoldingService : IScaffoldingService
         // collaborator receives them as delegates rather than re-declaring copies.
         _batchTestScaffolder = new BatchTestScaffolder(
             workspace, fileOperationService, previewStore,
-            ResolveProject, ValidateIsTestProject, ResolveTestFramework, exceptionReporter);
+            ResolveProject, ValidateIsTestProject, ResolveTestFramework, validatePath, exceptionReporter);
     }
 
     /// <summary>

@@ -41,7 +41,7 @@ public sealed record PragmaVerifyResultDto(
     /// Stable non-secret reason code when <see cref="DiagnosticFiresAtLine"/> is <c>null</c>
     /// because fire-site confirmation could not run or failed. <c>null</c> when confirmation ran.
     /// Current values: <c>confirmation-service-unavailable</c>, <c>workspace-not-loaded</c>,
-    /// <c>confirmation-failed</c>.
+    /// <c>confirmation-failed</c>, <c>outside-configured-roots</c> (the file was not read).
     /// </summary>
     public string? DiagnosticFiresAtLineUnavailableReason { get; init; }
 }

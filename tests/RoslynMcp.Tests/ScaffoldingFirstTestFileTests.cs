@@ -389,7 +389,7 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
         {
             var logger = new CaptureLogger<ScaffoldingService>();
             var reporter = new RecordingUnexpectedExceptionReporter();
-            var service = new ScaffoldingService(null!, null!, null!, logger, reporter);
+            var service = new ScaffoldingService(null!, null!, null!, null!, logger, reporter);
 
             var method = typeof(ScaffoldingService).GetMethod(
                 "DetectTestFrameworkFromProjectFile",
@@ -414,7 +414,7 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
         {
             var logger = new CaptureLogger<ScaffoldingService>();
             var reporter = new RecordingUnexpectedExceptionReporter();
-            var service = new ScaffoldingService(null!, null!, null!, logger, reporter);
+            var service = new ScaffoldingService(null!, null!, null!, null!, logger, reporter);
 
             var project = new ProjectStatusDto(
                 Name: "Malformed",

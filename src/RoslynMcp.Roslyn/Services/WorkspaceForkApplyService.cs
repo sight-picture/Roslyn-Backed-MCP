@@ -11,8 +11,6 @@ using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
-internal delegate Task<string> ForkStoragePathValidator(string workspaceId, string path, CancellationToken ct);
-
 /// <summary>
 /// Owns workspace-fork creation, preview replay, restore, validation, retention, and cleanup.
 /// </summary>
@@ -93,7 +91,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
     private readonly IWorkspaceValidationService _validationService;
     private readonly ITestRunnerService _testRunnerService;
     private readonly IDotnetCommandRunner _commandRunner;
-    private readonly ForkStoragePathValidator _validateStoragePath;
+    private readonly SanctionedPathValidator _validateStoragePath;
     private readonly ILogger<WorkspaceForkApplyService> _logger;
 
     public WorkspaceForkApplyService(
@@ -103,7 +101,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         IWorkspaceValidationService validationService,
         ITestRunnerService testRunnerService,
         IDotnetCommandRunner commandRunner,
-        ForkStoragePathValidator validateStoragePath,
+        SanctionedPathValidator validateStoragePath,
         ILogger<WorkspaceForkApplyService> logger,
         Func<string, Func<CancellationToken, Task<WorkspaceForkApplyResultDto>>, CancellationToken, Task<WorkspaceForkApplyResultDto>> retainSource,
         Func<string, IDisposable?> reserveStorageDeletion)

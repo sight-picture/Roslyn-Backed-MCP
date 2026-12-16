@@ -50,7 +50,7 @@ public sealed class ForkStorageLockOrderTests
         services.AddSingleton<IWorkspaceManager>(manager);
         services.AddSingleton<IWorkspaceExecutionGate>(gate);
         services.AddSingleton<IPreviewStore>(store);
-        services.AddSingleton<ForkStoragePathValidator>(async (id, path, ct) =>
+        services.AddSingleton<SanctionedPathValidator>(async (id, path, ct) =>
         {
             var canonical = await ForkStorageFixtureBoundary.ValidateAsync(id, path, ct);
             if (!afterCopy && Interlocked.Increment(ref loader.AuthorizationCalls) == 2)

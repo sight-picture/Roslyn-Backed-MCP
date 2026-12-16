@@ -69,7 +69,8 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
 
         var store = new CompositePreviewStore();
         var service = new SymbolRefactorService(WorkspaceManager, RefactoringService, EditService,
-            new RestructureService(WorkspaceManager, PreviewStore), store, DiRegistrationService);
+            new RestructureService(WorkspaceManager, PreviewStore), store, DiRegistrationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         using var gate = new WorkspaceExecutionGate(new ExecutionGateOptions(), WorkspaceManager);
         var previewJson = await SymbolRefactorTools.PreviewSplitServiceWithDi(gate, service,
             workspace.WorkspaceId, sourcePath, "Calculator",

@@ -143,7 +143,7 @@ public sealed class InterfaceReplaceUsagesRefusalTests : InterfaceRouteTestBase
         var manager = new FixedSolutionWorkspace(WorkspaceManager, consumer.Solution);
         var store = new PreviewStore();
         using var cache = new CompilationCache(manager);
-        var service = new CrossProjectRefactoringService(manager, store, cache);
+        var service = new CrossProjectRefactoringService(manager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
 
         var preview = await service.PreviewDependencyInversionAsync(workspace.WorkspaceId, sourcePath, "RefService",
             "IRefService", "Contracts", CancellationToken.None);

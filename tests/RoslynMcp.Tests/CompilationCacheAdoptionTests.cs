@@ -713,7 +713,7 @@ public sealed class CompilationCacheAdoptionTests : IsolatedWorkspaceTestBase
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         var cache = new RecordingCompilationCache(new CompilationCache(WorkspaceManager));
-        var service = new CrossProjectRefactoringService(WorkspaceManager, new PreviewStore(), cache);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, new PreviewStore(), cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
 
         // DetectExistingTypeConflictAsync is the converted site — reached from BOTH
         // PreviewExtractInterfaceAsync and (via CreateInterfaceExtractionSolutionAsync)

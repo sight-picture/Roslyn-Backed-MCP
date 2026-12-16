@@ -316,7 +316,7 @@ public sealed class CompositeTokenCrossHostRedemptionTests
             services.AddSingleton(new PreviewStoreOptions { PersistDirectory = persistDirectory });
             services.AddSingleton(new ExecutionGateOptions { RateLimitMaxRequests = int.MaxValue });
             services.AddSingleton(new ScriptingServiceOptions());
-            services.AddSingleton<ForkStoragePathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
+            services.AddSingleton<SanctionedPathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
             services.AddRoslynServices();
             services.RemoveAll<IFileWatcherService>();
             services.AddSingleton<IFileWatcherService>(sp =>

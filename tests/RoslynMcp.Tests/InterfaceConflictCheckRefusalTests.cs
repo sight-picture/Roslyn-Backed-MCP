@@ -35,7 +35,7 @@ public sealed class InterfaceConflictCheckRefusalTests : InterfaceRouteTestBase
         var ordinary = new TrackingPreviewStore(new PreviewStore());
         var composite = new CompositePreviewStore();
         var cache = new FailingCompilationCache(failure, "Contracts");
-        var crossProject = new CrossProjectRefactoringService(WorkspaceManager, ordinary, cache);
+        var crossProject = new CrossProjectRefactoringService(WorkspaceManager, ordinary, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var standalone = new InterfaceExtractionService(WorkspaceManager, ordinary, cache,
             NullLogger<InterfaceExtractionService>.Instance);
         var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
@@ -80,7 +80,7 @@ public sealed class InterfaceConflictCheckRefusalTests : InterfaceRouteTestBase
         var ordinary = new TrackingPreviewStore(new PreviewStore());
         var composite = new CompositePreviewStore();
         var cache = new FailingCompilationCache("none", "Contracts");
-        var crossProject = new CrossProjectRefactoringService(WorkspaceManager, ordinary, cache);
+        var crossProject = new CrossProjectRefactoringService(WorkspaceManager, ordinary, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var standalone = new InterfaceExtractionService(WorkspaceManager, ordinary, cache,
             NullLogger<InterfaceExtractionService>.Instance);
         if (conflict)
