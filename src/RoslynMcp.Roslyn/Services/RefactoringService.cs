@@ -1066,10 +1066,10 @@ public sealed class RefactoringService : IRefactoringService
     private static Project? ResolveRebaseTargetProject(
         Solution rebased,
         ProjectId originalProjectId,
-        Project modifiedProject)
+        Project? modifiedProject)
     {
         var directMatch = rebased.GetProject(originalProjectId);
-        if (directMatch is not null || modifiedProject.FilePath is null)
+        if (directMatch is not null || modifiedProject?.FilePath is null)
         {
             return directMatch;
         }
@@ -1112,9 +1112,7 @@ public sealed class RefactoringService : IRefactoringService
         ProjectChanges projectChange)
     {
         var modifiedProject = modifiedSolution.GetProject(projectChange.ProjectId);
-        var targetProject = modifiedProject is null
-            ? rebased.GetProject(projectChange.ProjectId)
-            : ResolveRebaseTargetProject(rebased, projectChange.ProjectId, modifiedProject);
+        var targetProject = ResolveRebaseTargetProject(rebased, projectChange.ProjectId, modifiedProject);
         if (targetProject is null)
         {
             // Project gone: a removed-only reference delta is already satisfied; an added reference
@@ -1124,37 +1122,9 @@ public sealed class RefactoringService : IRefactoringService
                 : rebased;
         }
 
-        IEnumerable<ProjectReference> MapReferences(IEnumerable<ProjectReference> references, Solution snapshot)
-        {
-            foreach (var reference in references)
-            {
-                var referencedProject = snapshot.GetProject(reference.ProjectId);
-                var currentTarget = referencedProject is null
-                    ? rebased.GetProject(reference.ProjectId)
-                    : ResolveRebaseTargetProject(rebased, reference.ProjectId, referencedProject);
-                if (currentTarget is not null)
-                {
-                    yield return new ProjectReference(currentTarget.Id, reference.Aliases, reference.EmbedInteropTypes);
-                }
-            }
-        }
-
-        static HashSet<(string Aliases, bool EmbedInteropTypes)> MetadataSet(IEnumerable<ProjectReference> references) =>
-            references.Select(reference => (
-                string.Join(",", reference.Aliases.DefaultIfEmpty("global").Order(StringComparer.Ordinal)),
-                reference.EmbedInteropTypes)).ToHashSet();
-
-        var originalReferences = MapReferences(projectChange.OldProject.ProjectReferences, originalSolution).ToArray();
-        var desiredReferences = MapReferences(projectChange.NewProject.ProjectReferences, modifiedSolution).ToArray();
-        var addedReferences = projectChange.GetAddedProjectReferences().ToArray();
-        if (MapReferences(addedReferences, modifiedSolution).Count() != addedReferences.Length)
-        {
-            throw new PreviewRebaseConflictException("An added project reference targets a project that is gone from the current solution.");
-        }
-
-        var affectedTargets = MapReferences(projectChange.GetRemovedProjectReferences(), originalSolution)
-            .Concat(MapReferences(projectChange.GetAddedProjectReferences(), modifiedSolution))
-            .Select(reference => reference.ProjectId).Distinct().ToArray();
+        var originalReferences = MapReferences(rebased, projectChange.OldProject.ProjectReferences, originalSolution).ToArray();
+        var desiredReferences = MapReferences(rebased, projectChange.NewProject.ProjectReferences, modifiedSolution).ToArray();
+        var affectedTargets = GetAffectedReferenceTargets(rebased, originalSolution, modifiedSolution, projectChange);
 
         foreach (var targetId in affectedTargets)
         {
@@ -1181,6 +1151,40 @@ public sealed class RefactoringService : IRefactoringService
 
         return rebased;
     }
+
+    private static IEnumerable<ProjectReference> MapReferences(
+        Solution rebased, IEnumerable<ProjectReference> references, Solution snapshot)
+    {
+        foreach (var reference in references)
+        {
+            var referencedProject = snapshot.GetProject(reference.ProjectId);
+            var currentTarget = ResolveRebaseTargetProject(rebased, reference.ProjectId, referencedProject);
+            if (currentTarget is not null)
+            {
+                yield return new ProjectReference(currentTarget.Id, reference.Aliases, reference.EmbedInteropTypes);
+            }
+        }
+    }
+
+    private static ProjectId[] GetAffectedReferenceTargets(
+        Solution rebased, Solution originalSolution, Solution modifiedSolution, ProjectChanges projectChange)
+    {
+        var addedReferences = projectChange.GetAddedProjectReferences().ToArray();
+        var mappedAdditions = MapReferences(rebased, addedReferences, modifiedSolution).ToArray();
+        if (mappedAdditions.Length != addedReferences.Length)
+        {
+            throw new PreviewRebaseConflictException("An added project reference targets a project that is gone from the current solution.");
+        }
+
+        return MapReferences(rebased, projectChange.GetRemovedProjectReferences(), originalSolution)
+            .Concat(mappedAdditions)
+            .Select(reference => reference.ProjectId).Distinct().ToArray();
+    }
+
+    private static HashSet<(string Aliases, bool EmbedInteropTypes)> MetadataSet(IEnumerable<ProjectReference> references) =>
+        references.Select(reference => (
+            string.Join(",", reference.Aliases.DefaultIfEmpty("global").Order(StringComparer.Ordinal)),
+            reference.EmbedInteropTypes)).ToHashSet();
 
     /// <summary>
     /// Item #2 — build the authoritative FileSnapshotDto list that <see cref="UndoService"/>'s

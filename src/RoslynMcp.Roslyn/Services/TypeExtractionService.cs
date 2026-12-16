@@ -238,7 +238,6 @@ public sealed class TypeExtractionService : ITypeExtractionService
         if (typeSymbol.BaseType is null || typeSymbol.BaseType.SpecialType == SpecialType.System_Object)
             return result;
 
-        var compilation = semanticModel.Compilation;
         var extracted = new HashSet<ISymbol>(
             TypeExtractionSameFileConsumerRewriter.DeclaredSymbols(analysisNodes, semanticModel, ct)
                 .Where(symbol => !symbol.IsStatic)
@@ -248,9 +247,38 @@ public sealed class TypeExtractionService : ITypeExtractionService
         if (extracted.Count == 0)
             return result;
 
+        var analysis = new RetainedMemberAnalysis(semanticModel, typeSymbol, extracted, ct);
+        foreach (var member in typeDecl.Members)
+        {
+            if (analysisNodes.Any(node => node == member)) continue;
+            if (semanticModel.GetDeclaredSymbol(member, ct) is not { } symbol) continue;
+            if (!analysis.IsBlocked(symbol)) continue;
+            result.Add(new BlockingDependencyDto(symbol.Name,
+                $"Base construction can dispatch to retained member '{symbol.Name}' before the extracted helper is assigned."));
+        }
+        return result;
+    }
+
+    // Retained and base calls must see the same delegate bindings during a nested invocation.
+    private sealed class RetainedMemberAnalysis(
+        SemanticModel semanticModel, INamedTypeSymbol typeSymbol, HashSet<ISymbol> extracted, CancellationToken ct)
+    {
+        private readonly Dictionary<ISymbol, (ExpressionSyntax Value, SemanticModel Model)> _boundDelegateArguments =
+            new(SymbolEqualityComparer.Default);
+        private readonly HashSet<ISymbol> _visited = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<ISymbol> _activeRetainedDelegates = new(SymbolEqualityComparer.Default);
+
+        public bool IsBlocked(ISymbol symbol)
+        {
+            if (!IsDispatchImplementation(typeSymbol, symbol)) return false;
+            _visited.Clear();
+            return UsesExtractedInstance(symbol)
+                && new BaseConstructorWalk(this, semanticModel, typeSymbol, symbol, ct).MayCallImplementation();
+        }
+
         // Follow retained calls as well as direct references: a dispatched override may reach
         // the helper through another method or property on the derived type.
-        static IEnumerable<SyntaxNode> ExecutedDescendants(SyntaxNode declaration)
+        private static IEnumerable<SyntaxNode> ExecutedDescendants(SyntaxNode declaration)
             => declaration.DescendantNodes().Where(node => !node.AncestorsAndSelf()
                 .TakeWhile(ancestor => ancestor != declaration)
                 .Any(ancestor => ancestor is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax
@@ -259,9 +287,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     Expression: IdentifierNameSyntax { Identifier.Text: "nameof" }
                 }));
 
-        var boundDelegateArguments = new Dictionary<ISymbol, (ExpressionSyntax Value, SemanticModel Model)>(
-            SymbolEqualityComparer.Default);
-        bool InspectCalledMember(ExpressionSyntax expression, ISymbol target, SemanticModel model,
+        private bool InspectCalledMember(ExpressionSyntax expression, ISymbol target, SemanticModel model,
             Func<ISymbol, bool> inspect)
         {
             if (expression is not InvocationExpressionSyntax invocation || target is not IMethodSymbol method)
@@ -275,28 +301,28 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     ? method.Parameters.FirstOrDefault(candidate => candidate.Name == named.Name.Identifier.Text)
                     : index < method.Parameters.Length ? method.Parameters[index] : null;
                 if (parameter?.Type.TypeKind != TypeKind.Delegate) continue;
-                var hadValue = boundDelegateArguments.TryGetValue(parameter, out var prior);
+                var hadValue = _boundDelegateArguments.TryGetValue(parameter, out var prior);
                 previous.Add((parameter, hadValue, prior));
-                boundDelegateArguments[parameter] = (argument.Expression, model);
+                _boundDelegateArguments[parameter] = (argument.Expression, model);
             }
             try { return inspect(target); }
             finally
             {
                 foreach (var (parameter, hadValue, prior) in previous)
                 {
-                    if (hadValue) boundDelegateArguments[parameter] = prior;
-                    else boundDelegateArguments.Remove(parameter);
+                    if (hadValue) _boundDelegateArguments[parameter] = prior;
+                    else _boundDelegateArguments.Remove(parameter);
                 }
             }
         }
 
-        static bool IsInvocationCallee(SyntaxNode expression)
+        private static bool IsInvocationCallee(SyntaxNode expression)
             => expression.Parent is InvocationExpressionSyntax invocation && invocation.Expression == expression
                 || expression is SimpleNameSyntax name
                     && name.Parent is MemberAccessExpressionSyntax member && member.Name == name
                     && member.Parent is InvocationExpressionSyntax call && call.Expression == member;
 
-        bool InvokedDelegateMayReach(InvocationExpressionSyntax invocation, SemanticModel model,
+        private bool InvokedDelegateMayReach(InvocationExpressionSyntax invocation, SemanticModel model,
             ISet<ISymbol> activeDelegates,
             Func<SyntaxNode, SemanticModel, bool> inspectBody, Func<ISymbol, bool> inspectMember)
         {
@@ -344,7 +370,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                         if (write.SyntaxTree != invocation.SyntaxTree || write.SpanStart < invocation.SpanStart)
                             return true;
                         var callBlock = invocation.FirstAncestorOrSelf<BlockSyntax>();
-                        var scopeModel = compilation.GetSemanticModel(scope.SyntaxTree);
+                        var scopeModel = semanticModel.Compilation.GetSemanticModel(scope.SyntaxTree);
                         var scopeSymbol = scopeModel.GetDeclaredSymbol(scope, ct);
                         if (scopeSymbol is null) return true;
 
@@ -364,7 +390,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                             foreach (var reference in local.DeclaringSyntaxReferences)
                             {
                                 if (reference.GetSyntax(ct) is not VariableDeclaratorSyntax variable) continue;
-                                var localModel = compilation.GetSemanticModel(variable.SyntaxTree);
+                                var localModel = semanticModel.Compilation.GetSemanticModel(variable.SyntaxTree);
                                 if (variable.Initializer?.Value is { } initializer
                                     && CallbackMayReenter(initializer, localModel)) return true;
                                 var localScope = variable.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>();
@@ -381,7 +407,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
 
                         bool MayReenterScope(InvocationExpressionSyntax call)
                         {
-                            var callModel = compilation.GetSemanticModel(call.SyntaxTree);
+                            var callModel = semanticModel.Compilation.GetSemanticModel(call.SyntaxTree);
                             var called = callModel.GetSymbolInfo(call, ct).Symbol;
                             if (called is null) return true;
                             if (SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, scopeSymbol.OriginalDefinition))
@@ -391,7 +417,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                             foreach (var reference in called.DeclaringSyntaxReferences)
                             {
                                 var declaration = reference.GetSyntax(ct);
-                                if (!compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
+                                if (!semanticModel.Compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
                                 if (ExecutedDescendants(declaration).OfType<InvocationExpressionSyntax>()
                                     .Any(MayReenterScope)) return true;
                             }
@@ -422,12 +448,12 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     foreach (var reference in parameter.DeclaringSyntaxReferences)
                     {
                         var syntax = reference.GetSyntax(ct);
-                        if (!compilation.SyntaxTrees.Contains(syntax.SyntaxTree)) return true;
+                        if (!semanticModel.Compilation.SyntaxTrees.Contains(syntax.SyntaxTree)) return true;
                         var scope = syntax.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>() as SyntaxNode
                             ?? syntax.FirstAncestorOrSelf<LocalFunctionStatementSyntax>() as SyntaxNode
                             ?? syntax.FirstAncestorOrSelf<AnonymousFunctionExpressionSyntax>();
                         if (scope is null) return true;
-                        var scopeModel = compilation.GetSemanticModel(syntax.SyntaxTree);
+                        var scopeModel = semanticModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
                         if (scope.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
                                 SymbolEqualityComparer.Default.Equals(
                                     scopeModel.GetSymbolInfo(assignment.Left, ct).Symbol, parameter)
@@ -440,7 +466,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                                 && WriteMayPrecedeInvocation(argument, scope)))
                             return true;
                     }
-                    return !boundDelegateArguments.TryGetValue(parameter, out var binding)
+                    return !_boundDelegateArguments.TryGetValue(parameter, out var binding)
                         || InspectValue(binding.Value, binding.Model);
                 }
                 finally { activeDelegates.Remove(parameter.OriginalDefinition); }
@@ -455,7 +481,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     foreach (var reference in local.DeclaringSyntaxReferences)
                     {
                         if (reference.GetSyntax(ct) is not VariableDeclaratorSyntax variable) continue;
-                        var scopeModel = compilation.GetSemanticModel(variable.SyntaxTree);
+                        var scopeModel = semanticModel.Compilation.GetSemanticModel(variable.SyntaxTree);
                         if (variable.Initializer?.Value is { } initializer)
                         {
                             hasSource = true;
@@ -482,26 +508,24 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 ? InspectParameter(invokedParameter) : InspectLocal((ILocalSymbol)invoked);
         }
 
-        var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        var activeRetainedDelegates = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        bool UsesExtractedInstance(ISymbol member)
+        private bool UsesExtractedInstance(ISymbol member)
         {
-            if (!visited.Add(member.OriginalDefinition)) return false;
+            if (!_visited.Add(member.OriginalDefinition)) return false;
             try
             {
                 foreach (var reference in member.DeclaringSyntaxReferences)
                 {
                     var declaration = reference.GetSyntax(ct);
-                    if (!compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
-                    var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+                    if (!semanticModel.Compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
+                    var model = semanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
                     if (UsesExtractedInstanceBody(declaration, model)) return true;
                 }
                 return false;
             }
-            finally { visited.Remove(member.OriginalDefinition); }
+            finally { _visited.Remove(member.OriginalDefinition); }
         }
 
-        bool UsesExtractedInstanceBody(SyntaxNode declaration, SemanticModel model)
+        private bool UsesExtractedInstanceBody(SyntaxNode declaration, SemanticModel model)
         {
             foreach (var expression in ExecutedDescendants(declaration).OfType<ExpressionSyntax>())
             {
@@ -509,7 +533,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } }) continue;
                 if (IsInvocationCallee(expression)) continue;
                 if (expression is InvocationExpressionSyntax invocation
-                    && InvokedDelegateMayReach(invocation, model, activeRetainedDelegates,
+                    && InvokedDelegateMayReach(invocation, model, _activeRetainedDelegates,
                         UsesExtractedInstanceBody, UsesExtractedInstance))
                     return true;
                 var target = model.GetSymbolInfo(expression, ct).Symbol;
@@ -521,7 +545,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
             return false;
         }
 
-        static bool IsDispatchImplementation(INamedTypeSymbol owner, ISymbol member)
+        private static bool IsDispatchImplementation(INamedTypeSymbol owner, ISymbol member)
         {
             if (member is IMethodSymbol { IsOverride: true }) return true;
             if (member is IPropertySymbol { IsOverride: true }) return true;
@@ -529,7 +553,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 SymbolEqualityComparer.Default.Equals(owner.FindImplementationForInterfaceMember(contract), member)));
         }
 
-        bool DispatchesTo(ISymbol called, ISymbol implementation)
+        private bool DispatchesTo(ISymbol called, ISymbol implementation)
         {
             if (SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, implementation.OriginalDefinition))
                 return true;
@@ -557,11 +581,47 @@ public sealed class TypeExtractionService : ITypeExtractionService
             }));
         }
 
-        bool BaseConstructorMayCall(ISymbol implementation)
+        // Each retained implementation needs its own constructor and recursion history.
+        private sealed class BaseConstructorWalk(
+            RetainedMemberAnalysis analysis, SemanticModel semanticModel, INamedTypeSymbol typeSymbol,
+            ISymbol implementation, CancellationToken ct)
         {
-            var visitedBaseMembers = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            var activeBaseDelegates = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            bool MayBeCurrentInstanceCore(ExpressionSyntax expression, SemanticModel model,
+            private readonly HashSet<ISymbol> _visitedBaseMembers = new(SymbolEqualityComparer.Default);
+            private readonly HashSet<ISymbol> _activeBaseDelegates = new(SymbolEqualityComparer.Default);
+            private readonly HashSet<ISymbol> _visitedConstructors = new(SymbolEqualityComparer.Default);
+
+            public bool MayCallImplementation()
+            {
+                foreach (var ctor in typeSymbol.InstanceConstructors)
+                {
+                    if (!ctor.IsImplicitlyDeclared && ctor.DeclaringSyntaxReferences.Length == 0) return true;
+                    if (ctor.IsImplicitlyDeclared)
+                    {
+                        var selected = ParameterlessBaseConstructor(typeSymbol.BaseType!);
+                        if (selected is null || WalkConstructor(selected)) return true;
+                        continue;
+                    }
+
+                    foreach (var reference in ctor.DeclaringSyntaxReferences)
+                    {
+                        if (reference.GetSyntax(ct) is not ConstructorDeclarationSyntax derivedCtor) continue;
+                        if (derivedCtor.Initializer?.IsKind(SyntaxKind.ThisConstructorInitializer) == true) continue;
+                        IMethodSymbol? selected;
+                        if (derivedCtor.Initializer is { } initializer)
+                        {
+                            selected = semanticModel.GetSymbolInfo(initializer, ct).Symbol as IMethodSymbol;
+                        }
+                        else
+                        {
+                            selected = ParameterlessBaseConstructor(typeSymbol.BaseType!);
+                        }
+                        if (selected is null || WalkConstructor(selected)) return true;
+                    }
+                }
+                return false;
+            }
+
+            private bool MayBeCurrentInstanceCore(ExpressionSyntax expression, SemanticModel model,
                 HashSet<ISymbol> visitedLocals)
             {
                 switch (expression)
@@ -617,10 +677,10 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 }
             }
 
-            bool MayBeCurrentInstance(ExpressionSyntax expression, SemanticModel model)
+            private bool MayBeCurrentInstance(ExpressionSyntax expression, SemanticModel model)
                 => MayBeCurrentInstanceCore(expression, model, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
 
-            bool CallMayTargetCurrentInstance(ExpressionSyntax expression, SemanticModel model)
+            private bool CallMayTargetCurrentInstance(ExpressionSyntax expression, SemanticModel model)
             {
                 return expression switch
                 {
@@ -634,14 +694,14 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 };
             }
 
-            bool EnumeratorMayBeCurrentInstance(IMethodSymbol getEnumerator)
+            private bool EnumeratorMayBeCurrentInstance(IMethodSymbol getEnumerator)
             {
                 if (getEnumerator.DeclaringSyntaxReferences.Length == 0) return true;
                 foreach (var reference in getEnumerator.DeclaringSyntaxReferences)
                 {
                     var body = reference.GetSyntax(ct);
-                    if (!compilation.SyntaxTrees.Contains(body.SyntaxTree)) return true;
-                    var model = compilation.GetSemanticModel(body.SyntaxTree);
+                    if (!semanticModel.Compilation.SyntaxTrees.Contains(body.SyntaxTree)) return true;
+                    var model = semanticModel.Compilation.GetSemanticModel(body.SyntaxTree);
                     var returned = body switch
                     {
                         MethodDeclarationSyntax method when method.ExpressionBody is { } arrow =>
@@ -658,24 +718,24 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 return false;
             }
 
-            bool ReachesDispatch(ISymbol member)
+            private bool ReachesDispatch(ISymbol member)
             {
-                if (!visitedBaseMembers.Add(member.OriginalDefinition)) return false;
+                if (!_visitedBaseMembers.Add(member.OriginalDefinition)) return false;
                 try
                 {
                     foreach (var reference in member.DeclaringSyntaxReferences)
                     {
                         var declaration = reference.GetSyntax(ct);
-                        if (!compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
-                        var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+                        if (!semanticModel.Compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
+                        var model = semanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
                         if (BodyReachesDispatch(declaration, model)) return true;
                     }
                     return false;
                 }
-                finally { visitedBaseMembers.Remove(member.OriginalDefinition); }
+                finally { _visitedBaseMembers.Remove(member.OriginalDefinition); }
             }
 
-            bool OpaqueDelegateArgumentMayDispatch(ExpressionSyntax value, SemanticModel model,
+            private bool OpaqueDelegateArgumentMayDispatch(ExpressionSyntax value, SemanticModel model,
                 HashSet<ISymbol> visitedDelegates)
             {
                 if (value is AnonymousFunctionExpressionSyntax lambda)
@@ -690,10 +750,10 @@ public sealed class TypeExtractionService : ITypeExtractionService
 
                 var symbol = model.GetSymbolInfo(value, ct).Symbol;
                 if (symbol is IMethodSymbol method)
-                    return DispatchesTo(method, implementation) || ReachesDispatch(method);
+                    return analysis.DispatchesTo(method, implementation) || ReachesDispatch(method);
                 if (symbol is IParameterSymbol parameter)
                 {
-                    return !boundDelegateArguments.TryGetValue(parameter, out var binding)
+                    return !analysis._boundDelegateArguments.TryGetValue(parameter, out var binding)
                         || OpaqueDelegateArgumentMayDispatch(binding.Value, binding.Model, visitedDelegates);
                 }
                 if (symbol is not ILocalSymbol local) return true;
@@ -702,7 +762,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 foreach (var reference in local.DeclaringSyntaxReferences)
                 {
                     if (reference.GetSyntax(ct) is not VariableDeclaratorSyntax variable) continue;
-                    var localModel = compilation.GetSemanticModel(variable.SyntaxTree);
+                    var localModel = semanticModel.Compilation.GetSemanticModel(variable.SyntaxTree);
                     if (variable.Initializer?.Value is { } initializer)
                     {
                         hasSource = true;
@@ -721,7 +781,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 return !hasSource;
             }
 
-            bool BodyReachesDispatch(SyntaxNode declaration, SemanticModel model)
+            private bool BodyReachesDispatch(SyntaxNode declaration, SemanticModel model)
             {
                 foreach (var expression in ExecutedDescendants(declaration).OfType<ExpressionSyntax>())
                 {
@@ -729,7 +789,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                         { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } }) continue;
                     if (IsInvocationCallee(expression)) continue;
                     if (expression is InvocationExpressionSyntax invocation
-                        && InvokedDelegateMayReach(invocation, model, activeBaseDelegates,
+                        && analysis.InvokedDelegateMayReach(invocation, model, _activeBaseDelegates,
                             BodyReachesDispatch, ReachesDispatch)) return true;
                     if (model.GetOperation(expression, ct) is IMethodReferenceOperation) continue;
                     if (expression is InvocationExpressionSyntax dynamicInvocation
@@ -760,11 +820,11 @@ public sealed class TypeExtractionService : ITypeExtractionService
                                 && opaqueCall.Expression is MemberAccessExpressionSyntax reduced
                                 && MayBeCurrentInstance(reduced.Expression, model))) return true;
                     if (!CallMayTargetCurrentInstance(expression, model)) continue;
-                    if (DispatchesTo(called, implementation)) return true;
+                    if (analysis.DispatchesTo(called, implementation)) return true;
                     if (called is IMethodSymbol or IPropertySymbol
                         && called.ContainingType is { } owner
                         && !SymbolEqualityComparer.Default.Equals(owner, typeSymbol)
-                        && InspectCalledMember(expression, called, model, ReachesDispatch)) return true;
+                        && analysis.InspectCalledMember(expression, called, model, ReachesDispatch)) return true;
                 }
 
                 foreach (var each in ExecutedDescendants(declaration).OfType<CommonForEachStatementSyntax>())
@@ -773,14 +833,14 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     var info = model.GetForEachStatementInfo(each);
                     var enumerator = info.GetEnumeratorMethod;
                     if (enumerator is not null
-                        && (DispatchesTo(enumerator, implementation) || ReachesDispatch(enumerator))) return true;
+                        && (analysis.DispatchesTo(enumerator, implementation) || ReachesDispatch(enumerator))) return true;
                     if (enumerator is not null && EnumeratorMayBeCurrentInstance(enumerator)
                         && (info.MoveNextMethod is { } next
-                                && (DispatchesTo(next, implementation) || ReachesDispatch(next))
+                                && (analysis.DispatchesTo(next, implementation) || ReachesDispatch(next))
                             || info.CurrentProperty is { } current
-                                && (DispatchesTo(current, implementation) || ReachesDispatch(current))
+                                && (analysis.DispatchesTo(current, implementation) || ReachesDispatch(current))
                             || info.DisposeMethod is { } disposeEnumerator
-                                && (DispatchesTo(disposeEnumerator, implementation) || ReachesDispatch(disposeEnumerator))))
+                                && (analysis.DispatchesTo(disposeEnumerator, implementation) || ReachesDispatch(disposeEnumerator))))
                         return true;
                 }
 
@@ -789,8 +849,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 foreach (var asyncDisposal in new[] { false, true })
                 {
                     var disposable = asyncDisposal
-                        ? compilation.GetTypeByMetadataName("System.IAsyncDisposable")
-                        : compilation.GetSpecialType(SpecialType.System_IDisposable);
+                        ? semanticModel.Compilation.GetTypeByMetadataName("System.IAsyncDisposable")
+                        : semanticModel.Compilation.GetSpecialType(SpecialType.System_IDisposable);
                     var dispose = disposable?.GetMembers(asyncDisposal ? "DisposeAsync" : "Dispose")
                         .OfType<IMethodSymbol>().FirstOrDefault();
                     if (disposable is null || dispose is null) continue;
@@ -808,7 +868,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                             && MayBeCurrentInstance(resourceExpression, model)
                             && (SymbolEqualityComparer.Default.Equals(resourceType, disposable)
                                 || resourceType.AllInterfaces.Contains(disposable, SymbolEqualityComparer.Default))
-                            && (DispatchesTo(dispose, implementation)
+                            && (analysis.DispatchesTo(dispose, implementation)
                                 || ReachesDispatch(resourceType.FindImplementationForInterfaceMember(dispose) ?? dispose))) return true;
                     }
 
@@ -824,24 +884,24 @@ public sealed class TypeExtractionService : ITypeExtractionService
                                 || !MayBeCurrentInstance(resourceExpression, model)) continue;
                             if ((SymbolEqualityComparer.Default.Equals(resourceType, disposable)
                                  || resourceType.AllInterfaces.Contains(disposable, SymbolEqualityComparer.Default))
-                                 && (DispatchesTo(dispose, implementation)
+                                 && (analysis.DispatchesTo(dispose, implementation)
                                      || ReachesDispatch(resourceType.FindImplementationForInterfaceMember(dispose) ?? dispose))) return true;
                         }
                     }
                 }
                 return false;
             }
-            static IMethodSymbol? ParameterlessBaseConstructor(INamedTypeSymbol baseType)
+
+            private static IMethodSymbol? ParameterlessBaseConstructor(INamedTypeSymbol baseType)
             {
                 return baseType.InstanceConstructors.FirstOrDefault(ctor => ctor.Parameters.Length == 0)
                     ?? baseType.InstanceConstructors.FirstOrDefault(ctor =>
                         ctor.Parameters.All(parameter => parameter.IsOptional || parameter.IsParams));
             }
 
-            var visitedConstructors = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            bool WalkConstructor(IMethodSymbol ctor)
+            private bool WalkConstructor(IMethodSymbol ctor)
             {
-                if (!visitedConstructors.Add(ctor.OriginalDefinition)) return false;
+                if (!_visitedConstructors.Add(ctor.OriginalDefinition)) return false;
                 if (ctor.ContainingType.SpecialType == SpecialType.System_Object) return false;
                 if (!ctor.IsImplicitlyDeclared && ctor.DeclaringSyntaxReferences.Length == 0) return true;
                 if (ReachesDispatch(ctor)) return true;
@@ -855,8 +915,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
 
                 if (declaration?.Initializer is { } initializer)
                 {
-                    if (!compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
-                    var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+                    if (!semanticModel.Compilation.SyntaxTrees.Contains(declaration.SyntaxTree)) return true;
+                    var model = semanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
                     var target = model.GetSymbolInfo(initializer, ct).Symbol as IMethodSymbol;
                     return target is null || WalkConstructor(target);
                 }
@@ -866,47 +926,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 var defaultCtor = ParameterlessBaseConstructor(parent);
                 return defaultCtor is null || WalkConstructor(defaultCtor);
             }
-
-            foreach (var ctor in typeSymbol.InstanceConstructors)
-            {
-                if (!ctor.IsImplicitlyDeclared && ctor.DeclaringSyntaxReferences.Length == 0) return true;
-                if (ctor.IsImplicitlyDeclared)
-                {
-                    var selected = ParameterlessBaseConstructor(typeSymbol.BaseType!);
-                    if (selected is null || WalkConstructor(selected)) return true;
-                    continue;
-                }
-
-                foreach (var reference in ctor.DeclaringSyntaxReferences)
-                {
-                    if (reference.GetSyntax(ct) is not ConstructorDeclarationSyntax derivedCtor) continue;
-                    if (derivedCtor.Initializer?.IsKind(SyntaxKind.ThisConstructorInitializer) == true) continue;
-                    IMethodSymbol? selected;
-                    if (derivedCtor.Initializer is { } initializer)
-                    {
-                        selected = semanticModel.GetSymbolInfo(initializer, ct).Symbol as IMethodSymbol;
-                    }
-                    else
-                    {
-                        selected = ParameterlessBaseConstructor(typeSymbol.BaseType!);
-                    }
-                    if (selected is null || WalkConstructor(selected)) return true;
-                }
-            }
-            return false;
         }
-
-        foreach (var member in typeDecl.Members)
-        {
-            if (analysisNodes.Any(node => node == member)) continue;
-            if (semanticModel.GetDeclaredSymbol(member, ct) is not { } symbol) continue;
-            if (!IsDispatchImplementation(typeSymbol, symbol)) continue;
-            visited.Clear();
-            if (!UsesExtractedInstance(symbol) || !BaseConstructorMayCall(symbol)) continue;
-            result.Add(new BlockingDependencyDto(symbol.Name,
-                $"Base construction can dispatch to retained member '{symbol.Name}' before the extracted helper is assigned."));
-        }
-        return result;
     }
 
     /// <summary>
