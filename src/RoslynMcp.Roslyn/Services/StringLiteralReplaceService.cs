@@ -1,7 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
@@ -121,7 +120,7 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
 
                 var oldText = compilationUnit.ToFullString();
                 var newText = newRoot.ToFullString();
-                accumulator = accumulator.WithDocumentText(document.Id, SourceText.From(newText));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
                 var docPath = document.FilePath ?? document.Name;
                 changes.Add(new FileChangeDto(
                     FilePath: docPath,

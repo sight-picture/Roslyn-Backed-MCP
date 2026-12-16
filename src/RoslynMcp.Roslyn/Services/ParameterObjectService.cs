@@ -1512,7 +1512,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
                     ct);
 
                 var newRoot = oldRoot.ReplaceNode(currentMds, rewrittenMds);
-                accumulator = accumulator.WithDocumentText(doc.Id, SourceText.From(newRoot.ToFullString()));
+                accumulator = await accumulator.WithDocumentContentAsync(doc.Id, newRoot.ToFullString(), ct).ConfigureAwait(false);
             }
         }
         return accumulator;
@@ -1684,7 +1684,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             });
             if (rewrittenCount == 0) continue;
 
-            accumulator = accumulator.WithDocumentText(docId, SourceText.From(newRoot.ToFullString()));
+            accumulator = await accumulator.WithDocumentContentAsync(docId, newRoot.ToFullString(), ct).ConfigureAwait(false);
             perDocumentCallsites[docId] = perDocumentCallsites.TryGetValue(docId, out var count)
                 ? count + rewrittenCount
                 : rewrittenCount;

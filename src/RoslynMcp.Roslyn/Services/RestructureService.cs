@@ -60,7 +60,7 @@ public sealed class RestructureService : IRestructureService
                 var newText = newRoot.ToFullString();
                 var oldText = root.ToFullString();
 
-                accumulator = accumulator.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(newText));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
                 var docPath = document.FilePath ?? document.Name;
                 changes.Add(new FileChangeDto(
                     FilePath: docPath,
@@ -114,7 +114,7 @@ public sealed class RestructureService : IRestructureService
                 if (rewriter.MatchCount == 0 || newRoot is null) continue;
                 totalMatches += rewriter.MatchCount;
                 matchedDocuments++;
-                accumulator = accumulator.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(newRoot.ToFullString()));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newRoot.ToFullString(), ct).ConfigureAwait(false);
             }
         }
 
