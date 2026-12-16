@@ -1,6 +1,6 @@
 # split-service-di-staging-hygiene — Tidy split-service DI staging
 
-**row:** `split-service-di-staging-hygiene` · **pri:** `Low` · **size:** `S` · **verified:** `e71aace5065e4d5a7edbefb3068e02c0a2579312`
+**row:** `split-service-di-staging-hygiene` · **pri:** `Low` · **size:** `S`
 
 ## Anchors
 
@@ -9,10 +9,12 @@
 
 ## Acceptance
 
-- [ ] mutations.Single throws InvalidOperationErrors.Internal (consistent with StageEdit).
-- [ ] Path comparisons use FileSystemPath.Comparer, including the test helper PathsEqual.
-- [ ] Line endings follow the file (CRLF file stays CRLF), red-first test.
+- [ ] Path comparisons use FileSystemPath.Comparer: claimedPartitionFiles and the source/workspace destination checks in SymbolRefactorService (~:400, ~:1345, ~:1355), and the test helper PathsEqual.
 
 ## Evidence
 
 - Cold implementation review of the split-compose PR, follow-up 1 and 3; plan sketches.
+
+## Notes
+
+2026-12-16: PR #2360 delivered the other two items: no mutations.Single remains, and inserted registration lines follow the file line ending (LineBreakFor). Newlines in new partition files belong to synthesized-syntax-platform-newline.

@@ -1,6 +1,6 @@
 # sibling-repin-linked-copy-spelling-per-copy — Verify the repin spelling in each linked copy
 
-**row:** `sibling-repin-linked-copy-spelling-per-copy` · **pri:** `Medium` · **size:** `M` · **verified:** `ecde13a0b03ee7ebc6db18d3886b352375d5cf40` · **deps:** `generated-interface-reference-create-unverified-spelling`
+**row:** `sibling-repin-linked-copy-spelling-per-copy` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -20,3 +20,7 @@
 ## Context
 
 - Contrived shape; same mechanism as the unverified-spelling row `generated-interface-reference-create-unverified-spelling`.
+
+## Notes
+
+2026-12-16: PR #2361 replaced GeneratedInterfaceReference.Create with Spell (which refuses when TryCreate finds no binding spelling). A spelling verified in one linked copy is still copied to the others unverified; this now also covers the three Spell callers (replaceUsages retype, dependency-inversion constructor, base list).
