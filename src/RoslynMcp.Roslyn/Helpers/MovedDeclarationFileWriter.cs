@@ -374,8 +374,8 @@ internal static class MovedDeclarationFileWriter
     /// <summary>
     /// Makes the namespace-scoped imports of a declaration whose namespace NAME is about to change
     /// keep their meaning: an import written relative to the old namespace (<c>using Sub;</c>
-    /// meaning <c>Old.Sub</c>) would otherwise rebind to the new one. Only imports whose written
-    /// name differs from the symbol they bind to are rewritten, so ordinary imports keep their text.
+    /// meaning <c>Old.Sub</c>) would otherwise rebind to the new one. Only names written relative to a
+    /// namespace or through a using alias are rewritten, so ordinary imports keep their text.
     /// </summary>
     internal static SyntaxList<UsingDirectiveSyntax> PreserveImportBindings(
         SyntaxList<UsingDirectiveSyntax> imports, SemanticModel semanticModel, CancellationToken ct) =>
