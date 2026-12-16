@@ -22,3 +22,7 @@
 ## Context
 
 - Same-mechanism family as the epoch fix: stale attribution at the watcher. Different mechanism from the post-load clear; ships separately.
+
+## Notes
+
+2026-12-16: the Evidence claim "a reload itself writes nothing watched, so no loop" is false for workspaces with an unresolved analyzer reference; see unresolved-analyzer-strip-reload-loop.
