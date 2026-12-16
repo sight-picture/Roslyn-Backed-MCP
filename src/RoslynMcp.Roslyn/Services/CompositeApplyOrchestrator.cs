@@ -126,7 +126,7 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return ProjectFailure(ex, appliedFiles, mutations.Count, publishingCreates);
+            return ProjectFailure(ex, previewToken, appliedFiles, mutations.Count, publishingCreates);
         }
     }
 
@@ -229,11 +229,12 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
 
     private ApplyResultDto ProjectFailure(
         Exception failure,
+        string previewToken,
         IReadOnlyCollection<string> appliedFiles,
         int mutationCount,
         bool publishingCreates)
     {
-        // Completed mutations are not rolled back; the token remains valid for inspection/re-preview.
+        // Completed mutations are not rolled back.
         var applied = appliedFiles.Distinct(FileSystemPath.Comparer).ToList();
         var detail = UnexpectedExceptionReporting.Report(
             _exceptionReporter,
@@ -262,11 +263,18 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
                 $"Composite apply failed before any new file was published. Resolve the filesystem failure and re-preview. correlationId={detail.CorrelationId}");
         }
 
-        var message = appliedFiles.Count > 0
-            ? $"Partial composite apply: {applied.Count} file(s) were written before the failure at {failingTarget}. " +
-              $"Inspect appliedFiles, resolve the filesystem failure, and re-preview. correlationId={detail.CorrelationId}"
-            : "Composite apply failed before any files were written. Resolve the filesystem failure and retry with the same token. " +
-              $"correlationId={detail.CorrelationId}";
-        return new ApplyResultDto(false, applied, message);
+        if (appliedFiles.Count > 0)
+        {
+            return new ApplyResultDto(false, applied,
+                $"Partial composite apply: {applied.Count} file(s) were written before the failure at {failingTarget}. " +
+                $"Inspect appliedFiles, resolve the filesystem failure, and re-preview. correlationId={detail.CorrelationId}");
+        }
+
+        // A disk-persisted token is consumed when the apply claims it; a memory token survives.
+        var nextStep = _compositePreviewStore.PeekChangedPaths(previewToken) is not null
+            ? "Resolve the filesystem failure and retry with the same token."
+            : "The preview token was consumed; resolve the filesystem failure and re-preview.";
+        return new ApplyResultDto(false, applied,
+            $"Composite apply failed before any files were written. {nextStep} correlationId={detail.CorrelationId}");
     }
 }
