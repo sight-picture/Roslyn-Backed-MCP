@@ -150,7 +150,7 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
 
             var workingDirectory = GetWorkingDirectory(targetPath);
             var config = ForkAdmissionMaterial.Find(targetPath);
-            var admissionExecution = config is null ? null : await ForkAdmissionExecution.CreateAsync(config, deadline, TimeProvider.System, timeoutCts.Token).ConfigureAwait(false);
+            var admissionExecution = config is null ? null : await ForkAdmissionExecution.CreateAsync(config, deadline, TimeProvider.System, _logger, timeoutCts.Token).ConfigureAwait(false);
             CommandExecutionDto execution;
             var completedCommand = false;
             try

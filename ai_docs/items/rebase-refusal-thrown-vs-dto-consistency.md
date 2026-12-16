@@ -14,3 +14,7 @@
 ## Evidence
 
 - Plan of rebase-changed-document-silent-drop.
+
+## Notes
+
+2026-12-15 5.x screen at bcde221b: the complete fix converts a thrown refusal to a success-shaped DTO refusal (or the reverse), an error-category/shape change on a stable route. Excluded from 5.x by operator constraint. Next-major trigger: the next operator-approved major, with ADR, migration note and both raw protocol eras.

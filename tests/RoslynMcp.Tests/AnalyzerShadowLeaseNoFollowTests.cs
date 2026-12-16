@@ -501,6 +501,217 @@ public sealed class AnalyzerShadowLeaseNoFollowTests
         }
     }
 
+    [TestMethod]
+    public void Delete_LockedEntries_DeletesEveryOtherEntryAndNamesEachLockedOne()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Share-mode locks are a Windows file-system behavior; the portable walk is covered separately.");
+            return;
+        }
+
+        var root = NewRoot("locked");
+        try
+        {
+            var tree = Path.Combine(root, "tree");
+            var (lockedFiles, freeFiles) = WriteLockFixture(tree);
+            using (new FileStream(lockedFiles[0], FileMode.Open, FileAccess.Read, FileShare.None))
+            using (new FileStream(lockedFiles[1], FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var failure = Assert.ThrowsExactly<IOException>(
+                    () => NoFollowDirectoryDeleter.Delete(tree, CancellationToken.None));
+
+                StringAssert.Contains(failure.Message, "locked-one.dll");
+                StringAssert.Contains(failure.Message, "locked-two.dll");
+                foreach (var free in freeFiles) Assert.IsFalse(File.Exists(free), free);
+                foreach (var locked in lockedFiles) Assert.IsTrue(File.Exists(locked), locked);
+            }
+
+            NoFollowDirectoryDeleter.Delete(tree, CancellationToken.None);
+            Assert.IsFalse(Directory.Exists(tree));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public void DeletePortable_LockedEntries_DeletesEveryOtherEntryAndNamesEachLockedOne()
+    {
+        var root = NewRoot("locked-portable");
+        try
+        {
+            var tree = Path.Combine(root, "tree");
+            var (lockedFiles, freeFiles) = WriteLockFixture(tree);
+            using (LockEntry(lockedFiles[0]))
+            using (LockEntry(lockedFiles[1]))
+            {
+                // Windows reports a sharing violation, Unix a denied unlink.
+                var expected = OperatingSystem.IsWindows() ? typeof(IOException) : typeof(UnauthorizedAccessException);
+                Exception? failure = null;
+                try
+                {
+                    NoFollowDirectoryDeleter.DeletePortable(tree, [], CancellationToken.None, null, null, null);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failure = ex;
+                }
+
+                Assert.IsNotNull(failure, "A locked entry must be reported.");
+                Assert.AreEqual(expected, failure.GetType());
+                StringAssert.Contains(failure.Message, "locked-one.dll");
+                StringAssert.Contains(failure.Message, "locked-two.dll");
+                foreach (var free in freeFiles) Assert.IsFalse(File.Exists(free), free);
+                foreach (var locked in lockedFiles) Assert.IsTrue(File.Exists(locked), locked);
+            }
+
+            NoFollowDirectoryDeleter.DeletePortable(tree, [], CancellationToken.None, null, null, null);
+            Assert.IsFalse(Directory.Exists(tree));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public void Delete_HeldDirectory_IsKeptUntraversedWhileSiblingsAreDeleted()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("The directory hold is a Windows handle.");
+            return;
+        }
+
+        var root = NewRoot("held-directory");
+        try
+        {
+            var tree = Path.Combine(root, "tree");
+            // NTFS enumerates by name, so the held directory is visited before its siblings.
+            var held = Path.Combine(tree, "a-held");
+            var inside = Path.Combine(held, "inside.dll");
+            var sibling = Path.Combine(tree, "b-sibling", "free.dll");
+            var siblingFile = Path.Combine(tree, "c-free.dll");
+            foreach (var file in new[] { inside, sibling, siblingFile })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "fixture");
+            }
+
+            using (var hold = NoFollowDirectoryDeleter.TryHoldOwnedDirectory(held, NullLogger.Instance))
+            {
+                Assert.IsNotNull(hold);
+                var failure = Assert.ThrowsExactly<IOException>(
+                    () => NoFollowDirectoryDeleter.Delete(tree, CancellationToken.None));
+
+                StringAssert.Contains(failure.Message, "a-held");
+                Assert.IsTrue(File.Exists(inside), "A directory that cannot be held is never traversed.");
+                Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(sibling)!));
+                Assert.IsFalse(File.Exists(siblingFile));
+            }
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public void DeletePortable_LockedEntry_KeepsListedFilesUntilADeleteSucceeds()
+    {
+        var root = NewRoot("retained-portable");
+        try
+        {
+            var tree = Path.Combine(root, "tree");
+            // Name order puts both listed files ahead of the locked entry.
+            string[] listed = [Path.Combine("a-keep", "evidence.dll"), "b-config.json"];
+            var locked = Path.Combine(tree, "z", "locked.dll");
+            foreach (var file in listed.Select(relative => Path.Combine(tree, relative)).Append(locked))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "fixture");
+            }
+
+            using (LockEntry(locked))
+            {
+                Exception? failure = null;
+                try
+                {
+                    NoFollowDirectoryDeleter.DeletePortable(tree, listed, CancellationToken.None, null, null, null);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failure = ex;
+                }
+
+                Assert.IsNotNull(failure);
+                foreach (var relative in listed) Assert.IsTrue(File.Exists(Path.Combine(tree, relative)), relative);
+            }
+
+            NoFollowDirectoryDeleter.DeletePortable(tree, listed, CancellationToken.None, null, null, null);
+            Assert.IsFalse(Directory.Exists(tree), "Listed files must not outlive a delete with no failure.");
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    private static (string[] Locked, string[] Free) WriteLockFixture(string tree)
+    {
+        // Each locked file has its own directory: the Unix lock is a mode on the parent.
+        string[] locked = [Path.Combine(tree, "a", "locked-one.dll"), Path.Combine(tree, "c", "locked-two.dll")];
+        string[] free =
+        [
+            Path.Combine(tree, "0-free.dll"),
+            Path.Combine(tree, "b", "nested", "free.dll"),
+            Path.Combine(tree, "d", "free.dll"),
+            Path.Combine(tree, "z-free.dll"),
+        ];
+        foreach (var file in locked.Concat(free))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "fixture");
+        }
+
+        return (locked, free);
+    }
+
+    private static IDisposable LockEntry(string file)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+
+        var parent = Path.GetDirectoryName(file)!;
+        var mode = File.GetUnixFileMode(parent);
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var restore = new RestoreUnixMode(parent, mode);
+        try
+        {
+            File.WriteAllText(Path.Combine(parent, "write-probe"), string.Empty);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return restore;
+        }
+
+        restore.Dispose();
+        Assert.Inconclusive("This account writes through a read-only directory mode (root).");
+        return restore;
+    }
+
+    private sealed class RestoreUnixMode(string path, UnixFileMode mode) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!OperatingSystem.IsWindows() && Directory.Exists(path)) File.SetUnixFileMode(path, mode);
+        }
+    }
+
     private static string NewRoot(string label)
     {
         var root = Path.Combine(TestTempRoot.Current, "shadow-nofollow-" + label + "-" + Guid.NewGuid().ToString("N"));

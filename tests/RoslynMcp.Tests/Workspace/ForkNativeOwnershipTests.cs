@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
@@ -61,7 +62,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         var project = Path.Combine(fork, "Entry.csproj");
         fixture.WriteProject(project, string.Empty);
         var config = ForkAdmissionMaterial.Install(fixture.Source, fork, [project], CancellationToken.None);
-        using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None);
+        using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
         WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
         Assert.IsTrue(Directory.Exists(execution.Root), "TTL cleanup must preserve admission material during an active invocation.");
         execution.Dispose();
@@ -70,11 +71,57 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         Assert.IsTrue(Directory.Exists(execution.Root), "Uncertain native completion retains its execution and blocks expiry.");
         // This test never starts native work, so it can remove the uncertain residue.
         Directory.Delete(execution.Root, recursive: true);
-        using var completed = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None);
+        using var completed = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
         completed.Complete();
         completed.Dispose();
         WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
         Assert.IsFalse(Directory.Exists(fork), "Completed expired forks must still be collected.");
+    }
+
+    [TestMethod]
+    [DataRow("payload")]
+    [DataRow("task-dependency")]
+    [DataRow("root")]
+    public void ExpiredForkSweep_PartialDelete_KeepsOwnershipEvidenceUntilARetrySucceeds(string locked)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Share-mode locks and directory holds are Windows file-system behaviors.");
+            return;
+        }
+
+        using var fixture = new NativeFixture(false);
+        var forks = Path.Combine(fixture.Root, "forks");
+        var fork = Path.Combine(forks, "20000101T000000000Z-locked");
+        Directory.CreateDirectory(fork);
+        var project = Path.Combine(fork, "Entry.csproj");
+        fixture.WriteProject(project, string.Empty);
+        var config = ForkAdmissionMaterial.Install(fixture.Source, fork, [project], CancellationToken.None);
+        // Sorts after the marker directory, so an in-name-order walk reaches it last.
+        var payload = Path.Combine(fork, "zzz.txt");
+        File.WriteAllText(payload, "payload");
+        var dependency = Directory.GetFiles(Path.GetDirectoryName(config.TaskAssemblyPath)!, "*.dll")
+            .First(path => !FileSystemPath.Comparer.Equals(path, config.TaskAssemblyPath));
+        var configPath = Path.Combine(fork, ForkAdmissionMaterial.DirectoryName, "config.json");
+
+        using (IDisposable hold = locked switch
+        {
+            "payload" => new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.None),
+            "task-dependency" => new FileStream(dependency, FileMode.Open, FileAccess.Read, FileShare.None),
+            _ => NoFollowDirectoryDeleter.TryHoldOwnedDirectory(fork, null)!,
+        })
+        {
+            WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
+
+            Assert.IsTrue(File.Exists(configPath), "The configuration must outlive a partial delete.");
+            Assert.IsTrue(File.Exists(config.GuardTargetsPath), "The guard must outlive a partial delete.");
+            Assert.IsTrue(File.Exists(config.TaskAssemblyPath), "The task assembly must outlive a partial delete.");
+            Assert.AreEqual(config, ForkAdmissionMaterial.ReadOwnedAtDirectory(fork));
+            if (locked == "root") Assert.IsTrue(File.Exists(payload), "A held root is never traversed.");
+        }
+
+        WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
+        Assert.IsFalse(Directory.Exists(fork), "A later sweep must still recognize and collect the fork.");
     }
 
     [TestMethod]
@@ -259,7 +306,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             using var cancellation = new CancellationTokenSource();
             var clock = new FakeTimeProvider();
             var deadline = mode == "deadline" ? clock.GetUtcNow().AddMilliseconds(100) : (DateTimeOffset?)null;
-            var pending = ForkAdmissionExecution.CreateAsync(config, deadline, clock, cancellation.Token).AsTask();
+            var pending = ForkAdmissionExecution.CreateAsync(config, deadline, clock, NullLogger.Instance, cancellation.Token).AsTask();
             Assert.IsFalse(pending.IsCompleted, "The same existing per-fork critical section must serialize invocation start and deletion.");
             Assert.IsNull(WorkspaceForkApplyService.TryAcquireForkApplyLock(fixture.Fork));
             if (mode == "cancel")
@@ -277,19 +324,19 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         {
             using var cancellation = new CancellationTokenSource();
             cancellation.Cancel();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => ForkAdmissionExecution.CreateAsync(config, DateTimeOffset.UtcNow.AddMinutes(-1), TimeProvider.System, cancellation.Token).AsTask());
+            await Assert.ThrowsAsync<OperationCanceledException>(() => ForkAdmissionExecution.CreateAsync(config, DateTimeOffset.UtcNow.AddMinutes(-1), TimeProvider.System, NullLogger.Instance, cancellation.Token).AsTask());
         }
         else if (mode == "stale")
         {
             TestFixtureFileSystem.DeleteDirectoryIfExists(fixture.Fork);
-            await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None).AsTask());
+            await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None).AsTask());
             Assert.IsFalse(Directory.Exists(fixture.Fork), "A Find snapshot must not resurrect material deleted before ownership acquisition.");
         }
         else
         {
             var executions = Path.Combine(fixture.Fork, ForkAdmissionMaterial.DirectoryName, "executions");
             File.WriteAllText(executions, "Block directory creation before any native work starts.");
-            await Assert.ThrowsAsync<IOException>(() => ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None).AsTask());
+            await Assert.ThrowsAsync<IOException>(() => ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None).AsTask());
             Assert.IsFalse(Directory.Exists(executions));
         }
         Assert.IsFalse(WorkspaceForkApplyService.HasForkApplyLock(fixture.Fork), "All failed/wait-cancelled construction paths must release their ownership reference.");
@@ -338,7 +385,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         try
         {
             var original = WorkspaceManager.GetCurrentSolution(loaded.WorkspaceId);
-            using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None);
+            using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
             await using var service = new WorkspaceForkApplyService(WorkspaceManager, WorkspaceExecutionGate, new PreviewStore(),
                 null!, null!, DotnetCommandRunner, Helpers.ForkStorageFixtureBoundary.ValidateAsync, Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
             var cleanup = typeof(WorkspaceForkApplyService).GetMethod("CleanupFork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
@@ -367,7 +414,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         fixture.WriteProject(project, string.Empty);
         var config = ForkAdmissionMaterial.Install(fixture.Source, fixture.Fork, [project], CancellationToken.None);
         using var cancellation = new CancellationTokenSource();
-        using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, cancellation.Token);
+        using var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, cancellation.Token);
         FileStream? held = null;
         try
         {
@@ -391,6 +438,38 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             }
         }
         finally { held?.Dispose(); }
+    }
+
+    [TestMethod]
+    public async Task AdmissionExecution_JunctionInExecutionRoot_IsRemovedWithoutFollowingIt()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Directory junctions are a Windows reparse-point type.");
+            return;
+        }
+
+        using var fixture = new NativeFixture(false);
+        var project = fixture.PathInFork("Entry.csproj");
+        fixture.WriteProject(project, string.Empty);
+        var config = ForkAdmissionMaterial.Install(fixture.Source, fixture.Fork, [project], CancellationToken.None);
+        var targetFile = Path.Combine(fixture.Evidence, "keep.txt");
+        File.WriteAllText(targetFile, "external");
+        var execution = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
+        try
+        {
+            WindowsDirectoryJunction.Create(Path.Combine(execution.Root, "link"), fixture.Evidence);
+            execution.Complete();
+            execution.Dispose();
+
+            Assert.IsNull(execution.CleanupWarning, execution.CleanupWarning);
+            Assert.IsFalse(Directory.Exists(execution.Root), "The owned execution root must not leak.");
+            Assert.AreEqual("external", File.ReadAllText(targetFile), "The junction target must be untouched.");
+        }
+        finally
+        {
+            NoFollowDirectoryDeleter.Delete(execution.Root, CancellationToken.None);
+        }
     }
 
     [TestMethod]
@@ -654,7 +733,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         using var cancellation = new CancellationTokenSource();
         var clock = new FakeTimeProvider();
         var waitDeadline = deadline ? clock.GetUtcNow().AddSeconds(1) : (DateTimeOffset?)null;
-        var pending = ForkAdmissionExecution.CreateAsync(config, waitDeadline, clock, cancellation.Token).AsTask();
+        var pending = ForkAdmissionExecution.CreateAsync(config, waitDeadline, clock, NullLogger.Instance, cancellation.Token).AsTask();
         Assert.IsFalse(pending.IsCompleted);
         Assert.IsTrue(WorkspaceForkApplyService.HasForkApplyLock(outer), "The outer owner must be acquired before waiting for the inner owner.");
         Assert.IsNull(WorkspaceForkApplyService.TryAcquireForkApplyLock(outer));
@@ -685,7 +764,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         ForkAdmissionMaterial.Install(fixture.Source, outer, [outerProject], CancellationToken.None);
         fixture.WriteProject(project, string.Empty);
         var config = ForkAdmissionMaterial.Install(outer, inner, [project], CancellationToken.None);
-        using var uncertain = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, CancellationToken.None);
+        using var uncertain = await ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
         uncertain.Dispose();
         Assert.IsNotNull(uncertain.CleanupWarning);
         Assert.IsFalse(WorkspaceForkApplyService.HasForkApplyLock(outer));

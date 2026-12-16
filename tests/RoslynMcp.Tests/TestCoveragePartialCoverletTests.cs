@@ -4,9 +4,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
-
 using RoslynMcp.Tests.Helpers;
 namespace RoslynMcp.Tests;
 
@@ -53,6 +53,7 @@ public sealed class TestCoveragePartialCoverletTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-partial",
                 projectName: null,
                 progress: null,
@@ -107,6 +108,7 @@ public sealed class TestCoveragePartialCoverletTests
                 workspace,
                 executor,
                 new ValidationServiceOptions { TestTimeout = total },
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-budget",
                 projectName: null,
                 progress: null,
@@ -189,6 +191,7 @@ public sealed class TestCoveragePartialCoverletTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-allmissing",
                 projectName: null,
                 progress: null,
@@ -247,6 +250,7 @@ public sealed class TestCoveragePartialCoverletTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-allcoverlet",
                 projectName: null,
                 progress: null,
@@ -288,6 +292,7 @@ public sealed class TestCoveragePartialCoverletTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-cleanup",
                 projectName: null,
                 progress: null,

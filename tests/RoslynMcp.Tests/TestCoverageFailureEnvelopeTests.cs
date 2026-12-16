@@ -3,7 +3,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.TestInfrastructure;
 
@@ -39,6 +41,7 @@ public sealed class TestCoverageFailureEnvelopeTests
             workspace,
             new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
             new ValidationServiceOptions(),
+            new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             workspaceId: "ws-coverage-timeout",
             projectName: null,
             progress: null,
@@ -79,6 +82,7 @@ public sealed class TestCoverageFailureEnvelopeTests
             workspace,
             new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
             new ValidationServiceOptions(),
+            new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             workspaceId: "ws-coverage-gate-timeout",
             projectName: null,
             progress: null,
@@ -115,6 +119,7 @@ public sealed class TestCoverageFailureEnvelopeTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-unknown",
                 projectName: null,
                 progress: null,
@@ -150,6 +155,7 @@ public sealed class TestCoverageFailureEnvelopeTests
             workspace,
             new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
             new ValidationServiceOptions(),
+            new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             workspaceId: "ws-coverage-testfailure",
             projectName: null,
             progress: null,
@@ -195,6 +201,7 @@ public sealed class TestCoverageFailureEnvelopeTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-caller-cancelled",
                 projectName: null,
                 progress: null,
@@ -223,6 +230,7 @@ public sealed class TestCoverageFailureEnvelopeTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-status-throws",
                 projectName: null,
                 progress: null,
@@ -249,6 +257,7 @@ public sealed class TestCoverageFailureEnvelopeTests
                 workspace,
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
                 workspaceId: "ws-coverage-cleanup-throw",
                 projectName: null,
                 progress: null,
@@ -260,7 +269,119 @@ public sealed class TestCoverageFailureEnvelopeTests
             "The temp coverage dir must be deleted by the finally block even on the exception path.");
     }
 
+    [TestMethod]
+    public async Task RunTestCoverageCore_CoverageDirHoldsJunction_RemovesItAndLeavesTargetIntact()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Directory junctions are a Windows reparse-point type.");
+            return;
+        }
+
+        var root = Path.Combine(TestTempRoot.Current, "coverage-junction-" + Guid.NewGuid().ToString("N"));
+        var targetFile = Path.Combine(root, "external-target", "keep.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
+        File.WriteAllText(targetFile, "external");
+        var runner = new ResultsDirectoryDotnetCommandRunner(results =>
+        {
+            if (OperatingSystem.IsWindows())
+                WindowsDirectoryJunction.Create(Path.Combine(results, "link"), Path.GetDirectoryName(targetFile)!);
+        });
+        try
+        {
+            var workspace = new FakeWorkspaceManager();
+            await TestCoverageTools.RunTestCoverageCore(
+                new PassthroughGate(),
+                workspace,
+                new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
+                new ValidationServiceOptions(),
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                workspaceId: "ws-coverage-junction",
+                projectName: null,
+                progress: null,
+                ct: CancellationToken.None);
+
+            Assert.IsNotNull(runner.ResultsDirectory);
+            Assert.IsFalse(Directory.Exists(runner.ResultsDirectory), "The owned coverage directory must not leak.");
+            Assert.AreEqual("external", File.ReadAllText(targetFile), "The junction target must be untouched.");
+        }
+        finally
+        {
+            if (runner.ResultsDirectory is { } results) NoFollowDirectoryDeleter.Delete(results, CancellationToken.None);
+            NoFollowDirectoryDeleter.Delete(root, CancellationToken.None);
+        }
+    }
+
+    [TestMethod]
+    public async Task RunTestCoverageCore_CoverageDirCannotBeRemoved_ReportsTheFailure()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Share-mode locks are a Windows file-system behavior.");
+            return;
+        }
+
+        FileStream? held = null;
+        var runner = new ResultsDirectoryDotnetCommandRunner(results =>
+            held = new FileStream(Path.Combine(results, "held"), FileMode.Create, FileAccess.ReadWrite, FileShare.None));
+        var sink = new CapturingServerObservabilitySink();
+        try
+        {
+            var workspace = new FakeWorkspaceManager();
+            await TestCoverageTools.RunTestCoverageCore(
+                new PassthroughGate(),
+                workspace,
+                new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
+                new ValidationServiceOptions(),
+                new ServerObservabilityReporter(sink),
+                workspaceId: "ws-coverage-held",
+                projectName: null,
+                progress: null,
+                ct: CancellationToken.None);
+
+            var reported = sink.Events.Single();
+            Assert.AreEqual("TestRun", reported.Category);
+            CollectionAssert.Contains(reported.Exception.ExceptionTypes.ToArray(), typeof(IOException).FullName);
+        }
+        finally
+        {
+            held?.Dispose();
+            if (runner.ResultsDirectory is { } results) NoFollowDirectoryDeleter.Delete(results, CancellationToken.None);
+        }
+    }
+
     // ── Test doubles ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Runner that creates the <c>--results-directory</c> (as <c>dotnet test</c> would), lets the
+    /// test populate it, and reports a failed run.
+    /// </summary>
+    private sealed class ResultsDirectoryDotnetCommandRunner(Action<string> populate) : IDotnetCommandRunner
+    {
+        public string? ResultsDirectory { get; private set; }
+
+        public Task<CommandExecutionDto> RunAsync(
+            string workingDirectory,
+            string targetPath,
+            IReadOnlyList<string> arguments,
+            IReadOnlyList<EarlyKillPattern>? earlyKillPatterns,
+            CancellationToken ct)
+        {
+            ResultsDirectory = arguments[arguments.ToList().IndexOf("--results-directory") + 1];
+            Directory.CreateDirectory(ResultsDirectory);
+            populate(ResultsDirectory);
+            return Task.FromResult(new CommandExecutionDto(
+                Command: "dotnet",
+                Arguments: arguments,
+                WorkingDirectory: workingDirectory,
+                TargetPath: targetPath,
+                ExitCode: 1,
+                Succeeded: false,
+                DurationMs: 1,
+                StdOut: string.Empty,
+                StdErr: string.Empty));
+        }
+    }
 
     /// <summary>
     /// Runner that creates the <c>--results-directory</c> on disk (mirroring <c>dotnet test</c>)

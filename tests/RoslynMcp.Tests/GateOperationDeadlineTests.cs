@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
@@ -68,7 +69,9 @@ public sealed class GateOperationDeadlineTests
 
         public Task<string> RunCoverageAsync() =>
             TestCoverageTools.RunTestCoverage(
-                Gate, Manager, Executor, Options, WorkspaceId, projectName: null, progress: null, ct: CancellationToken.None);
+                Gate, Manager, Executor, Options,
+                new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                WorkspaceId, projectName: null, progress: null, ct: CancellationToken.None);
 
         public Task<string> BuildWorkspaceAsync() =>
             ValidationTools.BuildWorkspace(Gate, Service, WorkspaceId, progress: null, CancellationToken.None);
