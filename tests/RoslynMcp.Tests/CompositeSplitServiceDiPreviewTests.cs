@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
 
@@ -843,6 +844,95 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             preview.Warnings!.Any(warning => warning.Contains("moved to partition", StringComparison.Ordinal)),
             "No partitioned method held the registration statement, so no partition may be named.");
         Assert.IsFalse(preview.Description.Contains("DI-registration rewrite", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Names_Partition_Of_Dropped_Registration_Under_Project_Defines()
+    {
+        // SPLIT_FEATURE is defined for the project, so the registration method is live code and
+        // partition A owns it. The statement's offset is inside the method body, not in disabled text.
+        // A default-option reparse would treat the #if block as disabled text and attribute the
+        // statement to Beta, the next member.
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var libProjectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var libProject = XDocument.Load(libProjectPath);
+        libProject.Root!.Add(new XElement("PropertyGroup", new XElement("DefineConstants", "SPLIT_FEATURE")));
+        libProject.Save(libProjectPath);
+        var serviceFilePath = workspace.GetPath("SampleLib", "DefineSplitService.cs");
+        await File.WriteAllTextAsync(
+            serviceFilePath,
+            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleLib;\n\n" +
+            "public class DefineSplitService\n{\n    public int Alpha(int x) => x + 1;\n\n" +
+            "#if SPLIT_FEATURE\n    public void Register(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitService>();\n    }\n#endif\n\n" +
+            "    public int Beta(int x) => x + 2;\n}\n",
+            CancellationToken.None);
+        AddDependencyInjectionReferences(workspace, "SampleLib");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var compositeStore = new CompositePreviewStore();
+        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
+            workspace.WorkspaceId,
+            serviceFilePath,
+            "DefineSplitService",
+            new[]
+            {
+                new SplitServicePartition("DefineSplitServiceA", new[] { "Alpha", "Register" }),
+                new SplitServicePartition("DefineSplitServiceB", new[] { "Beta" }),
+            },
+            hostRegistrationFile: null,
+            CancellationToken.None);
+
+        Assert.IsNotNull(preview.Warnings);
+        var movedWarning = preview.Warnings!.SingleOrDefault(warning => warning.Contains("moved to partition", StringComparison.Ordinal));
+        Assert.IsNotNull(movedWarning, $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
+        StringAssert.Contains(movedWarning, "'DefineSplitServiceA'", "The registration lives in partition A's method.");
+        Assert.IsFalse(
+            movedWarning.Contains("DefineSplitServiceB", StringComparison.Ordinal),
+            $"Partition B does not own the registration statement. Warning: {movedWarning}");
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Counts_Only_Live_Dropped_Registrations_When_Define_Is_Absent()
+    {
+        // SPLIT_FEATURE is not defined. The enabled registration in Alpha is the only live statement
+        // dropped from the facade. The disabled registration in the #if block before Beta is not code
+        // and must not be counted as moved to partition B.
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "DefineSplitTwoService.cs");
+        await File.WriteAllTextAsync(
+            serviceFilePath,
+            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleLib;\n\n" +
+            "public class DefineSplitTwoService\n{\n    public void Alpha(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitTwoService>();\n    }\n\n" +
+            "#if SPLIT_FEATURE\n    public void Gamma(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitTwoService>();\n    }\n#endif\n\n" +
+            "    public int Beta(int x) => x + 2;\n}\n",
+            CancellationToken.None);
+        AddDependencyInjectionReferences(workspace, "SampleLib");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var compositeStore = new CompositePreviewStore();
+        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
+            workspace.WorkspaceId,
+            serviceFilePath,
+            "DefineSplitTwoService",
+            new[]
+            {
+                new SplitServicePartition("DefineSplitTwoServiceA", new[] { "Alpha" }),
+                new SplitServicePartition("DefineSplitTwoServiceB", new[] { "Beta" }),
+            },
+            hostRegistrationFile: null,
+            CancellationToken.None);
+
+        Assert.IsNotNull(preview.Warnings);
+        var movedWarning = preview.Warnings!.SingleOrDefault(warning => warning.Contains("moved to partition", StringComparison.Ordinal));
+        Assert.IsNotNull(movedWarning, $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
+        StringAssert.Contains(movedWarning, "1 'DefineSplitTwoService' DI registration statement(s)", "Only the live registration is counted.");
+        StringAssert.Contains(movedWarning, "'DefineSplitTwoServiceA'");
+        Assert.IsFalse(
+            movedWarning.Contains("DefineSplitTwoServiceB", StringComparison.Ordinal),
+            $"The disabled registration is not partition B's statement. Warning: {movedWarning}");
+        Assert.IsFalse(
+            preview.Warnings!.Any(warning => warning.Contains("not carried onto the facade", StringComparison.Ordinal)),
+            $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
     }
 
     [TestMethod]
