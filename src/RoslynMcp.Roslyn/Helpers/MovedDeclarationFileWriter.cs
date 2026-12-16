@@ -245,17 +245,17 @@ internal static class MovedDeclarationFileWriter
         var removalMember = member;
         // Policy directives inside a removed declaration still govern following declarations.
         var options = SyntaxRemoveOptions.KeepDirectives;
-        var guardedImports = FindDisabledImportGroups(member.GetLeadingTrivia());
+        var keepsDisabledImports = member.GetLeadingTrivia().Any(IsDisabledImportText);
         var skipped = ownsPrelude ? prelude.Count : 0;
         // Removal discards disabled text, so the retained file's guarded imports must be kept as
         // leading trivia, together with the other directives of the removed declaration.
         var leading = SyntaxFactory.TriviaList(member.GetLeadingTrivia().Where((trivia, index) => index >= skipped &&
-            (guardedImports.Count == 0 || guardedImports.Contains(index) || trivia.IsDirective)));
-        if (guardedImports.Count > 0)
+            (!keepsDisabledImports || trivia.IsDirective || IsDisabledImportText(trivia))));
+        if (keepsDisabledImports)
             options |= SyntaxRemoveOptions.KeepLeadingTrivia;
         // Remove the physical prelude before retaining directives, then reattach it once
         // to the remaining file. Documentation continues to belong to the removed node.
-        if (guardedImports.Count > 0 || (ownsPrelude && prelude.Count > 0))
+        if (keepsDisabledImports || (ownsPrelude && prelude.Count > 0))
         {
             var annotation = new SyntaxAnnotation();
             removalRoot = sourceRoot.ReplaceNode(member, member
@@ -270,33 +270,18 @@ internal static class MovedDeclarationFileWriter
     }
 
     /// <summary>
-    /// Indexes of the leading trivia that form <c>#if</c> groups whose disabled branches hold only
-    /// imports (and comments). Such a group may serve declarations that stay behind. Disabled
-    /// declarations, or fragments of the moved declaration such as an attribute, leave with it.
+    /// Whether this is a disabled branch that holds only imports (and comments). Declarations that
+    /// stay behind may need it under another configuration, wherever the branch's <c>#if</c> and
+    /// <c>#endif</c> sit. Disabled declarations, or fragments of the moved declaration such as an
+    /// attribute, leave with it.
     /// </summary>
-    private static HashSet<int> FindDisabledImportGroups(SyntaxTriviaList leading)
+    private static bool IsDisabledImportText(SyntaxTrivia trivia)
     {
-        var result = new HashSet<int>();
-        for (var start = 0; start < leading.Count; start++)
-        {
-            if (leading[start].GetStructure() is not IfDirectiveTriviaSyntax opening)
-                continue;
-            var related = opening.GetRelatedDirectives();
-            var end = leading.IndexOf(related[^1].ParentTrivia);
-            if (related[^1] is not EndIfDirectiveTriviaSyntax || end < 0)
-                continue;
-            var group = Enumerable.Range(start, end - start + 1).ToArray();
-            var branches = group.Where(index => leading[index].IsKind(SyntaxKind.DisabledTextTrivia))
-                .Select(index => SyntaxFactory.ParseCompilationUnit(leading[index].ToFullString()))
-                .ToArray();
-            if (branches.Any(branch => branch.ContainsDiagnostics || branch.Members.Count > 0 || branch.AttributeLists.Count > 0) ||
-                !branches.Any(branch => branch.Usings.Count > 0 || branch.Externs.Count > 0))
-                continue;
-            result.UnionWith(group);
-            start = end;
-        }
-
-        return result;
+        if (!trivia.IsKind(SyntaxKind.DisabledTextTrivia))
+            return false;
+        var branch = SyntaxFactory.ParseCompilationUnit(trivia.ToFullString());
+        return !branch.ContainsDiagnostics && branch.Members.Count == 0 && branch.AttributeLists.Count == 0 &&
+            (branch.Usings.Count > 0 || branch.Externs.Count > 0);
     }
 
     /// <summary>

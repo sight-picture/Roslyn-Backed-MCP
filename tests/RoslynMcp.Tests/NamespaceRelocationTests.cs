@@ -1677,6 +1677,37 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(consumer, await File.ReadAllTextAsync(consumerPath));
     }
 
+    [TestMethod]
+    [DataRow(false, false, DisplayName = "if/else, same file")]
+    [DataRow(true, false, DisplayName = "if/else, new file")]
+    [DataRow(false, true, DisplayName = "elif, same file")]
+    [DataRow(true, true, DisplayName = "elif, new file")]
+    public async Task Preview_Keeps_Conditional_Import_Branches_In_Both_Declarations(bool relocate, bool elif)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        // GUARD is undefined in the workspace, so the first branch is the active one and the
+        // branches that follow it sit, disabled, on the selected type.
+        const string elifImport = "#elif OTHER\nusing System.Text.RegularExpressions;\n";
+        var field = "#if !GUARD\n    public StringBuilder? Builder;\n" +
+            (elif ? "#elif OTHER\n    public Regex? Pattern;\n" : "") + "#else\n    public Stopwatch? Watch;\n#endif\n";
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old;\n\n#if !GUARD\nusing System.Text;\n" + (elif ? elifImport : "") +
+            "#else\nusing System.Diagnostics;\n#endif\n" +
+            "public class Selected\n{\n" + field + "}\n" +
+            "public class Retained\n{\n" + field + "}\n",
+            relocate: relocate);
+
+        foreach (var defines in new[] { Array.Empty<string>(), ["GUARD"], ["GUARD", "OTHER"] })
+        {
+            var compilation = await CompileSampleLibUnderDefinesAsync(modified, defines);
+            var errors = compilation.GetDiagnostics()
+                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error &&
+                    (diagnostic.Location.SourceTree?.FilePath == sourcePath || diagnostic.Location.SourceTree?.FilePath == destinationPath))
+                .ToArray();
+            Assert.IsEmpty(errors, string.Join(",", defines) + ": " + string.Join("\n", errors.Select(error => error.ToString())));
+        }
+    }
+
     private static void AssertProjectGraph(Solution original, Solution modified)
     {
         foreach (var project in original.Projects)

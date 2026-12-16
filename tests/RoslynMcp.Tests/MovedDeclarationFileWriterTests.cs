@@ -62,6 +62,35 @@ public sealed class MovedDeclarationFileWriterTests
         Assert.IsFalse(text.Contains("Moved", StringComparison.Ordinal), text);
     }
 
+    private const string IfElseImports = "#if GUARD\nusing A;\n#else\nusing B;\n#endif\n";
+    private const string ElifImports = "#if GUARD\nusing A;\n#elif OTHER\nusing B;\n#else\nusing C;\n#endif\n";
+    private const string Types = "public class Moved { }\npublic class Stays { }\n";
+
+    [TestMethod]
+    [DataRow(IfElseImports + Types, "GUARD", "A", DisplayName = "#if on an earlier token, first branch active")]
+    [DataRow("namespace N\n{\n" + IfElseImports + Types + "}\n", "GUARD", "A", DisplayName = "inside a block namespace")]
+    [DataRow(ElifImports + Types, "GUARD", "A", DisplayName = "#elif chain, first branch active")]
+    [DataRow(ElifImports + Types, "OTHER", "B", DisplayName = "#elif chain, middle branch active")]
+    [DataRow("#if GUARD\nusing A;\n#else\npublic class Moved { }\n#endif\npublic class Stays { }\n", "", "", DisplayName = "#endif on a later token")]
+    public void RemoveDeclaration_KeepsImportBranchesWhoseBoundariesSitOnOtherTokens(string source, string defined, string active)
+    {
+        var root = CSharpSyntaxTree.ParseText(source, CSharpParseOptions.Default.WithPreprocessorSymbols(
+            defined.Length == 0 ? Array.Empty<string>() : new[] { defined })).GetCompilationUnitRoot();
+        var moved = root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault(member => member.Identifier.ValueText == "Moved");
+        var text = MovedDeclarationFileWriter.RemoveDeclaration(root, moved!).ToFullString();
+
+        // Every configuration of the retained file imports what the source file imported there.
+        foreach (var symbol in new[] { "", "GUARD", "OTHER" })
+        {
+            var options = CSharpParseOptions.Default.WithPreprocessorSymbols(symbol.Length == 0 ? Array.Empty<string>() : new[] { symbol });
+            Assert.AreEqual(Imports(source, options), Imports(text, options), "[" + symbol + "]\n" + text);
+        }
+
+        static string Imports(string code, CSharpParseOptions options) => string.Join(",",
+            CSharpSyntaxTree.ParseText(code, options).GetCompilationUnitRoot().DescendantNodes()
+                .OfType<UsingDirectiveSyntax>().Select(import => import.Name!.ToString()));
+    }
+
     [TestMethod]
     public void RemoveDeclaration_DisabledAttributeAboveTheMovedTypeLeavesWithIt()
     {
