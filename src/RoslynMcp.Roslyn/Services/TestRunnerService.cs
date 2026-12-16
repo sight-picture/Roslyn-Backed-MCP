@@ -42,7 +42,7 @@ public sealed partial class TestRunnerService : ITestRunnerService
         ValidationServiceOptions? options = null,
         IUnexpectedExceptionReporter? exceptionReporter = null)
         : this(workspaceManager, executor, logger, testDiscoveryService, options, exceptionReporter,
-            static path => Directory.Delete(path, recursive: true))
+            static path => NoFollowDirectoryDeleter.Delete(path, CancellationToken.None))
     {
     }
 
@@ -254,10 +254,6 @@ public sealed partial class TestRunnerService : ITestRunnerService
             try
             {
                 _deleteResultsDirectory(resultsDirectory);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                // A test host may already have removed its results directory.
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
