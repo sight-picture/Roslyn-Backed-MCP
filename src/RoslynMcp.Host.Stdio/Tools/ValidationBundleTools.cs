@@ -14,7 +14,8 @@ namespace RoslynMcp.Host.Stdio.Tools;
 public static class ValidationBundleTools
 {
     /// <remarks>
-    /// <para>overallStatus is one of clean | compile-error | analyzer-error | test-failure | test-zero-run | compile-incomplete | workspace-changed | timeout.</para>
+    /// <para>overallStatus is one of clean | compile-error | analyzer-error | test-failure | test-zero-run | compile-incomplete | test-discovery-incomplete | workspace-changed | timeout.</para>
+    /// <para>test-discovery-incomplete means a would-be clean verdict rests on a partial related-test set (failed discovery, or runTests=true over a capped filter); Warnings names which. Treat it as not passing.</para>
     /// <para>test-zero-run indicates runTests=true but the discovered filter matched zero tests - re-run test_run standalone against the surfaced filter; the zero-match is almost always a working-directory/filter-resolution race, not a real pass.</para>
     /// <para>timeout indicates compile, diagnostics, or discovery exceeded the 25-second internal cap (retryable=true), or test_run exhausted TestTimeout (retryable=false). Inspect testRunResult.failureEnvelope; warnings name the phase.</para>
     /// <para>Tests run outside the source read lock and RequestTimeout. workspace-changed means a would-be clean verdict used a stale snapshot or the workspace changed while tests ran; refresh and re-run validation.</para>
@@ -45,7 +46,8 @@ public static class ValidationBundleTools
 
     /// <remarks>
     /// <para>Falls back to the session change tracker for related-test discovery and surfaces the fallback via the Warnings field when git is unavailable (not on PATH, solution outside a git repo, git exited non-zero).</para>
-    /// <para>overallStatus is one of clean | compile-error | analyzer-error | test-failure | test-zero-run | compile-incomplete | git-status-unknown | workspace-changed | timeout.</para>
+    /// <para>overallStatus is one of clean | compile-error | analyzer-error | test-failure | test-zero-run | compile-incomplete | test-discovery-incomplete | git-status-unknown | workspace-changed | timeout.</para>
+    /// <para>test-discovery-incomplete has the same meaning as on validate_workspace.</para>
     /// <para>git-status-unknown is unique to this tool: it fires when the git status scope-collection itself timed out, so a would-be clean verdict was computed over an untrustworthy fallback scope rather than the real working tree - retry, or raise ROSLYNMCP_GIT_STATUS_TIMEOUT_SECONDS if git status is slow on this repo.</para>
     /// </remarks>
     [McpServerTool(Name = "validate_recent_git_changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false),

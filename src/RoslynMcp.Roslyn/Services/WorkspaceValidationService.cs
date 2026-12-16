@@ -19,6 +19,7 @@ namespace RoslynMcp.Roslyn.Services;
 public sealed class WorkspaceValidationService : IWorkspaceValidationService
 {
     private const int MaxRelatedTestsCap = 50;
+    private const string TestDiscoveryIncompleteStatus = "test-discovery-incomplete";
     // workspace-validation-dead-path-and-duplicated-default: single-source the 10-second default
     // onto ValidationServiceOptions.GitStatusTimeout rather than re-declaring the literal here.
     private static readonly TimeSpan DefaultGitStatusTimeout = new ValidationServiceOptions().GitStatusTimeout;
@@ -126,6 +127,9 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
             : ComputeOverallStatus(validation.CompileResult, [], testRun, runTests: true);
         if (status == "clean" && validation.OverallStatus == "git-status-unknown")
             status = "git-status-unknown";
+        else if (status == "clean"
+            && (validation.OverallStatus == TestDiscoveryIncompleteStatus || validation.RelatedTestsTruncated))
+            status = TestDiscoveryIncompleteStatus;
         var warnings = AppendTestZeroRunWarning(validation.Warnings, status, validation.DotnetTestFilter);
         if (testRun.FailureEnvelope is { ErrorKind: "Timeout" } timeout)
         {
@@ -160,7 +164,7 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
                 "workspaceSnapshotWasStale: compilation and test discovery used a stale workspace snapshot; refresh the workspace and re-run validation."
             }).ToArray();
         }
-        if ((workspaceChanged || plan.WasStale) && status == "clean")
+        if ((workspaceChanged || plan.WasStale) && status is "clean" or TestDiscoveryIncompleteStatus)
             status = "workspace-changed";
 
         return validation with { OverallStatus = status, TestRunResult = testRun, Warnings = warnings };
@@ -199,7 +203,8 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
     /// whole-workspace zero-error compile pass. That is indistinguishable from a genuinely clean tree, so a
     /// <c>clean</c> verdict is downgraded to <c>git-status-unknown</c>. The
     /// <c>retryable=true</c> marker already present in the warning text is thereby promoted
-    /// into the structured status callers actually branch on.
+    /// into the structured status callers actually branch on. <c>test-discovery-incomplete</c> is
+    /// replaced too: partial discovery over an unknown scope is first an unknown scope.
     ///
     /// Any other verdict (<c>compile-error</c>, <c>analyzer-error</c>, <c>test-failure</c>,
     /// <c>test-zero-run</c>, <c>timeout</c>) is left untouched: those are real, actionable
@@ -209,7 +214,7 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
     private static WorkspaceValidationDto DegradeStatusWhenGitStatusUnknown(
         WorkspaceValidationDto result,
         bool gitStatusTimedOut)
-        => gitStatusTimedOut && string.Equals(result.OverallStatus, "clean", StringComparison.Ordinal)
+        => gitStatusTimedOut && result.OverallStatus is "clean" or TestDiscoveryIncompleteStatus
             ? result with { OverallStatus = "git-status-unknown" }
             : result;
 
@@ -280,6 +285,8 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
 
         var related = await DiscoverRelatedTestsAsync(request.WorkspaceId, changedFiles, ct).ConfigureAwait(false);
         var status = ComputeOverallStatus(compile, allErrors, testRunResult: null, runTests: false);
+        if (status == "clean" && related.Diagnostics.SweepIncomplete)
+            status = TestDiscoveryIncompleteStatus;
 
         // validate-workspace-output-cap-summary-mode: drop per-diagnostic + per-test detail
         // when caller asked for a summary. Counts + status still surface the verdict; the
@@ -304,7 +311,10 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
             DiscoveredTests: emittedTests,
             DotnetTestFilter: string.IsNullOrWhiteSpace(related.DotnetTestFilter) ? null : related.DotnetTestFilter,
             TestRunResult: null,
-            Warnings: request.Warnings);
+            Warnings: AppendRelatedTestCompletenessWarnings(request.Warnings, related))
+        {
+            RelatedTestsTruncated = related.Pagination.HasMore,
+        };
         return workspaceStatus is not null
             ? await CompleteValidationTestsAsync(new WorkspaceValidationPlan(
                 request.WorkspaceId, workspaceStatus.WorkspaceVersion, workspaceStatus.IsStale, validation), ct).ConfigureAwait(false)
@@ -441,6 +451,27 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
                     Summary: summary,
                     StdOutTail: null, StdErrTail: null));
         }
+    }
+
+    /// <summary>Say why the related-test set is partial; counts only, no paths or exception text.</summary>
+    private static IReadOnlyList<string> AppendRelatedTestCompletenessWarnings(
+        IReadOnlyList<string> warnings,
+        RelatedTestsForFilesDto related)
+    {
+        var result = new List<string>(warnings);
+        if (related.Diagnostics.SweepIncomplete)
+        {
+            result.Add("related-test discovery was incomplete (a reference sweep failed or a test project was skipped); "
+                + "related tests may be missing from the list and the filter. See the server log, then re-run validation.");
+        }
+
+        if (related.Pagination.HasMore)
+        {
+            result.Add($"related tests were capped: the list and filter cover {related.Pagination.Returned} of {related.Pagination.Total}. "
+                + "To prove the change, pass workspace_fork_apply a testFilter, or run validate_* with runTests=false and then test_run.");
+        }
+
+        return result;
     }
 
     /// <summary>Report an observed empty test run only when it determines the verdict.</summary>

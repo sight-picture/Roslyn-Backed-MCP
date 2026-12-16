@@ -1,8 +1,12 @@
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
@@ -514,6 +518,148 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         }
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedReferenceSweep_CannotReportClean(bool runTests)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        using var discovery = CreateFailingSweepDiscovery();
+        var service = CreateService(Compile(), discovery: discovery);
+
+        var result = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests, CancellationToken.None);
+
+        Assert.AreEqual("test-discovery-incomplete", result.OverallStatus);
+        Assert.IsTrue(result.Warnings.Any(w => w.Contains("discovery was incomplete", StringComparison.Ordinal)));
+        Assert.AreEqual(runTests, result.TestRunResult is not null, "The partial filter still runs when requested.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SkippedTestProject_CannotReportClean_EvenFromCachedDiscovery(bool runTests)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        var status = await WorkspaceManager.GetStatusAsync(workspace.WorkspaceId, CancellationToken.None);
+        var loaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var testProject = loaded.Projects.First(project =>
+            status.Projects.Any(candidate => candidate.IsTestProject && candidate.Name == project.Name));
+        var solution = loaded.AddDocument(DocumentInfo.Create(
+            DocumentId.CreateNewId(testProject.Id), "Unreadable.cs",
+            loader: new ThrowingTextLoader(), filePath: workspace.GetPath("Unreadable.cs")));
+        var manager = new FailClosedWorkspaceManagerStub
+        {
+            GetStatusHandler = _ => status,
+            GetStatusAsyncHandler = _ => status,
+            GetCurrentSolutionHandler = _ => solution,
+            GetCurrentVersionHandler = _ => status.WorkspaceVersion,
+            ContainsWorkspaceHandler = _ => true,
+        };
+        // Succeeding sweeps isolate the skipped project as the only source of incompleteness.
+        using var discovery = new TestDiscoveryService(manager, NullLogger<TestDiscoveryService>.Instance)
+        {
+            FindReferencesAsync = static (_, _, _) => Task.FromResult(Enumerable.Empty<ReferencedSymbol>()),
+        };
+        var service = CreateService(Compile(), manager: manager, discovery: discovery);
+
+        var first = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests, CancellationToken.None);
+        var cached = await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None);
+        var second = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests, CancellationToken.None);
+
+        Assert.IsFalse(cached.TestProjects.Any(project => project.ProjectName == testProject.Name),
+            "The unreadable project must have been skipped.");
+        Assert.AreSame(cached, await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None));
+        Assert.AreEqual("test-discovery-incomplete", first.OverallStatus);
+        Assert.AreEqual("test-discovery-incomplete", second.OverallStatus);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(cached, JsonDefaults.Indented));
+        CollectionAssert.AreEqual(new[] { "testProjects" },
+            json.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
+    }
+
+    [TestMethod]
+    public async Task TruncatedRelatedTests_WarnOnly_UntilTheCappedFilterIsTheProof()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        var service = CreateService(Compile(), discovery: new FixedDiscovery(total: 60, returned: 50));
+
+        var discoveryOnly = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests: false, CancellationToken.None);
+        var executed = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests: true, CancellationToken.None);
+
+        Assert.AreEqual("clean", discoveryOnly.OverallStatus);
+        Assert.AreEqual("test-discovery-incomplete", executed.OverallStatus);
+        foreach (var result in new[] { discoveryOnly, executed })
+        {
+            var warning = result.Warnings.Single();
+            StringAssert.Contains(warning, "50 of 60");
+            StringAssert.Contains(warning, "testFilter");
+            StringAssert.Contains(warning, "test_run");
+        }
+    }
+
+    [TestMethod]
+    public async Task IncompleteDiscovery_YieldsToUnknownGitScope()
+    {
+        await GitFixtureRunner.RequireAvailableAsync();
+
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await GitFixtureRunner.InitializeRepositoryAsync(workspace.RootPath);
+        await GitFixtureRunner.StageAndCommitAllAsync(workspace.RootPath);
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        await workspace.LoadAsync();
+        using var discovery = CreateFailingSweepDiscovery();
+        using var tracker = new ChangeTracker(WorkspaceManager);
+        tracker.RecordChange(workspace.WorkspaceId, "tracked edit", [path], "test", UndoCaptureId.None);
+        var service = new WorkspaceValidationService(
+            new FixedCompile(Compile()), new FixedDiagnostics(), discovery,
+            new DelegateRunner(_ => Task.FromResult(PassingTests())), WorkspaceManager, tracker,
+            gitStatusTimeout: TimeSpan.FromMilliseconds(25), validationPhaseTimeout: TimeSpan.FromMinutes(2),
+            waitForGitExitAsync: static (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+
+        var result = await service.ValidateRecentGitChangesAsync(workspace.WorkspaceId, runTests: true, CancellationToken.None);
+
+        Assert.AreEqual("git-status-unknown", result.OverallStatus);
+    }
+
+    [TestMethod]
+    public async Task IncompleteDiscovery_YieldsToWorkspaceChangedDuringRun()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        var status = WorkspaceManager.GetStatus(workspace.WorkspaceId);
+        var current = status;
+        var manager = new FailClosedWorkspaceManagerStub
+        {
+            GetStatusHandler = _ => current,
+            GetCurrentSolutionHandler = WorkspaceManager.GetCurrentSolution,
+        };
+        var runner = new DelegateRunner(_ =>
+        {
+            current = status with { WorkspaceVersion = status.WorkspaceVersion + 1 };
+            return Task.FromResult(PassingTests());
+        });
+        using var discovery = CreateFailingSweepDiscovery();
+        var service = CreateService(Compile(), runner, manager: manager, discovery: discovery);
+
+        var result = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests: true, CancellationToken.None);
+
+        Assert.AreEqual("workspace-changed", result.OverallStatus);
+    }
+
+    private static TestDiscoveryService CreateFailingSweepDiscovery() =>
+        new(WorkspaceManager, NullLogger<TestDiscoveryService>.Instance)
+        {
+            FindReferencesAsync = static (_, _, _) => throw new InvalidOperationException("sweep failed"),
+        };
+
+    private sealed class ThrowingTextLoader : TextLoader
+    {
+        public override Task<TextAndVersion> LoadTextAndVersionAsync(LoadTextOptions options, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("document text unavailable");
+    }
+
     private static Task<WorkspaceValidationDto> ValidateAsync(
         WorkspaceValidationService service, string workspaceId, string path,
         bool gitScope, bool summary = false, CancellationToken ct = default) =>
@@ -525,8 +671,8 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         CompileCheckDto compile, ITestRunnerService? runner = null,
         IDiagnosticService? diagnostics = null, TimeSpan? phaseTimeout = null,
         IChangeTracker? tracker = null, ICompileCheckService? compileService = null,
-        IWorkspaceManager? manager = null) =>
-        new(compileService ?? new FixedCompile(compile), diagnostics ?? new FixedDiagnostics(), new FixedDiscovery(),
+        IWorkspaceManager? manager = null, ITestDiscoveryService? discovery = null) =>
+        new(compileService ?? new FixedCompile(compile), diagnostics ?? new FixedDiagnostics(), discovery ?? new FixedDiscovery(),
             runner ?? new DelegateRunner(_ => Task.FromResult(PassingTests())), manager ?? WorkspaceManager,
             changeTracker: tracker, gitStatusTimeout: TimeSpan.FromSeconds(5),
             validationPhaseTimeout: phaseTimeout ?? TimeSpan.FromSeconds(5));
@@ -568,12 +714,12 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             string filePath, int line, int column, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class FixedDiscovery : ITestDiscoveryService
+    private sealed class FixedDiscovery(int total = 0, int returned = 0) : ITestDiscoveryService
     {
         public Task<RelatedTestsForFilesDto> FindRelatedTestsForFilesAsync(string workspaceId,
             IReadOnlyList<string> filePaths, int maxResults, CancellationToken ct) =>
             Task.FromResult(new RelatedTestsForFilesDto([], "FullyQualifiedName=VerdictProbe",
-                new PaginationInfo(0, 0, false), new RelatedTestsDiagnosticsDto(1, ["fixed test fixture"], [])));
+                new PaginationInfo(total, returned, total > returned), new RelatedTestsDiagnosticsDto(1, ["fixed test fixture"], [])));
 
         public Task<TestDiscoveryDto> DiscoverTestsAsync(string workspaceId, CancellationToken ct) => throw new NotSupportedException();
 

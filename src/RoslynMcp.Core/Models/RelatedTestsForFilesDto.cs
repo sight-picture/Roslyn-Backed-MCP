@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RoslynMcp.Core.Models;
 
 /// <summary>
@@ -56,7 +58,15 @@ public sealed record PaginationInfo(
 public sealed record RelatedTestsDiagnosticsDto(
     int ScannedTestProjects,
     IReadOnlyList<string> HeuristicsAttempted,
-    IReadOnlyList<string> MissReasons);
+    IReadOnlyList<string> MissReasons)
+{
+    /// <summary>
+    /// Host-side signal, never serialized: a reference sweep failed or a test project was skipped,
+    /// so the related-test list may be missing tests.
+    /// </summary>
+    [JsonIgnore]
+    public bool SweepIncomplete { get; init; }
+}
 
 /// <summary>
 /// Represents the related tests and filter expression for a set of changed files.
