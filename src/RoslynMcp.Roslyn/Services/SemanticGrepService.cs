@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -101,7 +102,7 @@ public sealed class SemanticGrepService : ISemanticGrepService
             foreach (var document in project.Documents)
             {
                 ct.ThrowIfCancellationRequested();
-                if (document.FilePath is null)
+                if (document.FilePath is null || PathFilter.IsPackageFile(document.FilePath))
                 {
                     continue;
                 }

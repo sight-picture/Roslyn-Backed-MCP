@@ -235,6 +235,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
             foreach (var tree in compilation.SyntaxTrees)
             {
                 ct.ThrowIfCancellationRequested();
+                if (PathFilter.IsPackageFile(tree.FilePath)) continue;
 
                 SemanticModel semanticModel;
                 SyntaxNode root;

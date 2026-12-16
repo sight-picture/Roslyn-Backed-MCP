@@ -74,7 +74,7 @@ public sealed class CohesionAnalysisService : ICohesionAnalysisService
         {
             var projects = ProjectFilterHelper.ResolveProjects(solution, projectFilter)
                 .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p));
-            documents = projects.SelectMany(p => p.Documents);
+            documents = projects.SelectMany(p => p.Documents).Where(d => !PathFilter.IsPackageFile(d.FilePath));
         }
 
         foreach (var doc in documents)

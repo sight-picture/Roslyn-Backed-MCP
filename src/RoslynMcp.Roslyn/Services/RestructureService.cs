@@ -477,6 +477,7 @@ internal static class SolutionScopeHelper
         }
         return project.Documents.Where(d =>
             !string.IsNullOrEmpty(d.FilePath) &&
+            !PathFilter.IsPackageFile(d.FilePath) &&
             string.Equals(Path.GetExtension(d.FilePath), ".cs", StringComparison.OrdinalIgnoreCase));
     }
 }

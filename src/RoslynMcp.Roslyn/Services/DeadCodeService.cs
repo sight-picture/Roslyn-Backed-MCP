@@ -107,14 +107,10 @@ public sealed class DeadCodeService : IDeadCodeService
 
     private static SyntaxNode? RemoveDeclaration(SyntaxNode root, SyntaxNode targetNode)
     {
-        var member = targetNode.FirstAncestorOrSelf<MemberDeclarationSyntax>();
-        if (member is not null)
-        {
-            return root.RemoveNode(member, SyntaxRemoveOptions.KeepExteriorTrivia);
-        }
-
+        // A field or field-like event variable is checked before the enclosing member: its
+        // declaration is that member, and removing it would take the other variables with it.
         if (targetNode is VariableDeclaratorSyntax variableDeclarator &&
-            variableDeclarator.Parent?.Parent is FieldDeclarationSyntax fieldDeclaration)
+            variableDeclarator.Parent?.Parent is BaseFieldDeclarationSyntax fieldDeclaration)
         {
             if (fieldDeclaration.Declaration.Variables.Count == 1)
             {
@@ -125,6 +121,7 @@ public sealed class DeadCodeService : IDeadCodeService
             return updatedField is null ? null : root.ReplaceNode(fieldDeclaration, updatedField);
         }
 
-        return null;
+        var member = targetNode.FirstAncestorOrSelf<MemberDeclarationSyntax>();
+        return member is null ? null : root.RemoveNode(member, SyntaxRemoveOptions.KeepExteriorTrivia);
     }
 }
