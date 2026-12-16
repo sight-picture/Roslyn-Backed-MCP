@@ -124,18 +124,15 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             // The base list went into one copy of the source file and the usage rewrite edits each reference document on its
             // own. Either file may be linked into other projects: copy its final text to every copy (and reference the
             // interface's project), so the pending solution matches what apply writes to the one physical file.
-            var reconcile = new List<DocumentId> { sourceDocument.Id };
             if (replaceUsages)
             {
-                var beforeReplace = newSolution;
                 newSolution = await ReplaceConcreteUsagesAsync(
                     newSolution, sourceDocument.Project.Id, typeSymbol, interfaceDoc.Id, ct).ConfigureAwait(false);
-                reconcile.AddRange(newSolution.GetChanges(beforeReplace).GetProjectChanges().SelectMany(change => change.GetChangedDocuments()));
             }
 
             var beforeReconcile = newSolution;
             newSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(
-                solution, newSolution, reconcile, sourceDocument.Project.Id,
+                solution, repin.Solution, newSolution, sourceDocument.Project.Id,
                 InterfaceLinkedDocumentReconciler.StandaloneRemedy, ct).ConfigureAwait(false);
             var linkedCopyChanged = newSolution.GetChanges(beforeReconcile).GetProjectChanges().Any();
 
@@ -341,7 +338,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
 
             var updatedRoot = root.ReplaceNodes(
                 targets,
-                (original, _) => GeneratedInterfaceReference.Create(generated, model, original.SpanStart).WithTriviaFrom(original));
+                (original, _) => GeneratedInterfaceReference.Spell(generated, model, original.SpanStart).WithTriviaFrom(original));
             solution = solution.WithDocumentSyntaxRoot(document.Id, updatedRoot);
         }
 

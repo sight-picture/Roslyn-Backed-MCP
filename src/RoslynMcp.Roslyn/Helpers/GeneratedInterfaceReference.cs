@@ -13,15 +13,23 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// </summary>
 internal static class GeneratedInterfaceReference
 {
-    public static TypeSyntax Create(INamedTypeSymbol generated, SemanticModel model, int position)
+    public static TypeSyntax Spell(INamedTypeSymbol generated, SemanticModel model, int position)
     {
-        TryCreate(generated, model, position, out var spelling);
-        return spelling;
+        if (TryCreate(generated, model, position, out var spelling))
+            return spelling;
+
+        var tree = model.SyntaxTree;
+        var line = tree.GetLineSpan(new TextSpan(position, 0)).StartLinePosition.Line + 1;
+        throw new PublicInvalidOperationException(
+            $"A reference to the generated interface on line {line} of '{Path.GetFileName(tree.FilePath)}' cannot be re-pinned: " +
+            "no spelling of the interface binds to it from there (it is visible only through an extern alias, or another type " +
+            "of the same name makes it ambiguous). Choose a different interface name, or make the declaring project reachable " +
+            "without an extern alias from that file, before previewing again.");
     }
 
     /// <summary>
-    /// <see cref="Create"/>, reporting whether the returned spelling was verified to bind to <paramref name="generated"/> at
-    /// <paramref name="position"/>. <c>false</c> means no spelling did (an extern alias hides the type, or another type of that
+    /// <see cref="Spell"/> without the refusal, for a caller that words its own. <c>false</c> means no spelling binds to
+    /// <paramref name="generated"/> at <paramref name="position"/> (an extern alias hides the type, or another type of that
     /// name is visible under the global alias): the returned <c>global::</c> spelling then means something else or nothing.
     /// </summary>
     public static bool TryCreate(INamedTypeSymbol generated, SemanticModel model, int position, out TypeSyntax spelling)
@@ -132,7 +140,7 @@ internal static class GeneratedInterfaceReference
         if (model.GetDeclaredSymbol(declaration, ct) is { } symbol && symbol.Interfaces.Any(i => IsSame(i, generated)))
             return solution.WithDocumentSyntaxRoot(sourceDocumentId, root.ReplaceNode(declaration, declaration.WithoutAnnotations(typeMark)));
 
-        var reference = Create(generated, model, declaration.SpanStart);
+        var reference = Spell(generated, model, declaration.SpanStart);
         var updated = InterfaceBaseTypeWriter.AddBaseType(declaration, reference, multilineContinuation);
         return solution.WithDocumentSyntaxRoot(sourceDocumentId, root.ReplaceNode(declaration, updated.WithoutAnnotations(typeMark)));
     }
