@@ -1156,23 +1156,56 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         Assert.IsFalse(contents.Replace("\r\n", string.Empty, StringComparison.Ordinal).Contains('\n', StringComparison.Ordinal), contents);
     }
 
+    // A BOM-less file that is not valid UTF-8 decodes differently per host (lossily where the default
+    // code page is UTF-8), so it cannot be written back faithfully.
     [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Keeps_Non_Ascii_Text_Of_A_Code_Page_Registration_File()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Split_Service_With_Di_Preview_Keeps_Non_Ascii_Text_Of_A_Code_Page_Registration_File(bool workspaceDocument)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var serviceFilePath = await WriteSplitServiceAsync(workspace, "CodePageService");
-        var registrations = await WriteRegistrationsAsync(workspace, "CodePageRegistrations",
-            "        // caf\u00e9\n        services.AddTransient<CodePageService>();\n");
-        await File.WriteAllBytesAsync(registrations, System.Text.Encoding.Latin1.GetBytes(await File.ReadAllTextAsync(registrations)));
+        var registrations = workspaceDocument
+            ? await WriteRegistrationsAsync(workspace, "CodePageRegistrations",
+                "        // caf\u00e9\n        services.AddTransient<CodePageService>();\n")
+            : workspace.GetPath("LooseCodePageRegistrations.cs");
+        if (!workspaceDocument)
+            await File.WriteAllTextAsync(registrations, "IServiceCollection services = null!;\n// caf\u00e9\nservices.AddScoped<CodePageService>();\n");
+        var original = System.Text.Encoding.Latin1.GetBytes(await File.ReadAllTextAsync(registrations));
+        await File.WriteAllBytesAsync(registrations, original);
         AddDependencyInjectionReferences(workspace, "SampleApp");
         await workspace.LoadAsync(CancellationToken.None);
 
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "CodePageService");
+        var (store, preview) = await PreviewSplitAsync(
+            workspace, serviceFilePath, "CodePageService", workspaceDocument ? null : registrations);
+
+        AssertWarning(preview, "is not valid UTF-8");
+        Assert.HasCount(1, preview.Warnings!, string.Join("\n", preview.Warnings!));
+        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, registrations)));
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(registrations));
+    }
+
+    [TestMethod]
+    [DataRow("utf-8")]
+    [DataRow("utf-16")]
+    public async Task Split_Service_With_Di_Preview_Rewrites_A_Unicode_Registration_File_With_Non_Ascii_Text(string encodingName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "UnicodeService");
+        var registrations = await WriteRegistrationsAsync(workspace, "UnicodeRegistrations",
+            "        // caf\u00e9\n        services.AddTransient<UnicodeService>();\n");
+        await File.WriteAllTextAsync(
+            registrations, await File.ReadAllTextAsync(registrations), System.Text.Encoding.GetEncoding(encodingName));
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "UnicodeService");
         await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
 
         var contents = await File.ReadAllTextAsync(registrations);
         StringAssert.Contains(contents, "// caf\u00e9");
-        StringAssert.Contains(contents, "services.AddTransient<CodePageServiceA>();");
+        StringAssert.Contains(contents, "services.AddTransient<UnicodeServiceA>();");
     }
 
     [TestMethod]

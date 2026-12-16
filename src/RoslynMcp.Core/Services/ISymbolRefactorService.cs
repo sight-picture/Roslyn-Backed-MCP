@@ -37,7 +37,8 @@ public interface ISymbolRefactorService
     /// which stays unchanged. A detected registration that is not rewritten, or none at all, yields a
     /// warning rather than a failure — the preview still includes the partition file creations and
     /// facade rewrite. <c>TryAdd*</c> calls are warned only in the generic form on a receiver named
-    /// <c>services</c>; the <c>typeof</c> form and other receivers are not detected.
+    /// <c>services</c>; the <c>typeof</c> form and other receivers are not detected. A file other than the
+    /// source that is neither valid UTF-8 nor marked by a byte-order mark is warned about, not rewritten.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     Task<RefactoringPreviewDto> PreviewSplitServiceWithDiAsync(

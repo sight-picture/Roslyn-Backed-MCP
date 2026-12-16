@@ -638,7 +638,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             if ((matches.Count == 0 && lineCounts is null) || PathFilter.IsPackageFile(path))
                 continue;
 
-            if (!isSource && await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is null)
+            var allowedPath = isSource ? null : await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false);
+            if (!isSource && allowedPath is null)
             {
                 rootRefusedDocument = true;
                 continue;
@@ -669,6 +670,16 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             if (rewritable.Length == 0)
                 continue;
 
+            // The source file is rewritten by the facade edit whatever happens here.
+            if (allowedPath is not null && !await IsUnicodeTextFileAsync(allowedPath, ct).ConfigureAwait(false))
+            {
+                warnings.Add(
+                    $"'{sourceType}' registration(s) at '{displayPath}':{string.Join(",", rewritable.Select(match => match.Line))} were not rewritten: " +
+                    "the file is not valid UTF-8 and has no byte-order mark, so writing it could corrupt its text. " +
+                    "Convert it to UTF-8 or wire the partitions manually.");
+                continue;
+            }
+
             rewritten.AddRange(rewritable);
             var updatedContent = InsertPartitionRegistrations(baseContent, rewritable, context.NamespaceName, partitions, ct);
             StageEdit(mutations, changes, displayPath, originalContent, updatedContent);
@@ -698,6 +709,24 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         }
 
         return staged;
+    }
+
+    // True when the bytes decode without loss under their byte-order mark, or as UTF-8 without one.
+    // Anything else is read through a host-dependent code page and cannot be written back faithfully.
+    private static async Task<bool> IsUnicodeTextFileAsync(string path, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        var strict = Encoding.GetEncoding(
+            SourceFileEncoding.Sniff(bytes).Encoding.CodePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        try
+        {
+            strict.GetCharCount(bytes);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
