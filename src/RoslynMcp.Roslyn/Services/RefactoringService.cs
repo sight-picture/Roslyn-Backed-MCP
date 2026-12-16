@@ -113,6 +113,7 @@ public sealed class RefactoringService : IRefactoringService
                 _postApplyResolver.RegisterRename(
                     token,
                     new PostApplyRenameHint(
+                        workspaceId,
                         declLineSpan.Path,
                         declLineSpan.StartLinePosition.Line + 1,
                         declLineSpan.StartLinePosition.Character + 1,

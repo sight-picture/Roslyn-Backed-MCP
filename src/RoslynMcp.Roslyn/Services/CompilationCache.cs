@@ -51,6 +51,9 @@ public sealed class CompilationCache : ICompilationCache, IDisposable
     private readonly ConcurrentDictionary<(string WorkspaceId, ProjectId ProjectId), CacheEntry<CompilationSnapshot?>> _snapshots = new();
     private readonly ConcurrentDictionary<(string WorkspaceId, ProjectId ProjectId), CacheEntry<CompilationWithAnalyzers?>> _analyzerBound = new();
 
+    /// <summary>Number of cached entries across the three product maps. Test observation seam.</summary>
+    internal int CachedEntryCount => _compilations.Count + _snapshots.Count + _analyzerBound.Count;
+
     public CompilationCache(IWorkspaceManager workspaceManager)
         : this(workspaceManager, compilationFactory: null, analyzerFactory: null)
     {
@@ -151,6 +154,14 @@ public sealed class CompilationCache : ICompilationCache, IDisposable
             key,
             candidate,
             (_, current) => current.Version >= version ? current : candidate);
+        // A close can land after the version read. The manager stops containing the id before it raises
+        // WorkspaceClosed, so checking after the publish leaves no interleaving that keeps the entry.
+        // This caller still observes its own build.
+        if (!_workspaceManager.ContainsWorkspace(workspaceId))
+        {
+            map.TryRemove(new KeyValuePair<(string WorkspaceId, ProjectId ProjectId), CacheEntry<T>>(key, entry));
+        }
+
         var owner = entry.Version == version ? entry : candidate;
         var shared = owner.Value.Value;
         EvictWhenBroken(map, key, owner, shared);

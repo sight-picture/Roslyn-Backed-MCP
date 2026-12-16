@@ -617,6 +617,7 @@ public sealed class SymbolSearchPaginationTests : SharedWorkspaceTestBase
         {
             GetCurrentSolutionHandler = _ => solution,
             GetCurrentVersionHandler = _ => 1,
+            ContainsWorkspaceHandler = _ => true,
         };
 
     private static RoslynMcp.Roslyn.Services.SymbolSearchService BuildLinkedService(

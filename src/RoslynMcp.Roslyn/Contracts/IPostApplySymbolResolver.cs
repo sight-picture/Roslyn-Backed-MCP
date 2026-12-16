@@ -35,11 +35,13 @@ public interface IPostApplySymbolResolver
 }
 
 /// <summary>
-/// Hint for rotating a handle after a rename apply — stores the declaration position (stable across
-/// renames) plus the expected new name so the resolver can re-resolve the renamed symbol and
-/// verify it landed where expected.
+/// Hint for rotating a handle after a rename apply — stores the owning workspace (so the hint is
+/// released when that workspace closes), the declaration position (stable across renames) and the
+/// expected new name so the resolver can re-resolve the renamed symbol and verify it landed where
+/// expected.
 /// </summary>
 public sealed record PostApplyRenameHint(
+    string WorkspaceId,
     string DeclarationFilePath,
     int DeclarationLine,
     int DeclarationColumn,

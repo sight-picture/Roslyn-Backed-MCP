@@ -29,7 +29,9 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
 
     private readonly SemaphoreSlim _globalCommandGate;
     private readonly object _lifecycleLock = new();
-    private readonly Dictionary<string, SemaphoreSlim> _workspaceCommandGates = new(StringComparer.Ordinal);
+    // Holds a gate only while a caller leases it, so a closed or evicted workspace leaves nothing behind
+    // and no lifecycle event can drop a gate that a command is still using.
+    private readonly Dictionary<string, WorkspaceCommandGate> _workspaceCommandGates = new(StringComparer.Ordinal);
     private TaskCompletionSource? _shutdown;
     private int _activeExecutions;
 
@@ -41,39 +43,22 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
         IWorkspaceManager workspaceManager,
         IDotnetCommandRunner commandRunner,
         ILogger<GatedCommandExecutor> logger)
+        : this(workspaceManager, commandRunner, logger, Math.Clamp(Environment.ProcessorCount / 4, 1, 4))
+    {
+    }
+
+    // Test seam: the host-derived limit is 1 below eight processors, which cannot show two callers
+    // of one workspace competing on the workspace gate itself.
+    internal GatedCommandExecutor(
+        IWorkspaceManager workspaceManager,
+        IDotnetCommandRunner commandRunner,
+        ILogger<GatedCommandExecutor> logger,
+        int globalLimit)
     {
         _workspaceManager = workspaceManager;
         _commandRunner = commandRunner;
         _logger = logger;
-        var globalLimit = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
         _globalCommandGate = new SemaphoreSlim(globalLimit, globalLimit);
-        _workspaceManager.WorkspaceClosed += RemoveWorkspaceGate;
-    }
-
-    /// <summary>
-    /// Prunes the per-workspace command gate when a workspace is closed or LRU-evicted, so the
-    /// <see cref="_workspaceCommandGates"/> dictionary stays bounded across repeated
-    /// load/close cycles instead of accumulating one <see cref="SemaphoreSlim"/> per distinct
-    /// workspaceId for the process lifetime.
-    /// </summary>
-    /// <remarks>
-    /// Deliberately does NOT call <see cref="SemaphoreSlim.Dispose"/> on the removed semaphore:
-    /// <see cref="ExecuteAsync(string, string, IReadOnlyList{string}, TimeSpan, IReadOnlyList{EarlyKillPattern}?, CancellationToken)"/>
-    /// can be mid-flight against this gate for the closing workspace (the command-execution gate
-    /// and the workspace-lifecycle gate are independent locking systems), and disposing a
-    /// <see cref="SemaphoreSlim"/> concurrently with an in-flight <c>WaitAsync</c>/<c>Release</c>
-    /// is documented as unsafe. Removing the dictionary entry alone satisfies bounded growth; the
-    /// orphaned semaphore is GC'd once the in-flight caller's local reference goes out of scope.
-    /// </remarks>
-    private void RemoveWorkspaceGate(string workspaceId)
-    {
-        lock (_lifecycleLock)
-        {
-            if (_shutdown is null)
-            {
-                _workspaceCommandGates.Remove(workspaceId);
-            }
-        }
     }
 
     public Task<CommandExecutionDto> ExecuteAsync(
@@ -93,29 +78,35 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
         CancellationToken ct)
     {
         var deadline = TimeProvider.System.GetUtcNow() + timeout;
-        SemaphoreSlim workspaceGate;
+        WorkspaceCommandGate? workspaceGate;
         lock (_lifecycleLock)
         {
             ObjectDisposedException.ThrowIf(_shutdown is not null, this);
-            if (!_workspaceCommandGates.TryGetValue(workspaceId, out var existingGate))
+            if (!_workspaceCommandGates.TryGetValue(workspaceId, out workspaceGate))
             {
-                existingGate = new SemaphoreSlim(1, 1);
-                _workspaceCommandGates.Add(workspaceId, existingGate);
+                workspaceGate = new WorkspaceCommandGate();
+                _workspaceCommandGates.Add(workspaceId, workspaceGate);
             }
 
-            workspaceGate = existingGate;
+            workspaceGate.Leases++;
             _activeExecutions++;
         }
 
         try
         {
-            return await RunAdmittedAsync(workspaceGate, targetPath, arguments, timeout, deadline, earlyKillPatterns, ct)
+            return await RunAdmittedAsync(workspaceGate.Semaphore, targetPath, arguments, timeout, deadline, earlyKillPatterns, ct)
                 .ConfigureAwait(false);
         }
         finally
         {
             lock (_lifecycleLock)
             {
+                if (--workspaceGate.Leases == 0)
+                {
+                    _workspaceCommandGates.Remove(workspaceId);
+                    workspaceGate.Semaphore.Dispose();
+                }
+
                 _activeExecutions--;
                 CompleteShutdownIfDrained();
             }
@@ -245,7 +236,6 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
             if (_shutdown is null)
             {
                 _shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _workspaceManager.WorkspaceClosed -= RemoveWorkspaceGate;
                 CompleteShutdownIfDrained();
             }
 
@@ -261,13 +251,16 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
             return;
         }
 
+        // Every lease is returned once no execution is active, so no workspace gate remains here.
         _globalCommandGate.Dispose();
-        foreach (var gate in _workspaceCommandGates.Values)
-        {
-            gate.Dispose();
-        }
-
-        _workspaceCommandGates.Clear();
         _shutdown.SetResult();
+    }
+
+    private sealed class WorkspaceCommandGate
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+
+        /// <summary>Admitted callers holding or awaiting the gate. Guarded by the lifecycle lock.</summary>
+        public int Leases { get; set; }
     }
 }

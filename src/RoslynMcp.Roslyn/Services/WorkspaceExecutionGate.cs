@@ -70,6 +70,9 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
     private readonly SemaphoreSlim _globalThrottle = new(MaxGlobalConcurrency, MaxGlobalConcurrency);
     private readonly AsyncReaderWriterLockRegistry _rwLocks = new();
 
+    /// <summary>Number of workspace ids with a registered lock. Test observation seam.</summary>
+    internal int TrackedLockCount => _rwLocks.Count;
+
     private readonly object _lifecycleLock = new();
     private readonly AsyncLocal<Admission?> _ambientAdmission = new();
     private int _admittedOperations;
@@ -617,6 +620,9 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
     {
         if (!_workspaceManager.ContainsWorkspace(workspaceId))
         {
+            // A close between the existence check and the lock lookup lets the lookup re-create the
+            // entry that close removed. Ids are never reused, so dropping it cannot split a live lock.
+            _rwLocks.Remove(workspaceId);
             throw _workspaceManager.CreateWorkspaceNotFoundException(workspaceId);
         }
     }

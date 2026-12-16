@@ -18,6 +18,20 @@ internal sealed class LifecycleHookWorkspaceManager(IWorkspaceManager inner) : D
     /// <summary>Awaited after <see cref="GetStatusAsync"/> captured its status, before it is returned.</summary>
     public Func<string, Task>? AfterGetStatusAsync { get; set; }
 
+    /// <summary>Runs synchronously after <see cref="ContainsWorkspace"/> answered true.</summary>
+    public Action<string>? AfterContainsWorkspace { get; set; }
+
+    public override bool ContainsWorkspace(string workspaceId)
+    {
+        var contains = base.ContainsWorkspace(workspaceId);
+        if (contains)
+        {
+            AfterContainsWorkspace?.Invoke(workspaceId);
+        }
+
+        return contains;
+    }
+
     public override int GetCurrentVersion(string workspaceId)
     {
         var version = base.GetCurrentVersion(workspaceId);
