@@ -26,7 +26,14 @@ behavior.
 | `verify_pragma_suppresses` | `reason`, `diagnosticFiresAtLineUnavailableReason` = `outside-configured-roots` |
 
 3. A generated **write** destination outside the roots is refused with the existing root-boundary
-   refusal before the filesystem is checked (interface extraction previews).
+   refusal before the filesystem is checked, so the answer does not depend on what exists there. The
+   skip-and-warn rule covers reads only. Each tool that gained the refusal is experimental:
+
+| Tool | Destination |
+|---|---|
+| `extract_interface_preview`, `extract_interface_cross_project_preview`, `dependency_inversion_preview`, `extract_and_wire_interface_preview` | interface file from `interfaceName` |
+| `split_service_with_di_preview` | partition file from `partitions[].typeName` |
+| `split_class_preview` | `newFileName` |
 4. `apply_with_verify` revalidates its write set as the other apply routes do.
 5. The text ships in a 5.x release as `Fixed` under the dated exception in
    [release-policy.md](../release-policy.md) § Compatibility Policy.
@@ -36,4 +43,6 @@ behavior.
 - A caller that pointed one of these inputs outside the roots now gets a result built without that
   file. To keep the old result, move the file under a configured root or add its directory to
   `ROSLYNMCP_SANCTIONED_ROOTS`.
-- Response shapes and error categories are unchanged.
+- A preview naming a write destination outside the roots now fails instead of returning a token
+  that `apply_composite` would refuse.
+- Stable tools keep their response shapes and error categories.

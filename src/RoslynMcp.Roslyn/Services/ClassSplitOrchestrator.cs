@@ -11,11 +11,16 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
 {
     private readonly IWorkspaceManager _workspace;
     private readonly ICompositePreviewStore _compositePreviewStore;
+    private readonly SanctionedPathValidator _validatePath;
 
-    public ClassSplitOrchestrator(IWorkspaceManager workspace, ICompositePreviewStore compositePreviewStore)
+    public ClassSplitOrchestrator(
+        IWorkspaceManager workspace,
+        ICompositePreviewStore compositePreviewStore,
+        SanctionedPathValidator validatePath)
     {
         _workspace = workspace;
         _compositePreviewStore = compositePreviewStore;
+        _validatePath = validatePath;
     }
 
     public async Task<RefactoringPreviewDto> PreviewSplitClassAsync(
@@ -103,6 +108,8 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(document.Project.ParseOptions);
         var partialCompilationUnit = CreateCompilationUnit(root, partialNewType, namespaceName, receivingOptions);
         var newFilePath = Path.Combine(Path.GetDirectoryName(filePath)!, newFileName);
+        // A write destination outside the roots is refused before the preview store probes the disk.
+        await _validatePath(workspaceId, newFilePath, ct).ConfigureAwait(false);
         // dependency-inversion-noisy-diff: preserve trivia in the original tree; only format the new partial's type subtree if needed.
         var newFileContent = partialCompilationUnit.ToFullString();
 

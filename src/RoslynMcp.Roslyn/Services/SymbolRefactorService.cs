@@ -210,7 +210,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var mutations = new List<CompositeFileMutation>();
         var changes = new List<FileChangeDto>();
 
-        await EmitPartitionFilesAsync(workspaceId, context, partitions, mutations, changes, warnings, ct).ConfigureAwait(false);
+        await EmitPartitionFilesAsync(workspaceId, context, partitions, mutations, changes, ct).ConfigureAwait(false);
         var sourceOriginalContent = await EmitFacadeFileAsync(
             context, sourceFilePath, sourceType, partitions, mutations, changes, ct).ConfigureAwait(false);
         var hasRegistrationRewrite = await EmitDiRegistrationDeltaAsync(
@@ -394,7 +394,6 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<SplitServicePartition> partitions,
         List<CompositeFileMutation> mutations,
         List<FileChangeDto> changes,
-        List<string> warnings,
         CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
@@ -413,7 +412,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
 
             var partitionFilePath = Path.Combine(context.SourceDirectory, $"{partition.TypeName}.cs");
             await RefusePartitionFileCollisionAsync(
-                workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, warnings, ct).ConfigureAwait(false);
+                workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, ct).ConfigureAwait(false);
             var partitionInjections = referencedFields
                 .SelectMany(field => field.Declaration.Variables)
                 .Select(declarator => context.ConstructorInjections.GetValueOrDefault(declarator.Identifier.ValueText))
@@ -1166,7 +1165,6 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         string partitionTypeName,
         string partitionFilePath,
         Dictionary<string, string> claimedPartitionFiles,
-        List<string> warnings,
         CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(partitionFilePath);
@@ -1190,22 +1188,10 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             .SelectMany(project => project.Documents)
             .Any(candidate => candidate.FilePath is not null
                 && string.Equals(Path.GetFullPath(candidate.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
-        // Only a boundary refusal skips the disk probe; a resolution fault propagates, so it can
-        // never silently drop the overwrite guard. apply_composite refuses the outside write.
-        var probeAllowed = true;
-        try
-        {
-            await _validatePath(workspaceId, fullPath, ct).ConfigureAwait(false);
-        }
-        catch (ArgumentException)
-        {
-            probeAllowed = false;
-            const string skipped = "A partition destination is outside the configured roots and was not checked.";
-            if (!warnings.Contains(skipped))
-                warnings.Add(skipped);
-        }
+        // A write destination outside the roots is refused here, before the disk is probed.
+        await _validatePath(workspaceId, fullPath, ct).ConfigureAwait(false);
 
-        if (inWorkspace || (probeAllowed && File.Exists(fullPath)))
+        if (inWorkspace || File.Exists(fullPath))
         {
             throw new InvalidOperationException(
                 $"Partition '{partitionTypeName}' would overwrite the existing file '{fullPath}'. " +

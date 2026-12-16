@@ -216,26 +216,20 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public async Task SplitService_OutsidePartitionDestination_IsNotProbed()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var outside = CreateOutsideDirectory();
-        await File.WriteAllTextAsync(Path.Combine(outside, "Existing.cs"), "class Existing { }\n");
-        var source = await WriteSplitSourceAsync(workspace.RootPath);
-        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+    public Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists() =>
+        AssertOutsideWriteDestinationRefusesIdenticallyAsync(
+            (session, source, destination) => session.SplitAsync(source, destination, hostRegistrationFile: null));
 
-        var warnings = new List<string>();
-        foreach (var name in new[] { "Existing", "Missing" })
-        {
-            var reply = await session.SplitAsync(source, Path.Combine(outside, name), hostRegistrationFile: null);
-            Assert.IsFalse(reply.IsError, reply.Raw);
-            var skipped = reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray();
-            Assert.HasCount(1, skipped, reply.Raw);
-            warnings.Add(skipped[0]);
-        }
-
-        Assert.AreEqual(warnings[0], warnings[1]);
-    }
+    [TestMethod]
+    public Task SplitClass_OutsideNewFile_RefusesIdenticallyWhetherOrNotItExists() =>
+        AssertOutsideWriteDestinationRefusesIdenticallyAsync(
+            (session, source, destination) => session.CallAsync("split_class_preview", new()
+            {
+                ["filePath"] = source,
+                ["typeName"] = "SplitTarget",
+                ["memberNames"] = new[] { "Add" },
+                ["newFileName"] = destination + ".cs",
+            }));
 
     [TestMethod]
     public async Task InterfacePreviews_OutsideDestination_RefuseIdenticallyWhetherOrNotItExists()
@@ -352,6 +346,38 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
 
         Assert.IsFalse(reply.IsError, reply.Raw);
         StringAssert.Contains(reply.Raw, "SiblingMarkerBase");
+    }
+
+    /// <summary>
+    /// Sends an absolute and a relative destination (without extension) outside the roots, once where
+    /// the file exists and once where it does not.
+    /// </summary>
+    private async Task AssertOutsideWriteDestinationRefusesIdenticallyAsync(
+        Func<Session, string, string, Task<Reply>> preview)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        await File.WriteAllTextAsync(Path.Combine(outside, "Existing.cs"), "class Existing { }\n");
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        var forms = new Func<string, string>[]
+        {
+            name => Path.Combine(outside, name),
+            name => Path.GetRelativePath(Path.GetDirectoryName(source)!, Path.Combine(outside, name)),
+        };
+        foreach (var form in forms)
+        {
+            var existing = await preview(session, source, form("Existing"));
+            var missing = await preview(session, source, form("Missing"));
+            Assert.IsTrue(existing.IsError, existing.Raw);
+            Assert.IsTrue(missing.IsError, missing.Raw);
+            Assert.AreEqual(Refusal(existing), Refusal(missing));
+            StringAssert.Contains(Refusal(missing), "sanctioned");
+            Assert.IsFalse(missing.Raw.Contains("previewToken", StringComparison.Ordinal), missing.Raw);
+        }
+
+        Assert.IsFalse(File.Exists(Path.Combine(outside, "Missing.cs")));
     }
 
     private string CreateOutsideDirectory()
