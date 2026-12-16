@@ -116,8 +116,6 @@ internal static class ProjectReferenceMutationRenderer
                 foreach (var node in references.Where(node => Targets(node, intent.Target) && MetadataMatches(node, intent)))
                     BindReference(node, intent);
             }
-            if (defaultCompile)
-                continue;
             var retainedPaths = newProject.Documents.Select(item => item.FilePath).OfType<string>()
                 .ToHashSet(FileSystemPath.Comparer);
             foreach (var path in oldProject.Documents.Select(item => item.FilePath).OfType<string>().Where(retainedPaths.Contains))
@@ -169,8 +167,7 @@ internal static class ProjectReferenceMutationRenderer
                     additions.Add(candidate.Intent);
             }
 
-            if (defaultCompile)
-                continue;
+            // A default-glob project can still carry a literal item (a linked file): it goes with its document.
             var removedPaths = context.GetRemovedDocuments().Select(id => original.GetDocument(id)?.FilePath
                 ?? throw new PublicInvalidOperationException("A removed document requires an on-disk path."))
                 .ToHashSet(FileSystemPath.Comparer);
@@ -180,6 +177,8 @@ internal static class ProjectReferenceMutationRenderer
             foreach (var path in removedPaths)
                 foreach (var node in compileItems.Where(node => Targets(node, path)))
                     BindCompile(node, addedPaths.Contains(path));
+            if (defaultCompile)
+                continue;
             foreach (var path in addedPaths)
             {
                 var nodes = compileItems.Where(node => Targets(node, path)).ToArray();

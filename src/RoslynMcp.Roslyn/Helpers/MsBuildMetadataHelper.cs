@@ -44,6 +44,25 @@ internal static class MsBuildMetadataHelper
         return EvaluatePropertiesCore(projectFilePath, globalProperties, shared, propertyNames);
     }
 
+    /// <summary>Evaluates one MSBuild property expression in an empty in-memory project.</summary>
+    internal static string EvaluateExpression(string expression)
+    {
+        MsBuildInitializer.EnsureInitialized();
+        return EvaluateExpressionCore(expression);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string EvaluateExpressionCore(string expression)
+    {
+        using var projectCollection = new ProjectCollection();
+        var root = Microsoft.Build.Construction.ProjectRootElement.Create(projectCollection);
+        root.AddProperty("Result", expression);
+        var evaluated = new Project(root, globalProperties: null, toolsVersion: null, projectCollection);
+        var value = evaluated.GetPropertyValue("Result");
+        projectCollection.UnloadAllProjects();
+        return value;
+    }
+
     internal static bool IsExpectedEvaluationFailure(Exception exception) =>
         exception is IOException or UnauthorizedAccessException ||
         exception.GetType() == typeof(InvalidOperationException) &&
