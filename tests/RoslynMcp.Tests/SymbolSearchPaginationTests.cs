@@ -1,6 +1,13 @@
+using System.Collections.Immutable;
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -407,4 +414,212 @@ public sealed class SymbolSearchPaginationTests : SharedWorkspaceTestBase
         var unfiltered = await SymbolSearchService.SearchSymbolsAsync(id, query, null, "Class", null, 50, CancellationToken.None);
         Assert.AreEqual(1, unfiltered.Count);
     }
+
+    // ── linked-file project filter (symbol-search-linked-project-filter) ─────────────────────
+    // One shared file is compiled into projects A (#if A) and B (#if B). The project filter must
+    // select declarations by declaring project, not by file path, so a sibling-only declaration
+    // on the shared path never appears under the other project's filter.
+
+    private const string LinkedSharedSource = """
+        namespace Linked
+        {
+        #if A
+            public class AOnly { }
+        #endif
+        #if B
+            public class BOnly { }
+        #endif
+            public class Shared
+            {
+        #if A
+                public void AMemberOnly() { }
+        #endif
+        #if B
+                public void BMemberOnly() { }
+        #endif
+            }
+        }
+        """;
+
+    [TestMethod]
+    [DataRow("A", "BOnly")]
+    [DataRow("B", "AOnly")]
+    public async Task SymbolSearch_LinkedFile_SimpleNameExcludesSiblingOnlyType(string filter, string sibling)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", sibling, filter, null, null, 50, CancellationToken.None);
+        Assert.IsFalse(results.Any(s => s.Name == sibling),
+            $"Sibling-only type '{sibling}' must not appear under filter '{filter}' (primary pass).");
+    }
+
+    [TestMethod]
+    [DataRow("A", "BOnly")]
+    [DataRow("B", "AOnly")]
+    public async Task SymbolSearch_LinkedFile_QualifiedNameExcludesSiblingOnlyType(string filter, string sibling)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", $"Linked.{sibling}", filter, null, null, 50, CancellationToken.None);
+        Assert.IsFalse(results.Any(s => s.Name == sibling),
+            $"Sibling-only type '{sibling}' must not appear under filter '{filter}' (fallback pass).");
+    }
+
+    [TestMethod]
+    [DataRow("A", "BMemberOnly", "AMemberOnly")]
+    [DataRow("B", "AMemberOnly", "BMemberOnly")]
+    public async Task SymbolSearch_LinkedFile_QualifiedMemberExcludesSiblingOnlyMember(
+        string filter, string siblingMember, string ownedMember)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+        const string wsId = "linked";
+
+        var siblingHits = await service.SearchSymbolsAsync(wsId, $"Linked.Shared.{siblingMember}", filter, null, null, 50, CancellationToken.None);
+        Assert.IsFalse(siblingHits.Any(s => s.Name == siblingMember),
+            $"Sibling-only member '{siblingMember}' must not appear under filter '{filter}'.");
+
+        var ownedHits = await service.SearchSymbolsAsync(wsId, $"Linked.Shared.{ownedMember}", filter, null, null, 50, CancellationToken.None);
+        Assert.IsTrue(ownedHits.Any(s => s.Name == ownedMember && s.Project == filter),
+            $"Owned member '{ownedMember}' must be returned with Project '{filter}'.");
+    }
+
+    [TestMethod]
+    [DataRow("A")]
+    [DataRow("B")]
+    public async Task SymbolSearch_LinkedFile_BothCopiesSurfaceOnceAsRequestedProject(string filter)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = (await service.SearchSymbolsAsync("linked", "Shared", filter, null, null, 50, CancellationToken.None))
+            .Where(s => s.Name == "Shared").ToList();
+        Assert.AreEqual(1, results.Count, "A declaration present in both copies must surface exactly once.");
+        Assert.AreEqual(filter, results[0].Project, "The surfaced copy must be the requested project's, not the sibling's.");
+    }
+
+    [TestMethod]
+    [DataRow("A", "AOnly", "AMemberOnly")]
+    [DataRow("B", "BOnly", "BMemberOnly")]
+    public async Task SymbolSearch_LinkedFile_MaxResultsOneReturnsOwnedDeclaration(string filter, string owned, string ownedMember)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", "Only", filter, null, null, 1, CancellationToken.None);
+        Assert.AreEqual(1, results.Count, "maxResults=1 must return one result under the filter.");
+        Assert.AreEqual(filter, results[0].Project, "The single result must be owned by the filtered project.");
+        Assert.IsTrue(results[0].Name == owned || results[0].Name == ownedMember,
+            $"The single result must be an owned declaration under '{filter}'; got '{results[0].Name}'.");
+    }
+
+    [TestMethod]
+    public async Task SymbolSearch_LinkedFile_UnfilteredAndUnknownFilterGuards()
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+        const string wsId = "linked";
+        var ct = CancellationToken.None;
+
+        var unfilteredA = await service.SearchSymbolsAsync(wsId, "AOnly", null, null, null, 50, ct);
+        Assert.IsTrue(unfilteredA.Any(s => s.Name == "AOnly"), "Unfiltered search must keep A-only declarations.");
+        var unfilteredB = await service.SearchSymbolsAsync(wsId, "BOnly", null, null, null, 50, ct);
+        Assert.IsTrue(unfilteredB.Any(s => s.Name == "BOnly"), "Unfiltered search must keep B-only declarations.");
+
+        var lowerCase = await service.SearchSymbolsAsync(wsId, "AOnly", "a", null, null, 50, ct);
+        Assert.IsTrue(lowerCase.Any(s => s.Name == "AOnly" && s.Project == "A"),
+            "Project filter must match case-insensitively.");
+
+        var unknown = await service.SearchSymbolsAsync(wsId, "AOnly", "Nope", null, null, 50, ct);
+        Assert.AreEqual(0, unknown.Count, "An unknown project filter must return an empty result.");
+    }
+
+    private static Solution BuildLinkedSolution(AdhocWorkspace workspace)
+    {
+        var sharedPath = Path.Combine(Path.GetTempPath(), "symbol-search-linked", "Shared.cs");
+        var references = new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) };
+        var compilationOptions = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
+        var bId = ProjectId.CreateNewId("B");
+        var aId = ProjectId.CreateNewId("A");
+
+        var solution = workspace.CurrentSolution
+            .AddProject(ProjectInfo.Create(
+                aId, VersionStamp.Create(), "A", "A", LanguageNames.CSharp,
+                metadataReferences: references,
+                projectReferences: [new ProjectReference(bId)],
+                compilationOptions: compilationOptions,
+                parseOptions: new CSharpParseOptions(preprocessorSymbols: ["A"])))
+            .AddProject(ProjectInfo.Create(
+                bId, VersionStamp.Create(), "B", "B", LanguageNames.CSharp,
+                metadataReferences: references,
+                compilationOptions: compilationOptions,
+                parseOptions: new CSharpParseOptions(preprocessorSymbols: ["B"])));
+
+        var text = SourceText.From(LinkedSharedSource);
+        solution = solution.AddDocument(DocumentId.CreateNewId(aId), "Shared.cs", text, filePath: sharedPath);
+        return solution.AddDocument(DocumentId.CreateNewId(bId), "Shared.cs", text, filePath: sharedPath);
+    }
+
+    [TestMethod]
+    public async Task SymbolSearch_SourceGeneratedDeclaration_FilteredProjectReturnsItWithProject()
+    {
+        // The project has no documents, so a document-path allow-list is empty. The generated
+        // declaration must still be found under its declaring project and report that project.
+        using var workspace = new AdhocWorkspace();
+        var references = new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) };
+        var generated = ProjectInfo.Create(
+            ProjectId.CreateNewId("G"), VersionStamp.Create(), "G", "G", LanguageNames.CSharp,
+            metadataReferences: references,
+            compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+            analyzerReferences: [new EmitTypeGeneratorReference()]);
+        var manager = BuildLinkedManager(workspace.CurrentSolution.AddProject(generated));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", "GenOnly", "G", null, null, 50, CancellationToken.None);
+        Assert.AreEqual(1, results.Count, "A source-generated declaration of the filtered project must be returned.");
+        Assert.AreEqual("G", results[0].Project, "The generated declaration must report its declaring project.");
+    }
+
+    private sealed class EmitTypeGeneratorReference : AnalyzerReference
+    {
+        public override string FullPath => string.Empty;
+        public override object Id => typeof(EmitTypeGeneratorReference);
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzers(string language) => [];
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzersForAllLanguages() => [];
+        public override ImmutableArray<ISourceGenerator> GetGenerators(string language) =>
+            language == LanguageNames.CSharp ? [new EmitTypeGenerator().AsSourceGenerator()] : [];
+    }
+
+    private sealed class EmitTypeGenerator : IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            context.RegisterPostInitializationOutput(ctx =>
+                ctx.AddSource("GenOnly.g.cs", "namespace Linked { public class GenOnly { } }"));
+    }
+
+    private static FailClosedWorkspaceManagerStub BuildLinkedManager(Solution solution) =>
+        new()
+        {
+            GetCurrentSolutionHandler = _ => solution,
+            GetCurrentVersionHandler = _ => 1,
+        };
+
+    private static RoslynMcp.Roslyn.Services.SymbolSearchService BuildLinkedService(
+        FailClosedWorkspaceManagerStub manager, CompilationCache cache) =>
+        new(manager, cache, NullLogger<RoslynMcp.Roslyn.Services.SymbolSearchService>.Instance);
 }
