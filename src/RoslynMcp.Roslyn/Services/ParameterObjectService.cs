@@ -1296,7 +1296,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             d.FilePath is not null &&
             string.Equals(Path.GetFullPath(d.FilePath), canonicalTarget, FileSystemPath.Comparison));
         if (occupant is not null)
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"parameter_object_preview refuses: project '{occupant.Project.Name}' already contains a document at " +
                 $"'{canonicalTarget}'. Choose a different newTypeName or dtoFolders.");
 
