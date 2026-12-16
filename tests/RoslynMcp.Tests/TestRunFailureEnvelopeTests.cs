@@ -452,6 +452,62 @@ public sealed class TestRunFailureEnvelopeTests
         }
     }
 
+    [TestMethod]
+    public async Task RunTests_ResultsDirectoryHoldsJunction_RemovesItAndLeavesTargetIntact()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Directory junctions are a Windows reparse-point type.");
+            return;
+        }
+
+        var root = Path.Combine(TestTempRoot.Current, "trx-junction-" + Guid.NewGuid().ToString("N"));
+        var targetFile = Path.Combine(root, "external-target", "keep.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
+        File.WriteAllText(targetFile, "external");
+        var executor = new JunctionPlantingExecutor(
+            Path.GetDirectoryName(targetFile)!, FakeExecution(exitCode: 1, stdOut: "Build FAILED.", stdErr: string.Empty));
+        try
+        {
+            await CreateService(executor).RunTestsAsync("ws-junction", null, null, CancellationToken.None);
+
+            Assert.IsNotNull(executor.ResultsDirectory);
+            Assert.IsFalse(Directory.Exists(executor.ResultsDirectory), "The owned results directory must not leak.");
+            Assert.AreEqual("external", File.ReadAllText(targetFile), "The junction target must be untouched.");
+        }
+        finally
+        {
+            if (executor.ResultsDirectory is { } results) NoFollowDirectoryDeleter.Delete(results, CancellationToken.None);
+            NoFollowDirectoryDeleter.Delete(root, CancellationToken.None);
+        }
+    }
+
+    private sealed class JunctionPlantingExecutor(string target, CommandExecutionDto execution) : IGatedCommandExecutor
+    {
+        public string? ResultsDirectory { get; private set; }
+
+        public Task<CommandExecutionDto> ExecuteAsync(
+            string workspaceId,
+            string targetPath,
+            IReadOnlyList<string> arguments,
+            TimeSpan timeout,
+            IReadOnlyList<EarlyKillPattern>? earlyKillPatterns,
+            CancellationToken ct)
+        {
+            ResultsDirectory = arguments[arguments.ToList().IndexOf("--results-directory") + 1];
+            if (OperatingSystem.IsWindows())
+                WindowsDirectoryJunction.Create(Path.Combine(ResultsDirectory, "link"), target);
+            return Task.FromResult(execution);
+        }
+
+        public ProjectStatusDto ResolveProject(string workspaceId, string projectName) =>
+            throw new NotSupportedException();
+
+        public void Dispose()
+        {
+        }
+    }
+
     private static TestRunnerService CreateService(IGatedCommandExecutor executor) =>
         new(
             new SingleTestProjectWorkspaceManager(),

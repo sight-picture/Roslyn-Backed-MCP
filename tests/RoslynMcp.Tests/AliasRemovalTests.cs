@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 using RoslynMcp.Host.Stdio.Catalog;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Resources;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
@@ -126,6 +127,7 @@ public sealed class AliasRemovalTests : SharedWorkspaceTestBase
             workspace: WorkspaceManager,
             commandExecutor: GatedCommandExecutor,
             options: new ValidationServiceOptions(),
+            exceptionReporter: new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             workspaceId: WorkspaceId,
             projectName: "SampleLib.Tests",
             progress: null,

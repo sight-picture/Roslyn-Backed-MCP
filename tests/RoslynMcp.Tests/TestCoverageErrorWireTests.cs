@@ -7,6 +7,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Middleware;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
@@ -45,7 +46,8 @@ public sealed class TestCoverageErrorWireTests
         // layer between the throw and the wire.
         var tool = McpServerTool.Create(
             (string workspaceId, string? projectName = null, CancellationToken ct = default) =>
-                TestCoverageTools.RunTestCoverage(gate, workspace, executor, options, workspaceId, projectName, ct: ct),
+                TestCoverageTools.RunTestCoverage(gate, workspace, executor, options,
+                    new ServerObservabilityReporter(new DisabledServerObservabilitySink()), workspaceId, projectName, ct: ct),
             new McpServerToolCreateOptions { Name = ToolName });
         await using var harness = await CreateHarnessAsync(tool);
 

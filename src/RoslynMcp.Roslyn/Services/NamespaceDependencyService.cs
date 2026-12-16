@@ -47,6 +47,7 @@ public sealed class NamespaceDependencyService : INamespaceDependencyService
             foreach (var tree in compilation.SyntaxTrees)
             {
                 if (ct.IsCancellationRequested) break;
+                if (PathFilter.IsPackageFile(tree.FilePath)) continue;
 
                 if (await tree.GetRootAsync(ct).ConfigureAwait(false) is CompilationUnitSyntax root)
                 {

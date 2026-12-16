@@ -1,4 +1,5 @@
 using System.Text.Json;
+using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
 
@@ -38,6 +39,7 @@ public sealed class ExpandedSurfaceIntegrationTests_CoverageProcess : SharedWork
             WorkspaceManager,
             GatedCommandExecutor,
             new ValidationServiceOptions(),
+            new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             WorkspaceId,
             projectName: "SampleLib.Tests",
             progress: null,
@@ -61,6 +63,7 @@ public sealed class ExpandedSurfaceIntegrationTests_CoverageProcess : SharedWork
             WorkspaceManager,
             GatedCommandExecutor,
             new ValidationServiceOptions(),
+            new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
             WorkspaceId,
             projectName: "SampleLib.Tests",
             progress: null,
