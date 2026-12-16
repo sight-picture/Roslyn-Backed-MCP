@@ -14,3 +14,7 @@
 ## Evidence
 
 - L1 pre-existing P2 I5 at 09d4780e. SingleTestScaffolder.cs:1528,1551–1563,1575–1579,1626–1633 dispatches by type shape before checking private access. The first case emits subject.Ping() (CS0176), the second Type.Ping() (CS0122) despite the warning at :826–829. Independent of the placeholder assertion tail.
+
+## Notes
+
+L1 pre-existing P2 I5 at fcc47819. Include batch accessibility: BatchTestScaffolder.cs:268 omits testAssembly, disabling the accessibility gate at SingleTestScaffolder.cs:671-688. Verify a public class with internal static Ping without InternalsVisibleTo never yields a direct inaccessible call; compile generated files for visible and hidden members. Re-evaluate as multi-file scope.
