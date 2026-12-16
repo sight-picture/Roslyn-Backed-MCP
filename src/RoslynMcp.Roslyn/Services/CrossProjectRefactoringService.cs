@@ -130,15 +130,53 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             }
         }
 
-        var updatedSolution = EnsureProjectReference(movedDocument.Project.Solution, sourceDocument.Project.Id, targetProject.Id);
+        // Every compilation head of the target project file gets the moved document and its references: an added
+        // project-file item is unconditional, so it has to hold for all of them.
+        var targetHeads = Heads(targetProject);
+        var movedText = await movedDocument.GetTextAsync(ct).ConfigureAwait(false);
+        var updatedSolution = movedDocument.Project.Solution;
+        var movedDocuments = new List<(ProjectId Head, DocumentId Document)> { (targetProject.Id, movedDocument.Id) };
+        foreach (var head in targetHeads.Skip(1))
+        {
+            var documentId = DocumentId.CreateNewId(head.Id);
+            updatedSolution = updatedSolution.AddDocument(documentId, movedDocument.Name, movedText,
+                folders: movedDocFolders, filePath: targetFilePath);
+            movedDocuments.Add((head.Id, documentId));
+        }
 
-        var updatedSourceRoot = MovedDeclarationFileWriter.RemoveDeclaration(sourceRoot, typeDeclaration);
-        updatedSolution = NamespaceMemberClassifier.HasRemainingContent(updatedSourceRoot)
-            ? updatedSolution.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot)
-            : updatedSolution.RemoveDocument(sourceDocument.Id);
+        // The source file may be compiled by other projects (linked) or other heads (multi-targeted).
+        var copies = solution.GetDocumentIdsWithFilePath(sourceDocumentFilePath)
+            .Select(id => solution.GetDocument(id)!).ToArray();
+        var referencingProjects = await FindProjectsNeedingTargetReferenceAsync(
+            sourceDocument, copies, typeSymbol, typeDeclaration, targetProject, ct).ConfigureAwait(false);
+        foreach (var referencing in referencingProjects)
+        {
+            var targetHead = MovedTypeProjectionGate.ReferencedHead(referencing, targetProject)
+                ?? targetHeads.FirstOrDefault(head => TargetFrameworkSuffix(head) == TargetFrameworkSuffix(referencing))?.Id
+                ?? targetProject.Id;
+            updatedSolution = EnsureProjectReference(updatedSolution, referencing.Id, targetHead);
+        }
 
-        await MovedTypeDestinationIdentity.EnsureAvailableAsync(targetProject, movedDocument, movedTypeIdentifier,
-            updatedSolution, originalDeclarationInTargetProject: null, ct).ConfigureAwait(false);
+        var dependencies = await FindUnresolvedSourceTypesAsync(
+            solution, targetHeads, typeSymbol, typeDeclaration, semanticModel, ct).ConfigureAwait(false);
+        foreach (var head in targetHeads)
+        {
+            updatedSolution = await EnsureSignatureReferencesAsync(
+                updatedSolution, sourceDocument.Project.Id, head.Id, dependencies, ct).ConfigureAwait(false);
+        }
+
+        updatedSolution = await RemoveFromSourceCopiesAsync(
+            updatedSolution, sourceDocument, copies,
+            MovedDeclarationFileWriter.RemoveDeclaration(sourceRoot, typeDeclaration), ct).ConfigureAwait(false);
+
+        foreach (var (headId, documentId) in movedDocuments)
+        {
+            await MovedTypeDestinationIdentity.EnsureAvailableAsync(solution.GetProject(headId)!,
+                updatedSolution.GetDocument(documentId)!, movedTypeIdentifier,
+                updatedSolution, originalDeclarationInTargetProject: null, ct).ConfigureAwait(false);
+        }
+
+        await MovedTypeProjectionGate.ValidateAsync(solution, updatedSolution, ct).ConfigureAwait(false);
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
         var description = $"Move type '{typeName}' to project '{targetProject.Name}'";
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
@@ -374,6 +412,203 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var description = $"Extract interface '{resolvedInterfaceName}' from '{typeName}' and update constructor dependencies";
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
+    }
+
+    /// <summary>All compilation heads of <paramref name="project"/>'s project file, <paramref name="project"/> first.</summary>
+    private static Project[] Heads(Project project) =>
+        [project, .. project.Solution.Projects.Where(other => other.Id != project.Id && SameProjectFile(other, project))];
+
+    private static bool SameProjectFile(Project left, Project right) =>
+        left.Id == right.Id || left.FilePath is not null && FileSystemPath.Comparer.Equals(left.FilePath, right.FilePath);
+
+    /// <summary>The <c>(net10.0)</c> part MSBuildWorkspace appends to a multi-targeted head's name, else empty.</summary>
+    private static string TargetFrameworkSuffix(Project project) =>
+        project.Name.LastIndexOf('(') is var start and >= 0 ? project.Name[start..] : string.Empty;
+
+    /// <summary>
+    /// Every head of the source project file, plus every head of another project that links the source file and
+    /// either binds the moved type itself or has a dependent that does.
+    /// </summary>
+    private static async Task<IReadOnlyList<Project>> FindProjectsNeedingTargetReferenceAsync(
+        Document sourceDocument, IReadOnlyCollection<Document> copies, INamedTypeSymbol movedType,
+        MemberDeclarationSyntax movedDeclaration, Project targetProject, CancellationToken ct)
+    {
+        var solution = sourceDocument.Project.Solution;
+        var result = Heads(sourceDocument.Project).ToDictionary(head => head.Id);
+        foreach (var copy in copies)
+        {
+            if (result.ContainsKey(copy.Project.Id) || SameProjectFile(copy.Project, targetProject))
+                continue;
+
+            var compilation = await copy.Project.GetCompilationAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("A linked project has no compilation.");
+            // A head can compile the file with the declaration disabled; it then declares nothing that moves.
+            if (compilation.Assembly.GetTypeByMetadataName(GetMetadataName(movedType)) is null)
+                continue;
+
+            var dependents = solution.GetProjectDependencyGraph()
+                .GetProjectsThatTransitivelyDependOnThisProject(copy.Project.Id)
+                .Select(id => solution.GetProject(id)!);
+            if (await BindsTypeAsync(dependents.Prepend(copy.Project), compilation.Assembly.Name, movedType,
+                    copy.FilePath!, movedDeclaration.FullSpan, ct).ConfigureAwait(false))
+            {
+                foreach (var head in Heads(copy.Project))
+                    result.TryAdd(head.Id, head);
+            }
+        }
+
+        return [.. result.Values];
+    }
+
+    private static async Task<bool> BindsTypeAsync(
+        IEnumerable<Project> projects, string declaringAssembly, INamedTypeSymbol movedType,
+        string sourceFilePath, TextSpan movedSpan, CancellationToken ct)
+    {
+        var shortName = movedType.Name.EndsWith("Attribute", StringComparison.Ordinal)
+            ? movedType.Name[..^"Attribute".Length]
+            : movedType.Name;
+        foreach (var document in projects.SelectMany(project => project.Documents))
+        {
+            var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+            var names = root?.DescendantNodes().OfType<SimpleNameSyntax>()
+                .Where(name => name.Identifier.ValueText == movedType.Name || name.Identifier.ValueText == shortName)
+                // The declaration's own self-references move with it.
+                .Where(name => !FileSystemPath.Comparer.Equals(document.FilePath, sourceFilePath) || !movedSpan.Contains(name.Span))
+                .ToArray();
+            if (names is null || names.Length == 0)
+                continue;
+
+            var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("A referencing document has no semantic model.");
+            if (names.Any(name => GetBoundType(model, name, ct) is { } bound && bound.Name == movedType.Name &&
+                    bound.ContainingAssembly?.Name == declaringAssembly))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>The top-level type a name binds to, directly or through one of its members.</summary>
+    private static INamedTypeSymbol? GetBoundType(SemanticModel model, SimpleNameSyntax name, CancellationToken ct)
+    {
+        var symbol = model.GetSymbolInfo(name, ct).Symbol;
+        var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
+        while (type?.ContainingType is not null)
+            type = type.ContainingType;
+        return type?.OriginalDefinition;
+    }
+
+    private static string GetMetadataName(INamedTypeSymbol type) => type.ContainingNamespace.IsGlobalNamespace
+        ? type.MetadataName
+        : type.ContainingNamespace.ToDisplayString(new SymbolDisplayFormat(
+            typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces)) +
+          "." + type.MetadataName;
+
+    /// <summary>
+    /// The source-declared types the moved declaration binds that some target head cannot already resolve (through a
+    /// reference, a linked file, a generator or another framework flavour). A head that resolves the name to an
+    /// unrelated type is refused rather than silently rebound.
+    /// </summary>
+    private static async Task<IReadOnlyCollection<ITypeSymbol>> FindUnresolvedSourceTypesAsync(
+        Solution solution, IReadOnlyList<Project> targetHeads, INamedTypeSymbol movedType,
+        MemberDeclarationSyntax movedDeclaration, SemanticModel semanticModel, CancellationToken ct)
+    {
+        var bound = movedDeclaration.DescendantNodes().OfType<SimpleNameSyntax>()
+            .Select(name => GetBoundType(semanticModel, name, ct))
+            .OfType<INamedTypeSymbol>()
+            .Where(type => type.TypeKind != TypeKind.Error && !SymbolEqualityComparer.Default.Equals(type, movedType))
+            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+            .ToArray();
+
+        var unresolved = new List<ITypeSymbol>();
+        foreach (var type in bound)
+        {
+            var definition = type.DeclaringSyntaxReferences.Length > 0
+                ? type
+                : await SymbolFinder.FindSourceDefinitionAsync(type, solution, ct).ConfigureAwait(false) as INamedTypeSymbol;
+            var owner = definition?.DeclaringSyntaxReferences
+                .Select(reference => solution.GetDocument(reference.SyntaxTree))
+                .FirstOrDefault(document => document is not null)?.Project;
+            if (definition is null || owner is null || SameProjectFile(owner, targetHeads[0]))
+                continue;
+
+            foreach (var head in targetHeads)
+            {
+                var compilation = await head.GetCompilationAsync(ct).ConfigureAwait(false)
+                    ?? throw InvalidOperationErrors.Internal("The destination project has no compilation.");
+                var candidates = compilation.GetTypesByMetadataName(GetMetadataName(definition))
+                    .Where(candidate => compilation.IsSymbolAccessibleWithin(candidate, compilation.Assembly))
+                    .ToArray();
+                if (candidates.Any(candidate => IsSameType(solution, candidate, definition)))
+                    continue;
+
+                if (candidates.Length > 0)
+                {
+                    // An internal type cannot be referenced from here at all, so the destination's own
+                    // declaration (a polyfill, say) is the only meaning the moved code can have.
+                    if (!IsReachableFrom(definition, compilation.Assembly))
+                        continue;
+
+                    throw new PublicInvalidOperationException(
+                        $"The moved declaration uses a type owned by project '{owner.Name}', but project '{head.Name}' " +
+                        $"already resolves '{definition.ToDisplayString()}' to a different type. " +
+                        "Rename or remove one of them, then preview again.");
+                }
+
+                unresolved.Add(definition);
+                break;
+            }
+        }
+
+        return unresolved;
+    }
+
+    private static bool IsSameType(Solution solution, INamedTypeSymbol candidate, INamedTypeSymbol definition)
+    {
+        if (candidate.DeclaringSyntaxReferences.Length == 0)
+            return candidate.ContainingAssembly.Name == definition.ContainingAssembly.Name;
+
+        var declared = definition.DeclaringSyntaxReferences.Select(reference => reference.SyntaxTree.FilePath)
+            .ToHashSet(FileSystemPath.Comparer);
+        return candidate.DeclaringSyntaxReferences.Any(reference =>
+            declared.Contains(reference.SyntaxTree.FilePath) ||
+            solution.GetDocument(reference.SyntaxTree) is SourceGeneratedDocument);
+    }
+
+    private static bool IsReachableFrom(INamedTypeSymbol type, IAssemblySymbol assembly) =>
+        type.DeclaredAccessibility == Accessibility.Public || type.ContainingAssembly.GivesAccessTo(assembly);
+
+    /// <summary>
+    /// Removes the moved declaration from every project that compiles the source file, so none keeps a second
+    /// declaration (in memory, or as a stale linked Compile item on disk).
+    /// </summary>
+    private static async Task<Solution> RemoveFromSourceCopiesAsync(
+        Solution updated, Document sourceDocument, IReadOnlyCollection<Document> copies,
+        CompilationUnitSyntax updatedSourceRoot, CancellationToken ct)
+    {
+        var originalText = await sourceDocument.GetTextAsync(ct).ConfigureAwait(false);
+        foreach (var copy in copies)
+        {
+            if (!originalText.ContentEquals(await copy.GetTextAsync(ct).ConfigureAwait(false)))
+            {
+                throw new PublicInvalidOperationException(
+                    "The projects that compile the source file hold different text for it. Reload the workspace, then preview again.");
+            }
+        }
+
+        if (!NamespaceMemberClassifier.HasRemainingContent(updatedSourceRoot))
+        {
+            return updated.RemoveDocuments([.. copies.Select(copy => copy.Id)]);
+        }
+
+        updated = updated.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot);
+        var updatedText = await updated.GetDocument(sourceDocument.Id)!.GetTextAsync(ct).ConfigureAwait(false);
+        foreach (var copy in copies)
+        {
+            updated = updated.WithDocumentText(copy.Id, updatedText);
+        }
+
+        return updated;
     }
 
     private static (string Directory, string Namespace) ResolveInterfaceDestination(
@@ -629,7 +864,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             if (ProjectGraphHelpers.WouldCreateProjectReferenceCycle(receivingProject, ownerProject))
             {
                 throw new PublicInvalidOperationException(
-                    $"Extracted signature type '{type.ToDisplayString()}' is owned by project '{ownerProject.Name}'; " +
+                    $"Type '{type.ToDisplayString()}', used by the destination declaration, is owned by project '{ownerProject.Name}'; " +
                     $"project '{receivingProject.Name}' cannot reference it without a circular dependency.");
             }
 

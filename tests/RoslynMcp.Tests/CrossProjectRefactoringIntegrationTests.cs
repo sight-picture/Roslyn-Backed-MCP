@@ -109,20 +109,21 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
-        var sourceFilePath = workspace.GetPath("SampleLib", "Dog.cs");
-        var targetFilePath = workspace.GetPath("AnimalsShared", "Dog.cs");
+        var sourceFilePath = await WriteSelfContainedMoveSourceAsync(workspace);
+        var targetFilePath = workspace.GetPath("AnimalsShared", "Puppy.cs");
         var sourceProjectFilePath = workspace.GetPath("SampleLib", "SampleLib.csproj");
         await workspace.LoadAsync(CancellationToken.None);
 
         var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
             workspace.WorkspaceId,
             sourceFilePath,
-            "Dog",
+            "Puppy",
             "AnimalsShared",
             null,
             CancellationToken.None,
             preserveNamespace: false);
 
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
         var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
         Assert.IsFalse(File.Exists(sourceFilePath));
@@ -141,14 +142,14 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
-        var sourceFilePath = workspace.GetPath("SampleLib", "Dog.cs");
-        var targetFilePath = workspace.GetPath("AnimalsShared", "Dog.cs");
+        var sourceFilePath = await WriteSelfContainedMoveSourceAsync(workspace);
+        var targetFilePath = workspace.GetPath("AnimalsShared", "Puppy.cs");
         await workspace.LoadAsync(CancellationToken.None);
 
         var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
             workspace.WorkspaceId,
             sourceFilePath,
-            "Dog",
+            "Puppy",
             "AnimalsShared",
             null,
             CancellationToken.None,
@@ -372,7 +373,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     public async Task Move_Type_To_Project_Preview_Uses_The_Target_Project_Namespace_By_Default(string declaration, string expectedNamespace)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, $"namespace Old;\n\n{declaration}\n\npublic class Keep {{ }}\n", EnumConsumer);
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, $"namespace Old;\n\n{declaration}\n\npublic class Keep {{ }}\n", UnrelatedConsumer);
 
         var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
             workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: false);
@@ -438,6 +439,398 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
 
         AssertPathFreeCollision(ex, "move_type_to_project_preview", workspace.RootPath, "Target file already exists", "Source.cs");
     }
+
+    private const string UnrelatedConsumer = "namespace Consumers;\n\npublic static class UsesNothing { }\n";
+
+    private static async Task<string> WriteSelfContainedMoveSourceAsync(IsolatedWorkspaceScope workspace)
+    {
+        var path = workspace.GetPath("SampleLib", "Puppy.cs");
+        await File.WriteAllTextAsync(path, "namespace SampleLib;\n\npublic class Puppy\n{\n    public string Speak() => \"Woof\";\n}\n");
+        return path;
+    }
+
+    [TestMethod]
+    [DataRow("public class Selected { public Left? Value; }")]
+    [DataRow("public class Selected { public object Value() => LeftKind.A; }")]
+    [DataRow("public delegate Left Selected();")]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Dependency_On_A_Type_Left_In_The_Source(string declaration)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            $"namespace Old;\n\n{declaration}\n\npublic class Left {{ }}\n\npublic enum LeftKind {{ A }}\n", UnrelatedConsumer);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "circular dependency");
+        StringAssert.Contains(ex.Message, "SampleLib");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_And_Apply_References_The_Project_That_Owns_A_Dependency()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        await AssertPreviewCompilesAsync(preview);
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        Assert.IsTrue(References(workspace, "AnimalsShared", "Common"));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Dependency_Whose_Owner_Depends_On_The_Target()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        AddProjectReferenceTo(workspace, "Common", "AnimalsShared");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer, addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "circular dependency");
+        StringAssert.Contains(ex.Message, "Common");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Consumer_That_Loses_The_Namespace()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(
+            workspace, "namespace Old;\n\npublic enum Selected { A, B }\n\npublic class Keep { }\n", EnumConsumer);
+        var before = await File.ReadAllTextAsync(sourcePath);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+                workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: false));
+
+        StringAssert.Contains(ex.Message, "Consumer.cs");
+        StringAssert.Contains(ex.Message, "preserveNamespace=true and omit targetNamespace");
+        Assert.IsFalse(ex.Message.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase), ex.Message);
+        Assert.AreEqual(before, await File.ReadAllTextAsync(sourcePath));
+        Assert.IsFalse(File.Exists(workspace.GetPath("AnimalsShared", "Source.cs")));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Dependency_No_Project_Owns()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        EmitLibrary("External", "namespace External; public class Tool { }", workspace.GetPath("SampleLib", "External.dll"));
+        AddItem(workspace, "SampleLib", new XElement("Reference", new XAttribute("Include", "External"),
+            new XElement("HintPath", "External.dll")));
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public External.Tool? Value; }\n", UnrelatedConsumer);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "AnimalsShared (Source.cs: CS0246)");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Adds_No_Reference_For_A_Dependency_The_Target_Links()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        AddItem(workspace, "AnimalsShared", Linked("../Common/Thing.cs"));
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer, addTarget: false);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        Assert.IsFalse(References(workspace, "AnimalsShared", "Common"));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_When_The_Target_Has_A_Different_Type_Of_The_Same_Name()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        await File.WriteAllTextAsync(workspace.GetPath("AnimalsShared", "Own.cs"), "namespace Common;\n\npublic class Thing { }\n");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer, addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "resolves 'Common.Thing' to a different type");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Keeps_The_Targets_Own_Copy_Of_An_Inaccessible_Type()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        await File.WriteAllTextAsync(workspace.GetPath("AnimalsShared", "Own.cs"), "namespace Common;\n\ninternal class Thing { }\n");
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Polyfill.cs"), "namespace Common;\n\ninternal class Thing { }\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public object Value() => new Common.Thing(); }\n",
+            UnrelatedConsumer, addTarget: false);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        await AssertPreviewCompilesAsync(preview);
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Verifies_Consumers_Against_Transitive_References()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwnerProject(workspace, "Base", "namespace Base;\n\npublic class Root { }\n");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing : Base.Root { }\n");
+        AddProjectReferenceTo(workspace, "Common", "Base");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "UsesSelected.cs"),
+            "public static class UsesSelected\n{\n    public static object? Read(Old.Selected selected) => selected.Value;\n}\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        Assert.IsTrue(References(workspace, "AnimalsShared", "Common"));
+        Assert.IsFalse(References(workspace, "AnimalsShared", "Base"), "transitive edges are verification-only");
+        Assert.IsFalse(References(workspace, "SampleApp", "AnimalsShared"), "transitive edges are verification-only");
+        await RestoreWorkspaceAsync(workspace);
+        await workspace.ReloadAsync();
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    [DataRow(true, false, DisplayName = "linked project uses the type, file removed")]
+    [DataRow(true, true, DisplayName = "linked project uses the type, file kept")]
+    [DataRow(false, false, DisplayName = "linked project does not use the type, file removed")]
+    [DataRow(false, true, DisplayName = "linked project does not use the type, file kept")]
+    public async Task Move_Type_To_Project_Preview_Updates_Every_Linked_Copy_Of_The_Source(bool linkedUsesType, bool keepsContent)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "ZLinked", "net10.0"); // sorts after SampleLib, the source project
+        AddItem(workspace, "ZLinked", Linked($"../SampleLib/{MoveKindFixtureDirectory}/Source.cs"));
+        if (linkedUsesType)
+            await File.WriteAllTextAsync(workspace.GetPath("ZLinked", "Use.cs"),
+                "namespace Linked;\n\npublic static class Use { public static object Make() => new Old.Selected(); }\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { }\n" + (keepsContent ? "\npublic class Keep { }\n" : ""), UnrelatedConsumer);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        var pending = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+        foreach (var copy in pending.Projects.SelectMany(p => p.Documents).Where(d =>
+                     string.Equals(d.FilePath, sourcePath, StringComparison.OrdinalIgnoreCase)))
+            Assert.IsFalse((await copy.GetTextAsync()).ToString().Contains("Selected", StringComparison.Ordinal), copy.Project.Name);
+        await AssertPreviewCompilesAsync(preview);
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        Assert.AreEqual(linkedUsesType, References(workspace, "ZLinked", "AnimalsShared"));
+        await workspace.ReloadAsync();
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "multi-targeted target")]
+    [DataRow(true, DisplayName = "multi-targeted source and target")]
+    public async Task Move_Type_To_Project_Preview_Covers_Every_Head_Of_A_Multi_Targeted_Project(bool multiTargetSource)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        MultiTarget(workspace, "AnimalsShared");
+        if (multiTargetSource)
+            MultiTarget(workspace, "SampleLib");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n",
+            "namespace Consumers;\n\npublic static class Uses { public static object Make() => new Old.Selected(); }\n",
+            addTarget: false);
+        var targetPath = workspace.GetPath("AnimalsShared", "AnimalsShared.csproj");
+        Assert.AreEqual(2, WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId).Projects
+            .Count(p => string.Equals(p.FilePath, targetPath, StringComparison.OrdinalIgnoreCase)),
+            string.Join(", ", WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId).Projects.Select(p => p.Name)) + " | " +
+            string.Join(" | ", WorkspaceManager.GetStatus(workspace.WorkspaceId).WorkspaceDiagnostics.Select(d => d.Message)));
+
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", targetPath, null, CancellationToken.None, preserveNamespace: true);
+
+        var pending = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+        foreach (var head in pending.Projects.Where(p => string.Equals(p.FilePath, targetPath, StringComparison.OrdinalIgnoreCase)))
+            Assert.IsNotNull((await head.GetCompilationAsync())!.GetTypeByMetadataName("Old.Selected"), head.Name);
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        await workspace.ReloadAsync();
+        var moved = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId).Projects
+            .Where(p => Path.GetFileNameWithoutExtension(p.FilePath) is "SampleLib" or "AnimalsShared").ToArray();
+        Assert.AreEqual(multiTargetSource ? 4 : 3, moved.Length);
+        foreach (var project in moved)
+        {
+            var errors = (await project.GetCompilationAsync())!.GetDiagnostics()
+                .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+            Assert.AreEqual(0, errors.Length, project.Name + ": " + string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
+        }
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_Linked_Copies_That_Hold_Different_Text()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "ZLinked", "net10.0");
+        AddItem(workspace, "ZLinked", Linked($"../SampleLib/{MoveKindFixtureDirectory}/Source.cs"));
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n", UnrelatedConsumer);
+        var loaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var linkedCopy = loaded.Projects.Single(p => p.Name == "ZLinked").Documents.Single(d => d.Name == "Source.cs");
+        var diverged = loaded.WithDocumentText(linkedCopy.Id,
+            Microsoft.CodeAnalysis.Text.SourceText.From("namespace Old;\n\npublic class Selected { }\n\npublic class Extra { }\n"));
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveInAsync(workspace, diverged, sourcePath));
+
+        StringAssert.Contains(ex.Message, "different text");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Linked_Project_The_Target_Depends_On()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        AddProjectToCopiedSolution(workspace.RootPath, "ZLinked", "net10.0");
+        AddItem(workspace, "ZLinked", Linked($"../SampleLib/{MoveKindFixtureDirectory}/Source.cs"));
+        AddProjectReferenceTo(workspace, "AnimalsShared", "ZLinked");
+        await File.WriteAllTextAsync(workspace.GetPath("ZLinked", "Use.cs"),
+            "namespace Linked;\n\npublic static class Use { public static object Make() => new Old.Selected(); }\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n",
+            UnrelatedConsumer, addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "'ZLinked' to 'AnimalsShared' would create a circular dependency");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_References_The_Target_From_A_Linked_Project_That_Uses_An_Attribute()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "ZLinked", "net10.0");
+        AddItem(workspace, "ZLinked", Linked($"../SampleLib/{MoveKindFixtureDirectory}/Source.cs"));
+        await File.WriteAllTextAsync(workspace.GetPath("ZLinked", "Use.cs"),
+            "namespace Linked;\n\n[Old.Selected]\npublic static class Use { }\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class SelectedAttribute : System.Attribute { }\n", UnrelatedConsumer);
+
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "SelectedAttribute", "AnimalsShared", null, CancellationToken.None, preserveNamespace: true);
+
+        await AssertPreviewCompilesAsync(preview);
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Accepts_A_Built_Copy_Of_The_Owner_In_The_Target()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        EmitLibrary("Common", "namespace Common; public class Thing { }", workspace.GetPath("AnimalsShared", "Common.dll"));
+        AddItem(workspace, "AnimalsShared", new XElement("Reference", new XAttribute("Include", "Common"),
+            new XElement("HintPath", "Common.dll")));
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer, addTarget: false);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        await AssertPreviewCompilesAsync(preview);
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Accepts_A_Type_A_Generator_Emits_In_Both_Projects()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Generated.Made? Value; }\n", UnrelatedConsumer);
+        var generator = TestInfrastructure.InterfaceExtractionTestContext.GeneratorReference(workspace.RootPath,
+            new Dictionary<string, string>
+            {
+                ["SampleLib"] = "namespace Generated; public class Made { }",
+                ["AnimalsShared"] = "namespace Generated; public class Made { }",
+            });
+        var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        foreach (var project in solution.Projects.Where(p => p.Name is "SampleLib" or "AnimalsShared").Select(p => p.Id).ToArray())
+            solution = solution.AddAnalyzerReference(project, generator);
+
+        var preview = await PreviewSelectedMoveInAsync(workspace, solution, sourcePath);
+
+        await AssertPreviewCompilesAsync(preview);
+    }
+
+    private static async Task<RoslynMcp.Core.Models.RefactoringPreviewDto> PreviewSelectedMoveInAsync(
+        IsolatedWorkspaceScope workspace, Microsoft.CodeAnalysis.Solution solution, string sourcePath)
+    {
+        using var cache = new RoslynMcp.Roslyn.Services.CompilationCache(WorkspaceManager);
+        var service = new RoslynMcp.Roslyn.Services.CrossProjectRefactoringService(
+            new TestInfrastructure.InterfaceExtractionTestContext.FixedSolutionWorkspace(WorkspaceManager, solution),
+            PreviewStore, cache, ForkStorageFixtureBoundary.ValidateAsync);
+        return await service.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: true);
+    }
+
+    private static void EmitLibrary(string assemblyName, string source, string path)
+    {
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(assemblyName,
+            [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source)],
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Assert.IsTrue(Microsoft.CodeAnalysis.FileSystemExtensions.Emit(compilation, path).Success);
+    }
+
+    private static Task<RoslynMcp.Core.Models.RefactoringPreviewDto> PreviewSelectedMoveAsync(IsolatedWorkspaceScope workspace, string sourcePath) =>
+        CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", "AnimalsShared", null, CancellationToken.None, preserveNamespace: true);
+
+    private static Task AssertPreviewCompilesAsync(RoslynMcp.Core.Models.RefactoringPreviewDto preview) =>
+        TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+
+    private static void AddOwnerProject(IsolatedWorkspaceScope workspace, string name, string source)
+    {
+        AddProjectToCopiedSolution(workspace.RootPath, name, "net10.0");
+        File.WriteAllText(workspace.GetPath(name, "Thing.cs"), source);
+    }
+
+    private static void AddItem(IsolatedWorkspaceScope workspace, string project, XElement item)
+    {
+        var path = workspace.GetPath(project, project + ".csproj");
+        var xml = XDocument.Load(path);
+        xml.Root!.Add(new XElement("ItemGroup", item));
+        xml.Save(path);
+    }
+
+    private static void AddProjectReferenceTo(IsolatedWorkspaceScope workspace, string project, string referenced)
+    {
+        if (!File.Exists(workspace.GetPath(referenced, referenced + ".csproj")))
+            AddProjectToCopiedSolution(workspace.RootPath, referenced, "net10.0");
+        AddItem(workspace, project, new XElement("ProjectReference", new XAttribute("Include", $"../{referenced}/{referenced}.csproj")));
+    }
+
+    private static XElement Linked(string include) => new("Compile", new XAttribute("Include", include));
+
+    private static void MultiTarget(IsolatedWorkspaceScope workspace, string project)
+    {
+        var path = workspace.GetPath(project, project + ".csproj");
+        var xml = XDocument.Load(path);
+        // The copied Directory.Build.props sets TargetFramework, which would win over TargetFrameworks.
+        xml.Descendants("TargetFramework").Single().ReplaceWith(new XElement("TargetFramework"), new XElement("TargetFrameworks", "net10.0;net10.0-windows"));
+        xml.Save(path);
+    }
+
+    private static bool References(IsolatedWorkspaceScope workspace, string project, string referenced) =>
+        XDocument.Load(workspace.GetPath(project, project + ".csproj")).Descendants("ProjectReference")
+            .Any(element => string.Equals(Path.GetFileName((string?)element.Attribute("Include")), referenced + ".csproj",
+                StringComparison.OrdinalIgnoreCase));
 
     private static async Task<(string SourcePath, string ConsumerPath)> PrepareMoveFixtureAsync(
         IsolatedWorkspaceScope workspace, string source, string consumer, bool addTarget = true)
