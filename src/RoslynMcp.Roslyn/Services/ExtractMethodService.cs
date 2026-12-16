@@ -59,8 +59,13 @@ public sealed class ExtractMethodService : IExtractMethodService
         var isAsync = ContainsAwait(statementsInSelection);
         if (isAsync && flowsOut.Count == 1 && flowsOut[0].Type?.IsRefLikeType == true)
         {
-            throw new PublicInvalidOperationException(
-                $"Cannot extract an async method returning ref struct type '{flowsOut[0].Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'.");
+            var refStructName = flowsOut[0].Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot extract async method returning ref struct '{refStructName}'",
+                [],
+                null,
+                GuidanceMessage: "Cannot extract: an async extracted method cannot return a ref struct type. Extract a synchronous helper or avoid returning the ref struct across await.");
         }
 
         var returnValueAnnotation = new SyntaxAnnotation();
@@ -514,10 +519,10 @@ public sealed class ExtractMethodService : IExtractMethodService
         var newBlock = parentBlock.WithStatements(
             SyntaxFactory.List(newStatements.Cast<StatementSyntax>()));
 
-        // Find the top-level member and enclosing type
+        // Find the immediate enclosing member and its containing type declaration.
         var topLevelMember = enclosingMember.AncestorsAndSelf()
             .OfType<MemberDeclarationSyntax>()
-            .LastOrDefault(m => m.Parent is TypeDeclarationSyntax)
+            .FirstOrDefault(m => m.Parent is TypeDeclarationSyntax)
             ?? enclosingMember;
 
         var typeDecl = topLevelMember.Parent as TypeDeclarationSyntax

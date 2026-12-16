@@ -763,6 +763,87 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             $"Method must be inserted into non-generic Box so _nonGenericOnly resolves. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
     }
 
+    [TestMethod]
+    public async Task ExtractMethod_NestedSameNamedType_InsertsIntoInnerSelectionType()
+    {
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            "public class Box",
+            "{",
+            "    public int TopLevelOnly => 1;",
+            "}",
+            "",
+            "public class Outer",
+            "{",
+            "    public class Box",
+            "    {",
+            "        private readonly int _innerOnly = 2;",
+            "        public int Run()",
+            "        {",
+            "            var value = _innerOnly + 3;",
+            "            return value;",
+            "        }",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "SameNameNestedProbe.cs",
+            source,
+            startLine: 15,
+            startColumn: 13,
+            endLine: 15,
+            endColumn: 40,
+            "ComputeValue");
+
+        Assert.IsTrue(compileResult.Success,
+            $"Method must be inserted into Outer.Box so _innerOnly resolves. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_AsyncReturningRefStruct_ReturnsGuidanceMessageEmptyEnvelope()
+    {
+        var source = string.Join('\n',
+            "using System;",
+            "using System.Threading.Tasks;",
+            "namespace SampleLib;",
+            "",
+            "public class AsyncRefStructProbe",
+            "{",
+            "    public async Task RunAsync()",
+            "    {",
+            "        await Task.Yield();",
+            "        Span<int> span = stackalloc int[1];",
+            "        _ = span.Length;",
+            "    }",
+            "}",
+            "");
+
+        var solutionPath = CreateSampleSolutionCopy();
+        var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", "AsyncRefStructProbe.cs");
+        await File.WriteAllTextAsync(fixturePath, source);
+
+        var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
+        try
+        {
+            var preview = await ExtractMethodService.PreviewExtractMethodAsync(
+                loadResult.WorkspaceId, fixturePath,
+                startLine: 9, startColumn: 9,
+                endLine: 10, endColumn: 43,
+                "Extracted", CancellationToken.None);
+
+            Assert.AreEqual(string.Empty, preview.PreviewToken);
+            Assert.AreEqual(0, preview.Changes.Count);
+            Assert.IsNotNull(preview.GuidanceMessage);
+            StringAssert.Contains(preview.GuidanceMessage, "ref struct");
+        }
+        finally
+        {
+            WorkspaceManager.Close(loadResult.WorkspaceId);
+        }
+    }
+
     private async Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
         string fileName,
         string source,
