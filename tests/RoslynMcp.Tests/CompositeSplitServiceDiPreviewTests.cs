@@ -1187,16 +1187,20 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     }
 
     [TestMethod]
-    [DataRow("utf-8")]
-    [DataRow("utf-16")]
-    public async Task Split_Service_With_Di_Preview_Rewrites_A_Unicode_Registration_File_With_Non_Ascii_Text(string encodingName)
+    [DataRow("utf-8", true)]
+    [DataRow("utf-8", false)]
+    [DataRow("utf-16", true)]
+    public async Task Split_Service_With_Di_Preview_Rewrites_A_Unicode_Registration_File_With_Non_Ascii_Text(
+        string encodingName, bool byteOrderMark)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var serviceFilePath = await WriteSplitServiceAsync(workspace, "UnicodeService");
         var registrations = await WriteRegistrationsAsync(workspace, "UnicodeRegistrations",
             "        // caf\u00e9\n        services.AddTransient<UnicodeService>();\n");
-        await File.WriteAllTextAsync(
-            registrations, await File.ReadAllTextAsync(registrations), System.Text.Encoding.GetEncoding(encodingName));
+        // GetEncoding returns the byte-order-mark-emitting instances.
+        var encoding = byteOrderMark ? System.Text.Encoding.GetEncoding(encodingName) : new System.Text.UTF8Encoding(false);
+        await File.WriteAllTextAsync(registrations, await File.ReadAllTextAsync(registrations), encoding);
+        Assert.AreEqual(byteOrderMark, (await File.ReadAllBytesAsync(registrations)).AsSpan().StartsWith(System.Text.Encoding.GetEncoding(encodingName).Preamble));
         AddDependencyInjectionReferences(workspace, "SampleApp");
         await workspace.LoadAsync(CancellationToken.None);
 
