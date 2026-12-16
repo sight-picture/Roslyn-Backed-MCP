@@ -22,3 +22,5 @@
 ## Notes
 
 Exact `314c2b35` raw screening returned the generic refusal for both historical requests in both protocol eras. Direct service evidence established two independent reasons. The actual `SliceLines` cross-project invocation is incorrectly rejected at `ParameterObjectService.cs:815–821`; the shared stable `suggest_refactorings` feasibility path makes the release impact of that fix uncertain. The second historical method cannot be found in the available tracked base and historical revisions; it resolves to null on the actual host. Establish valid current witnesses for correct refusals, including method groups, argument evaluation order, and omitted default arguments. Keep internal details private, preserve no-token behavior and the exact stable suggestion controls, and recheck stale retry metadata before selection.
+
+2026-12-16: also covers the DTO destination refusals in ParameterObjectService.EnforceDtoDestinationIsFreeAsync; they are InvalidOperationException, so the caller gets the generic text.
