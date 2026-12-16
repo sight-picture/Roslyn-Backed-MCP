@@ -175,8 +175,18 @@ internal static class ProjectReferenceMutationRenderer
                 ?? throw new PublicInvalidOperationException("An added document requires an on-disk path."))
                 .ToHashSet(FileSystemPath.Comparer);
             foreach (var path in removedPaths)
-                foreach (var node in compileItems.Where(node => Targets(node, path)))
+            {
+                var matched = compileItems.Where(node => Targets(node, path)).ToArray();
+                foreach (var node in matched)
                     BindCompile(node, addedPaths.Contains(path));
+                if (matched.Length == 0
+                    && !addedPaths.Contains(path)
+                    && (!defaultCompile || !FileSystemPath.IsStrictDescendant(directory, path)))
+                {
+                    throw new PublicInvalidOperationException(
+                        $"The removed source file '{Path.GetFileName(path)}' is not owned by a literal Compile item in '{Path.GetFileName(projectPath)}' and cannot be safely removed without leaving an imported or property-based Compile item behind.");
+                }
+            }
             if (defaultCompile)
                 continue;
             foreach (var path in addedPaths)
