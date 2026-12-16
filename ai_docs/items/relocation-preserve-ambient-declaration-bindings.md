@@ -15,3 +15,7 @@
 ## Evidence
 
 - At 9e7a9439 the relocation paths rename or copy the original syntax without rebinding unqualified references that depended on enclosing namespaces. Import synthesis only repairs actual directives.
+
+## Notes
+
+2026-12-15: #2342 restores enclosing imports for sibling and parent namespace references and refuses when it cannot. Still undetected, by code reading: implicit bindings that silently rebind without an error (foreach, LINQ query syntax, await, deconstruction).
