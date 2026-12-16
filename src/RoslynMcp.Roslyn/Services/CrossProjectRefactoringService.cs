@@ -157,8 +157,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (updatedSolution, afterRepin) = await BuildExtractInterfaceSolutionAsync(workspaceId, solution, filePath, typeName,
             interfaceName, targetProjectName, "extract_interface_cross_project_preview", ct).ConfigureAwait(false);
         var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
-        updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, updatedSolution,
-            InterfaceLinkedDocumentReconciler.DocumentsChangedSince(afterRepin, updatedSolution),
+        updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, afterRepin, updatedSolution,
             InterfaceLinkedDocumentReconciler.ResolveGeneratedInterfaceProjectId(solution, updatedSolution, resolvedInterfaceName),
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
         await InterfacePreviewCompilationGate.ValidateAsync(solution, updatedSolution, InterfacePreviewCompilationGate.ReceivingProjectRemedy, ct).ConfigureAwait(false);
@@ -367,8 +366,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             updatedSolution = updatedSolution.WithDocumentSyntaxRoot(document.Id, updatedRoot);
         }
 
-        updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, updatedSolution,
-            InterfaceLinkedDocumentReconciler.DocumentsChangedSince(afterRepin, updatedSolution), interfaceProjectId,
+        updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, afterRepin, updatedSolution,
+            interfaceProjectId,
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
         await InterfacePreviewCompilationGate.ValidateAsync(solution, updatedSolution, InterfacePreviewCompilationGate.ReceivingProjectRemedy, ct).ConfigureAwait(false);
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);

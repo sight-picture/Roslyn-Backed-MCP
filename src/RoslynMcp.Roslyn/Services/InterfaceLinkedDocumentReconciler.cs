@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 
@@ -27,21 +28,19 @@ internal static class InterfaceLinkedDocumentReconciler
         return documents[0]!.Project.Id;
     }
 
-    /// <summary>The documents of <paramref name="pending"/> whose state (text, name, folders, path) differs from <paramref name="since"/>; added documents are not included.</summary>
-    internal static List<DocumentId> DocumentsChangedSince(Solution since, Solution pending) =>
-        pending.GetChanges(since).GetProjectChanges().SelectMany(change => change.GetChangedDocuments()).ToList();
-
     /// <summary>
-    /// Reconciles only the files of <paramref name="documentIds"/>: a route names the documents it edited one copy of (the
-    /// source type's base list, the documents a usage or constructor rewrite changed). A document the re-pin edited in every
-    /// linked copy is already consistent, and reconciling it would only add a project reference its text does not need.
-    /// <paramref name="remedy"/> is what the caller can change when the copies were edited differently.
+    /// Reconciles only the files a route edited after <paramref name="afterRepin"/> (the source type's base list, the documents
+    /// a usage, constructor or registration rewrite changed). A document the re-pin edited in every linked copy is already
+    /// consistent, and reconciling it would only add a project reference its text does not need. A copy still holding its
+    /// <paramref name="afterRepin"/> text carries at most the re-pin, which every copy edited afterwards already contains, so
+    /// the later-edited copies decide the final text. <paramref name="remedy"/> is what the caller can change when those
+    /// were edited differently.
     /// </summary>
     internal static async Task<Solution> ReconcileLinkedCopiesAsync(
-        Solution baseline, Solution pending, IReadOnlyCollection<DocumentId> documentIds, ProjectId interfaceProjectId,
-        string remedy, CancellationToken ct)
+        Solution baseline, Solution afterRepin, Solution pending, ProjectId interfaceProjectId, string remedy, CancellationToken ct)
     {
-        var paths = documentIds.Select(id => pending.GetDocument(id)?.FilePath)
+        var paths = pending.GetChanges(afterRepin).GetProjectChanges().SelectMany(change => change.GetChangedDocuments())
+            .Select(id => pending.GetDocument(id)?.FilePath)
             .Where(path => !string.IsNullOrWhiteSpace(path)).ToHashSet(FileSystemPath.Comparer);
         var changedIds = pending.GetChanges(baseline).GetProjectChanges()
             .SelectMany(change => change.GetChangedDocuments().Concat(change.GetAddedDocuments()))
@@ -51,13 +50,13 @@ internal static class InterfaceLinkedDocumentReconciler
             .GroupBy(document => document.FilePath!, FileSystemPath.Comparer)
             .Where(group => paths.Contains(group.Key));
         foreach (var group in groups)
-            pending = await ReconcileGroupAsync(baseline, pending, group.Key, group.ToArray(), changedIds, interfaceProjectId, remedy, ct).ConfigureAwait(false);
+            pending = await ReconcileGroupAsync(baseline, afterRepin, pending, group.Key, group.ToArray(), changedIds, interfaceProjectId, remedy, ct).ConfigureAwait(false);
 
         return pending;
     }
 
     private static async Task<Solution> ReconcileGroupAsync(
-        Solution baseline, Solution pending, string path, Document[] linked, HashSet<DocumentId> changedIds,
+        Solution baseline, Solution afterRepin, Solution pending, string path, Document[] linked, HashSet<DocumentId> changedIds,
         ProjectId interfaceProjectId, string remedy, CancellationToken ct)
     {
         if (linked.Length < 2 || !linked.Any(document => changedIds.Contains(document.Id))) return pending;
@@ -72,9 +71,20 @@ internal static class InterfaceLinkedDocumentReconciler
                 "text to the shared file; reload the workspace, or unlink the file from one of the projects, and retry.");
         }
 
-        var changed = linked.Where(document => changedIds.Contains(document.Id)).ToArray();
-        var changedTexts = await Task.WhenAll(changed.Select(document => document.GetTextAsync(ct))).ConfigureAwait(false);
-        if (changedTexts.Select(text => text.ToString()).Distinct(StringComparer.Ordinal).Skip(1).Any())
+        var editedSince = new List<SourceText>();
+        var carriedOnly = new List<SourceText>();
+        foreach (var document in linked.Where(document => changedIds.Contains(document.Id)))
+        {
+            var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+            var earlier = afterRepin.GetDocument(document.Id) is { } previous
+                ? await previous.GetTextAsync(ct).ConfigureAwait(false)
+                : null;
+            (earlier is not null && text.ContentEquals(earlier) ? carriedOnly : editedSince).Add(text);
+        }
+
+        // A file reaches here with no text edited since the re-pin when only its syntax annotations changed.
+        var candidates = editedSince.Count > 0 ? editedSince : carriedOnly;
+        if (candidates.Select(text => text.ToString()).Distinct(StringComparer.Ordinal).Skip(1).Any())
         {
             throw new PublicInvalidOperationException(
                 $"Linked C# documents at '{path}' were changed in different ways in different projects, so one final text cannot be " +
@@ -83,7 +93,7 @@ internal static class InterfaceLinkedDocumentReconciler
 
         foreach (var document in linked)
         {
-            pending = pending.WithDocumentText(document.Id, changedTexts[0]);
+            pending = pending.WithDocumentText(document.Id, candidates[0]);
             if (document.Project.Id != interfaceProjectId)
                 pending = CrossProjectRefactoringService.EnsureProjectReference(pending, document.Project.Id, interfaceProjectId);
         }
