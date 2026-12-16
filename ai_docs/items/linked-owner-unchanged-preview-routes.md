@@ -1,6 +1,6 @@
 # linked-owner-unchanged-preview-routes — Unchanged linked owners are not reconciled by other preview routes
 
-**row:** `linked-owner-unchanged-preview-routes` · **pri:** `Medium` · **size:** `M` · **verified:** `db33120ea228aed2a3c4de934e9dda1b90de3cc1` · **deps:** `parameter-object-physical-diff-reconciliation`
+**row:** `linked-owner-unchanged-preview-routes` · **pri:** `Medium` · **size:** `M` · **verified:** `db33120ea228aed2a3c4de934e9dda1b90de3cc1`
 
 ## Anchors
 

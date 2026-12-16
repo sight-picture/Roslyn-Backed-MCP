@@ -1,6 +1,6 @@
 # split-service-di-rewrite-regex-to-syntax — Replace the regex DI registration rewrite with a syntax-based one
 
-**row:** `split-service-di-rewrite-regex-to-syntax` · **pri:** `Medium` · **size:** `M` · **verified:** `e71aace5065e4d5a7edbefb3068e02c0a2579312`
+**row:** `split-service-di-rewrite-regex-to-syntax` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -9,8 +9,13 @@
 
 ## Acceptance
 
-- [ ] The rewrite locates registrations by syntax (any receiver name, chained calls, generic and typeof forms) with red-first tests per form; no regex remains.
+- [ ] Registrations on any receiver name (including `builder.Services`), non-generic forms and `typeof` forms are rewritten or warned, with red-first tests per form.
+- [ ] `TryAdd` with `typeof` or a non-`services` receiver is warned.
 
 ## Evidence
 
 - Plan sketch of split-service-compose-same-file-registration-mutation (merged).
+
+## Notes
+
+2026-12-16: PR #2360 removed the regex rewrite (FindRegistrationStatements is syntax-based and follows chained calls). It still matches only generic Add*/TryAdd* calls on the identifier `services`. Forms the DI scan sees are warned; TryAdd with typeof or another receiver is in neither and is silent (named once, I6).

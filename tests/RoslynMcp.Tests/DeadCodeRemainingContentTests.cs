@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
@@ -90,10 +91,36 @@ public sealed class DeadCodeRemainingContentTests
             $"The file is not empty. Warnings:\n{string.Join("\n", preview.Warnings ?? [])}");
     }
 
-    private (DeadCodeService Service, FailClosedWorkspaceManagerStub WorkspaceManager, PreviewStore PreviewStore) BuildService(string source)
+    [TestMethod]
+    public async Task PreviewRemoveDeadCode_RemoveEmptyFiles_Keeps_A_File_Whose_Global_Using_Other_Files_Need()
+    {
+        const string source = "global using System.Text;\n\nnamespace Sample;\n\ninternal sealed class Dead { }\n";
+        var (service, workspaceManager, previewStore) = BuildService(source,
+            "namespace Sample;\n\ninternal sealed class Dependent { internal StringBuilder? Builder; }\n");
+        var handle = await HandleForAsync(workspaceManager.GetCurrentSolution(WorkspaceId), "Sample.Dead");
+
+        var preview = await service.PreviewRemoveDeadCodeAsync(
+            WorkspaceId, new DeadCodeRemovalDto([handle], RemoveEmptyFiles: true), default);
+
+        var project = previewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution.Projects.Single();
+        var compilation = await project.GetCompilationAsync();
+        var errors = compilation!.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        Assert.IsEmpty(errors, string.Join("\n", errors.Select(error => error.ToString())));
+        Assert.IsNotNull(project.Documents.SingleOrDefault(d => d.Name == "Sample.cs"),
+            "the global using still applies to the other files, so its file must survive removeEmptyFiles");
+    }
+
+    private (DeadCodeService Service, FailClosedWorkspaceManagerStub WorkspaceManager, PreviewStore PreviewStore) BuildService(
+        string source, string? dependentSource = null)
     {
         var workspace = UnusedCodeAnalyzerTestHarness.CreateWorkspace(source,
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+        if (dependentSource is not null)
+        {
+            workspace.AddDocument(workspace.CurrentSolution.ProjectIds.Single(), "Dependent.cs",
+                SourceText.From(dependentSource));
+        }
+
         var harness = new UnusedCodeAnalyzerTestHarness(WorkspaceId, workspace);
         _harnesses.Add(harness);
         var previewStore = new PreviewStore();
