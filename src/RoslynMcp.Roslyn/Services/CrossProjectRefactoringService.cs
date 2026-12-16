@@ -707,7 +707,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     {
         var targetProject = ResolveProject(solution, targetProjectName);
         var targetProjectDirectory = Path.GetDirectoryName(targetProject.FilePath)
-            ?? throw new InvalidOperationException("Target project must have a file path on disk.");
+            ?? throw InvalidOperationErrors.Internal("Target project must have a file path on disk.");
         var isCrossProject = targetProject.Id != sourceDocument.Project.Id;
         var (interfaceDirectory, namespaceName) = ResolveInterfaceDestination(
             sourceDocument.Project, targetProject, targetProjectDirectory, typeSymbol);

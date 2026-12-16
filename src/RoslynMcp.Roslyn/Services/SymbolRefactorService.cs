@@ -1170,7 +1170,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var fullPath = Path.GetFullPath(partitionFilePath);
         if (claimedPartitionFiles.TryGetValue(fullPath, out var earlier))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partitions '{earlier}' and '{partitionTypeName}' would both be written to '{fullPath}'. Give each partition a distinct TypeName.");
         }
 
@@ -1179,7 +1179,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var sourcePath = context.Document.FilePath;
         if (sourcePath is not null && string.Equals(Path.GetFullPath(sourcePath), fullPath, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partition '{partitionTypeName}' would be written to the source file '{fullPath}', which the facade rewrite also targets. " +
                 "Choose a partition TypeName that differs from the source file name.");
         }
@@ -1193,7 +1193,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
 
         if (inWorkspace || File.Exists(fullPath))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partition '{partitionTypeName}' would overwrite the existing file '{fullPath}'. " +
                 "Choose an unused partition TypeName or remove the file, then split.");
         }
