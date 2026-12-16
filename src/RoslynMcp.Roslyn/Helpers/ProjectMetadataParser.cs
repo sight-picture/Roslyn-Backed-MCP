@@ -198,17 +198,12 @@ internal static class ProjectMetadataParser
 
     private static IReadOnlyList<string> ParseTargetFrameworkValues(string? targetFramework, string? targetFrameworks)
     {
-        var singleFrameworks = string.IsNullOrWhiteSpace(targetFramework)
-            ? Array.Empty<string>()
-            : new[] { targetFramework.Trim() };
-        var multiFrameworks = string.IsNullOrWhiteSpace(targetFrameworks)
-            ? Array.Empty<string>()
-            : targetFrameworks
-                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // MSBuild builds only TargetFramework when it is set; TargetFrameworks applies when it is empty.
+        if (!string.IsNullOrWhiteSpace(targetFramework))
+            return [targetFramework.Trim()];
 
-        return singleFrameworks
-            .Concat(multiFrameworks)
-            .Where(value => !string.IsNullOrWhiteSpace(value))
+        return (targetFrameworks ?? string.Empty)
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }

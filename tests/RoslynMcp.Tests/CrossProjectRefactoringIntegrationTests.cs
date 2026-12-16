@@ -775,6 +775,28 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Lets_TargetFramework_Win_Over_Inherited_TargetFrameworks()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var propsPath = Path.Combine(workspace.RootPath, "Directory.Build.props");
+        var props = XDocument.Load(propsPath);
+        props.Root!.Add(new XElement("PropertyGroup", new XElement("TargetFrameworks", "net10.0;net10.0-windows")));
+        props.Save(propsPath);
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        MultiTarget(workspace, "AnimalsShared");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n",
+            "namespace Consumers;\n\npublic static class Uses { public static object Make() => new Old.Selected(); }\n",
+            addTarget: false);
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(workspace.WorkspaceId, sourcePath,
+            "Selected", workspace.GetPath("AnimalsShared", "AnimalsShared.csproj"), null, CancellationToken.None,
+            preserveNamespace: true);
+
+        await AssertPreviewCompilesAsync(preview);
+        CollectionAssert.AreEqual(new[] { "net10.0" }, WorkspaceManager.GetStatus(workspace.WorkspaceId).Projects
+            .Single(p => p.Name == "SampleLib").TargetFrameworks.ToArray());
+    }
+
+    [TestMethod]
     public async Task Move_Type_To_Project_Preview_Refuses_Linked_Copies_That_Hold_Different_Text()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
