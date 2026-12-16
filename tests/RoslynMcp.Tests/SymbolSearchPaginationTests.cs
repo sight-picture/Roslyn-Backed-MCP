@@ -548,6 +548,107 @@ public sealed class SymbolSearchPaginationTests : SharedWorkspaceTestBase
         Assert.AreEqual(0, unknown.Count, "An unknown project filter must return an empty result.");
     }
 
+    [TestMethod]
+    [DataRow("Twin")]
+    [DataRow("Dup.Twin")]
+    public async Task SymbolSearch_SameDisplayInTwoAssemblies_ReturnsBoth(string query)
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildTwinSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", query, null, null, null, 50, CancellationToken.None);
+
+        CollectionAssert.AreEquivalent(new[] { "A", "B" },
+            results.Where(s => s.Name == "Twin").Select(s => s.Project).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("Twin", "Twin")]
+    [DataRow("Dup", "Dup")]
+    public async Task SymbolSearch_SameSymbolOrSharedNamespace_SurfacesOnce(string query, string name)
+    {
+        using var workspace = new AdhocWorkspace();
+        var solution = BuildTwinSolution(workspace);
+        var manager = BuildLinkedManager(solution);
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        // A type is seen by both passes of one project; a namespace is declared by both projects.
+        var results = await service.SearchSymbolsAsync(
+            "linked", query, name == "Twin" ? "A" : null, null, null, 50, CancellationToken.None);
+
+        Assert.AreEqual(1, results.Count(s => s.Name == name));
+    }
+
+    [TestMethod]
+    public async Task SymbolSearch_LinkedFile_UnfilteredReturnsOneEntryPerDeclaringAssembly()
+    {
+        using var workspace = new AdhocWorkspace();
+        var manager = BuildLinkedManager(BuildLinkedSolution(workspace));
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", "Shared", null, null, null, 50, CancellationToken.None);
+
+        CollectionAssert.AreEquivalent(new[] { "A", "B" },
+            results.Where(s => s.Name == "Shared").Select(s => s.Project).ToArray());
+    }
+
+    [TestMethod]
+    public async Task SymbolSearch_SameMetadataDisplayInDifferentReferenceAssemblies_SurfacesOnce()
+    {
+        // Mixed target frameworks: each project sees the "same" library type through a reference
+        // assembly with a different name (netstandard vs System.Runtime).
+        using var workspace = new AdhocWorkspace();
+        var solution = BuildTwinSolution(workspace);
+        foreach (var (projectName, assemblyName) in new[] { ("A", "Facade.One"), ("B", "Facade.Two") })
+        {
+            var projectId = solution.Projects.Single(p => p.Name == projectName).Id;
+            solution = solution.AddMetadataReference(projectId, EmitReference(assemblyName));
+        }
+        var manager = BuildLinkedManager(solution);
+        using var cache = new CompilationCache(manager);
+        var service = BuildLinkedService(manager, cache);
+
+        var results = await service.SearchSymbolsAsync("linked", "Facade.Widget", null, null, null, 50, CancellationToken.None);
+
+        Assert.AreEqual(1, results.Count(s => s.Name == "Widget"));
+    }
+
+    private static MetadataReference EmitReference(string assemblyName)
+    {
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            [CSharpSyntaxTree.ParseText("namespace Facade { public class Widget { } }")],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var stream = new MemoryStream();
+        Assert.IsTrue(compilation.Emit(stream).Success);
+        return MetadataReference.CreateFromImage(stream.ToArray());
+    }
+
+    private static Solution BuildTwinSolution(AdhocWorkspace workspace)
+    {
+        var references = new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) };
+        var solution = workspace.CurrentSolution;
+        foreach (var name in new[] { "A", "B" })
+        {
+            var id = ProjectId.CreateNewId(name);
+            solution = solution
+                .AddProject(ProjectInfo.Create(
+                    id, VersionStamp.Create(), name, name, LanguageNames.CSharp,
+                    metadataReferences: references,
+                    compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)))
+                .AddDocument(DocumentId.CreateNewId(id), "Twin.cs",
+                    SourceText.From("namespace Dup { public class Twin { } }"),
+                    filePath: Path.Combine(Path.GetTempPath(), "symbol-search-twin", name, "Twin.cs"));
+        }
+
+        return solution;
+    }
+
     private static Solution BuildLinkedSolution(AdhocWorkspace workspace)
     {
         var sharedPath = Path.Combine(Path.GetTempPath(), "symbol-search-linked", "Shared.cs");
