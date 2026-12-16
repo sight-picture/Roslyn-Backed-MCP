@@ -13,83 +13,80 @@ using RoslynMcp.Roslyn.Services;
 namespace RoslynMcp.Tests.Services;
 
 /// <summary>
-/// Direct unit tests for <see cref="GatedCommandExecutor"/>'s per-workspace gate lifecycle
-/// (<c>workspace-infra-resource-cleanup-hygiene</c>). The executor is an <c>AddSingleton</c>, so
-/// without pruning its <c>_workspaceCommandGates</c> dictionary would accumulate one
-/// <see cref="SemaphoreSlim"/> per distinct workspaceId for the process lifetime. These tests
-/// prove the gate is removed when the workspace's <see cref="IWorkspaceManager.WorkspaceClosed"/>
-/// event fires (explicit close AND LRU eviction both raise it), keeping the dictionary bounded.
+/// Direct unit tests for <see cref="GatedCommandExecutor"/>'s per-workspace gate lifecycle. The executor
+/// is an <c>AddSingleton</c>, so its <c>_workspaceCommandGates</c> dictionary must hold a gate only while
+/// a caller holds a lease on it: one gate serializes every overlapping caller, and the last release
+/// removes it. That keeps the dictionary bounded and leaves nothing behind for a closed workspace.
 /// </summary>
 [TestClass]
 public sealed class GatedCommandExecutorTests
 {
     [TestMethod]
-    public async Task WorkspaceClosed_PrunesGate_AcrossRepeatedLoadCloseCycles()
+    public async Task ExecuteAsync_AfterTheWorkspaceClosed_LeavesNoGate()
     {
         var ws = new FakeWorkspaceManager();
-        var runner = new StubCommandRunner();
-        using var executor = new GatedCommandExecutor(ws, runner, NullLogger<GatedCommandExecutor>.Instance);
+        using var executor = new GatedCommandExecutor(ws, new StubCommandRunner(), NullLogger<GatedCommandExecutor>.Instance);
 
-        // Drive 5 distinct load→execute→close cycles. Without the WorkspaceClosed subscription
-        // the dictionary would grow to 5; with it, each close prunes its entry back to 0.
-        for (var i = 0; i < 5; i++)
-        {
-            var workspaceId = $"ws-{i}";
-            await executor.ExecuteAsync(
-                workspaceId, Path.Combine(Path.GetTempPath(), "Sample.sln"), new[] { "build" }, TimeSpan.FromMinutes(1), default);
+        // A caller that validated its plan before the close can still arrive here afterwards.
+        ws.RaiseWorkspaceClosed("late");
+        await executor.ExecuteAsync(
+            "late", Path.Combine(Path.GetTempPath(), "Sample.sln"), new[] { "build" }, TimeSpan.FromMinutes(1), default);
 
-            Assert.AreEqual(1, GetGateCount(executor),
-                "A gate is created lazily on ExecuteAsync for the active workspace.");
-
-            ws.RaiseWorkspaceClosed(workspaceId);
-
-            Assert.AreEqual(0, GetGateCount(executor),
-                "Closing the workspace must prune its command gate so the dictionary stays bounded.");
-        }
-    }
-
-    [TestMethod]
-    public async Task WorkspaceClosed_RemovesOnlyClosedWorkspaceGate()
-    {
-        var ws = new FakeWorkspaceManager();
-        var runner = new StubCommandRunner();
-        using var executor = new GatedCommandExecutor(ws, runner, NullLogger<GatedCommandExecutor>.Instance);
-
-        await executor.ExecuteAsync("ws-a", Path.Combine(Path.GetTempPath(), "A.sln"), new[] { "build" }, TimeSpan.FromMinutes(1), default);
-        await executor.ExecuteAsync("ws-b", Path.Combine(Path.GetTempPath(), "B.sln"), new[] { "build" }, TimeSpan.FromMinutes(1), default);
-        Assert.AreEqual(2, GetGateCount(executor));
-
-        ws.RaiseWorkspaceClosed("ws-a");
-
-        Assert.AreEqual(1, GetGateCount(executor), "Only the closed workspace's gate is removed.");
-        Assert.IsTrue(GateContains(executor, "ws-b"), "The still-open workspace's gate is retained.");
-        Assert.IsFalse(GateContains(executor, "ws-a"), "The closed workspace's gate is gone.");
-    }
-
-    [TestMethod]
-    public void WorkspaceClosed_ForUnknownWorkspace_IsNoOp()
-    {
-        var ws = new FakeWorkspaceManager();
-        var runner = new StubCommandRunner();
-        using var executor = new GatedCommandExecutor(ws, runner, NullLogger<GatedCommandExecutor>.Instance);
-
-        // No gate was ever created; a close for an unseen id must not throw.
-        ws.RaiseWorkspaceClosed("never-seen");
         Assert.AreEqual(0, GetGateCount(executor));
     }
 
     [TestMethod]
-    public async Task Dispose_UnsubscribesFromWorkspaceClosed()
+    public async Task ExecuteAsync_OverlappingCallers_ShareOneGateUntilTheLastRelease()
+    {
+        var runner = new SteppedCommandRunner();
+        using var executor = new GatedCommandExecutor(
+            new FakeWorkspaceManager(), runner, NullLogger<GatedCommandExecutor>.Instance, globalLimit: 2);
+        var target = Path.Combine(TestFixtureFileSystem.FindRepositoryRoot(), "RoslynMcp.slnx");
+        var budget = TimeSpan.FromSeconds(30);
+        Task<CommandExecutionDto> Run() => executor.ExecuteAsync("workspace", target, ["build"], budget, CancellationToken.None);
+
+        var first = Run();
+        await runner.NextEntryAsync();
+        var second = Run();
+        runner.Release(0);
+        await first;
+        await runner.NextEntryAsync();
+
+        // The first caller's lease is gone; the second still runs, so the third must queue behind it.
+        var third = Run();
+        Assert.AreEqual(2, runner.Started, "The third caller must not start while the second is running.");
+        Assert.AreEqual(1, GetGateCount(executor));
+
+        runner.Release(1);
+        await second;
+        await runner.NextEntryAsync();
+        runner.Release(2);
+        await third;
+        Assert.AreEqual(0, GetGateCount(executor));
+    }
+
+    [TestMethod]
+    public async Task ExecuteAsync_CloseDuringCommand_KeepsALaterCallerSerialized()
     {
         var ws = new FakeWorkspaceManager();
-        var runner = new StubCommandRunner();
-        var executor = new GatedCommandExecutor(ws, runner, NullLogger<GatedCommandExecutor>.Instance);
+        var runner = new SteppedCommandRunner();
+        using var executor = new GatedCommandExecutor(
+            ws, runner, NullLogger<GatedCommandExecutor>.Instance, globalLimit: 2);
+        var target = Path.Combine(TestFixtureFileSystem.FindRepositoryRoot(), "RoslynMcp.slnx");
+        var budget = TimeSpan.FromSeconds(30);
+        Task<CommandExecutionDto> Run() => executor.ExecuteAsync("workspace", target, ["build"], budget, CancellationToken.None);
 
-        await executor.ExecuteAsync("ws-x", Path.Combine(Path.GetTempPath(), "X.sln"), new[] { "build" }, TimeSpan.FromMinutes(1), default);
-        executor.Dispose();
+        var running = Run();
+        await runner.NextEntryAsync();
+        ws.RaiseWorkspaceClosed("workspace");
+        var later = Run();
+        Assert.AreEqual(1, runner.Started, "A close must not drop a gate that is still leased.");
 
-        Assert.AreEqual(0, ws.WorkspaceClosedSubscriberCount);
-        ws.RaiseWorkspaceClosed("ws-x");
+        runner.Release(0);
+        await running;
+        await runner.NextEntryAsync();
+        runner.Release(1);
+        await later;
         Assert.AreEqual(0, GetGateCount(executor));
     }
 
@@ -206,6 +203,7 @@ public sealed class GatedCommandExecutorTests
                     CancellationToken.None));
 
             StringAssert.Contains(exception.Message, "including queue wait");
+            Assert.AreEqual(0, GetGateCount(executor), "A caller that times out still returns its lease.");
 
             // gate-timeout-exception-drops-inner-oce: the reclassification must carry the original
             // OperationCanceledException so cancellation provenance (which token fired, original
@@ -265,9 +263,6 @@ public sealed class GatedCommandExecutorTests
     private static int GetGateCount(GatedCommandExecutor executor)
         => ((ICollection)GetGateDictionary(executor)).Count;
 
-    private static bool GateContains(GatedCommandExecutor executor, string workspaceId)
-        => ((IDictionary)GetGateDictionary(executor)).Contains(workspaceId);
-
     private static object GetGateDictionary(GatedCommandExecutor executor)
     {
         // _workspaceCommandGates is private (InternalsVisibleTo does not reach it), so read it via
@@ -325,6 +320,38 @@ public sealed class GatedCommandExecutorTests
         }
     }
 
+    /// <summary>Holds every invocation until the test releases it by its start order.</summary>
+    private sealed class SteppedCommandRunner : IDotnetCommandRunner
+    {
+        private readonly List<TaskCompletionSource> _releases = [];
+        private readonly SemaphoreSlim _entries = new(0);
+
+        public int Started
+        {
+            get { lock (_releases) return _releases.Count; }
+        }
+
+        public async Task NextEntryAsync() =>
+            Assert.IsTrue(await _entries.WaitAsync(TimeSpan.FromSeconds(10)), "No command started.");
+
+        public void Release(int index)
+        {
+            lock (_releases) _releases[index].SetResult();
+        }
+
+        public async Task<CommandExecutionDto> RunAsync(
+            string workingDirectory, string targetPath, IReadOnlyList<string> arguments,
+            IReadOnlyList<EarlyKillPattern>? earlyKillPatterns, CancellationToken ct)
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_releases) _releases.Add(release);
+            _entries.Release();
+            await release.Task.WaitAsync(ct);
+            return new CommandExecutionDto(
+                "dotnet", arguments, workingDirectory, targetPath, 0, true, 1, string.Empty, string.Empty);
+        }
+    }
+
     private sealed class PowerShellRunner : IDotnetCommandRunner
     {
         private readonly IDotnetCommandRunner _runner = new DotnetCommandRunner();
@@ -345,8 +372,6 @@ public sealed class GatedCommandExecutorTests
     {
         public event Action<string>? WorkspaceClosed;
         public event Action<string>? WorkspaceReloaded;
-
-        public int WorkspaceClosedSubscriberCount => WorkspaceClosed?.GetInvocationList().Length ?? 0;
 
         public void RaiseWorkspaceClosed(string workspaceId) => WorkspaceClosed?.Invoke(workspaceId);
         public void RaiseWorkspaceReloaded(string workspaceId) => WorkspaceReloaded?.Invoke(workspaceId);

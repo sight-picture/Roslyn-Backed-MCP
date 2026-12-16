@@ -40,6 +40,9 @@ public sealed class DiRegistrationService : IDiRegistrationService
 
     private sealed record DiCacheEntry(int Version, ConcurrentDictionary<string, ScanSnapshot> ByFilter);
 
+    /// <summary>Number of workspaces with a live scan-cache bucket. Test observation seam.</summary>
+    internal int CachedWorkspaceCount => _scanCache.Count;
+
     /// <summary>
     /// Per-filter cache snapshot. <see cref="Raw"/> is the full scan (Add* + TryAdd*).
     /// <see cref="LegacyView"/> is the <c>Add*</c>-only projection returned by
@@ -167,6 +170,13 @@ public sealed class DiRegistrationService : IDiRegistrationService
             (_, existing) => existing.Version == version
                 ? existing
                 : new DiCacheEntry(version, new ConcurrentDictionary<string, ScanSnapshot>(StringComparer.OrdinalIgnoreCase)));
+
+        // A close can land after the version read. The manager stops containing the id before it raises
+        // WorkspaceClosed, so checking after the publish leaves no interleaving that keeps the bucket.
+        if (!_workspace.ContainsWorkspace(workspaceId))
+        {
+            _scanCache.TryRemove(new KeyValuePair<string, DiCacheEntry>(workspaceId, entry));
+        }
 
         if (entry.ByFilter.TryGetValue(key, out var cached))
         {

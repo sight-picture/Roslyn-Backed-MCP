@@ -11,11 +11,41 @@ public sealed class PostApplySymbolResolver : IPostApplySymbolResolver
 {
     private readonly ConcurrentDictionary<string, PostApplyRenameHint> _hints = new(StringComparer.Ordinal);
 
+    private readonly IWorkspaceManager _workspaceManager;
+
+    public PostApplySymbolResolver(IWorkspaceManager workspaceManager)
+    {
+        _workspaceManager = workspaceManager;
+        _workspaceManager.WorkspaceClosed += DropWorkspaceHints;
+    }
+
+    /// <summary>Number of unconsumed rename hints. Test observation seam.</summary>
+    internal int PendingHintCount => _hints.Count;
+
+    /// <inheritdoc />
     public void RegisterRename(string previewToken, PostApplyRenameHint hint)
-        => _hints[previewToken] = hint;
+    {
+        _hints[previewToken] = hint;
+        // Checked after the store: a close that lands first is seen here, a later one by the event.
+        if (!_workspaceManager.ContainsWorkspace(hint.WorkspaceId))
+        {
+            _hints.TryRemove(new KeyValuePair<string, PostApplyRenameHint>(previewToken, hint));
+        }
+    }
 
     public void Invalidate(string previewToken)
         => _hints.TryRemove(previewToken, out _);
+
+    private void DropWorkspaceHints(string workspaceId)
+    {
+        foreach (var pair in _hints)
+        {
+            if (string.Equals(pair.Value.WorkspaceId, workspaceId, StringComparison.Ordinal))
+            {
+                _hints.TryRemove(pair);
+            }
+        }
+    }
 
     public async Task<SymbolDto?> ConsumeAsync(string previewToken, Solution appliedSolution, CancellationToken ct)
     {
