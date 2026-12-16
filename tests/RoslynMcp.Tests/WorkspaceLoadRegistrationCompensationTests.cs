@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -616,6 +617,86 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         CollectionAssert.AreEqual(new[] { id, id }, reloaded);
     }
 
+    [TestMethod]
+    public async Task ReloadAsync_ApplyThenPreSwapFailure_RaisesNoReloadEvent()
+    {
+        const string failureMessage = "Simulated pre-swap load failure";
+        // TryApplyChanges writes to disk, so this test never touches the checked-in sample.
+        var solutionPath = TestFixtureFileSystem.CreateSampleSolutionCopy(
+            TestFixtureFileSystem.FindRepositoryRoot(), _sampleSolutionPath);
+        try
+        {
+            using var watcher = new ScriptedWatcher();
+            var loader = new MidLoadHookLoader();
+            using var manager = CreateManager(watcher, cap: 1, loader: loader);
+            var reloaded = new List<string>();
+            manager.WorkspaceReloaded += reloaded.Add;
+            var id = (await manager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+            var before = manager.GetCurrentSolution(id);
+            var document = before.Projects.SelectMany(project => project.Documents).First(candidate => candidate.Name == "Dog.cs");
+            var text = await document.GetTextAsync(CancellationToken.None);
+            var changed = before.WithDocumentText(document.Id, SourceText.From(text + "// applied mid-reload\n", text.Encoding));
+            var versionBefore = manager.GetCurrentVersion(id);
+            var applied = false;
+            var versionAfterApply = versionBefore;
+            loader.OnLoaded = () =>
+            {
+                applied = manager.TryApplyChanges(id, changed);
+                versionAfterApply = manager.GetCurrentVersion(id);
+                throw new InvalidOperationException(failureMessage);
+            };
+
+            var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => manager.ReloadAsync(id, CancellationToken.None));
+
+            Assert.AreEqual(failureMessage, thrown.Message);
+            Assert.IsTrue(applied, "Precondition: the apply must commit while the reload is inside the loader.");
+            Assert.IsTrue(versionAfterApply > versionBefore, "Precondition: the apply must bump the version.");
+            Assert.IsEmpty(reloaded, "A reload that never swapped must not announce a reload.");
+            Assert.AreSame(before.Workspace, manager.GetCurrentSolution(id).Workspace, "The prior workspace must stay live.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(Path.GetDirectoryName(solutionPath)!);
+        }
+    }
+
+    [TestMethod]
+    public async Task ReloadAsync_VersionRestoredDuringLoad_PostSwapThrow_StillRaisesReloadEvent()
+    {
+        using var watcher = new ScriptedWatcher();
+        var previews = new ThrowingInvalidationPreviewStore(new PreviewStore());
+        var loader = new MidLoadHookLoader();
+        using var manager = new WorkspaceManager(
+            NullLogger<WorkspaceManager>.Instance,
+            previews,
+            watcher,
+            new WorkspaceManagerOptions { MaxConcurrentWorkspaces = 1 },
+            cacheStore: null,
+            sessionLoader: loader,
+            ownsFileWatcher: false);
+        var reloaded = new List<string>();
+        manager.WorkspaceReloaded += reloaded.Add;
+        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
+        await manager.ReloadAsync(id, CancellationToken.None);
+        Assert.AreEqual(2, manager.GetCurrentVersion(id), "Precondition: one successful reload.");
+        reloaded.Clear();
+        var oldWorkspace = manager.GetCurrentSolution(id).Workspace;
+        loader.OnLoaded = () =>
+        {
+            manager.RestoreVersion(id, 1);
+            previews.ThrowOnInvalidate = true;
+        };
+
+        var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => manager.ReloadAsync(id, CancellationToken.None));
+
+        StringAssert.Contains(thrown.Message, ThrowingInvalidationPreviewStore.FailureMessage);
+        Assert.AreNotSame(oldWorkspace, manager.GetCurrentSolution(id).Workspace, "The swap must have committed.");
+        // One event from RestoreVersion, one from the committed swap.
+        CollectionAssert.AreEqual(new[] { id, id }, reloaded);
+    }
+
     /// <summary>
     /// reload-clearstale-swallows-midreload-watcher-event: the watcher flips ExternalEdit while the
     /// reload's load is reading disk. The load may have read the file before the edit, so the
@@ -777,7 +858,17 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
             if (hook is not null)
             {
                 Interlocked.Increment(ref _hookRuns);
-                hook();
+                try
+                {
+                    hook();
+                }
+                catch
+                {
+                    // The manager never receives a pair whose hook threw, so dispose it here.
+                    using var lease = loaded.Lease;
+                    loaded.Workspace.Dispose();
+                    throw;
+                }
             }
 
             return loaded;

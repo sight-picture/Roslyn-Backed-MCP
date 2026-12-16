@@ -524,7 +524,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         var slotTransferred = false;
         try
         {
-            await LoadIntoSessionAsync(session, fullPath, globalProperties, ct).ConfigureAwait(false);
+            await LoadIntoSessionAsync(session, fullPath, globalProperties, onSwapCommitted: static () => { }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             // Keep the post-load path check and publication in one lifecycle decision.
@@ -679,26 +679,29 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
     public async Task<WorkspaceStatusDto> ReloadAsync(string workspaceId, CancellationToken ct)
     {
         var session = GetRequiredSession(workspaceId);
-        var versionBeforeLoad = session.Version;
         // Captured BEFORE the load touches disk: an external edit made at or after this instant may
         // postdate the bytes the load reads, so it must outlive the post-load clear. Edits finished
         // earlier (including duplicate watcher events for them) are covered by the load.
         var loadStartUtc = DateTime.UtcNow;
+        var swapCommitted = false;
         try
         {
             await LoadIntoSessionAsync(session, session.LoadedPath ?? throw new InvalidOperationException(
                 $"Workspace '{workspaceId}' is not loaded."),
+                globalProperties: null,
+                onSwapCommitted: () => swapCommitted = true,
                 ct).ConfigureAwait(false);
         }
         catch
         {
-            // workspace-reload-swap-version-failure-ownership: a version bump proves the swap
-            // committed before the failure (post-swap preview invalidation threw). The session now
-            // serves the NEW workspace, so event-driven caches holding the retired solution must
-            // still be dropped. The exception still propagates and the stale clear is skipped, so a
-            // stale workspace stays stale and the next gated call reloads again. A pre-swap failure
-            // leaves the version untouched and the prior workspace live: nothing to announce.
-            if (session.Version != versionBeforeLoad)
+            // workspace-reload-swap-version-failure-ownership: this call's swap committed before the
+            // failure (post-swap preview invalidation threw). The session now serves the NEW
+            // workspace, so event-driven caches holding the retired solution must still be dropped.
+            // The exception still propagates and the stale clear is skipped, so a stale workspace
+            // stays stale and the next gated call reloads again. A pre-swap failure leaves the prior
+            // workspace live: nothing to announce. The version number cannot answer this:
+            // TryApplyChanges and RestoreVersion move it without LoadLock.
+            if (swapCommitted)
             {
                 RaiseWorkspaceReloaded(workspaceId);
             }
@@ -1464,13 +1467,11 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         }
     }
 
-    private Task LoadIntoSessionAsync(WorkspaceSession session, string path, CancellationToken ct)
-        => LoadIntoSessionAsync(session, path, globalProperties: null, ct);
-
     private async Task LoadIntoSessionAsync(
         WorkspaceSession session,
         string path,
         IDictionary<string, string>? globalProperties,
+        Action onSwapCommitted,
         CancellationToken ct)
     {
         await session.LoadLock.WaitAsync(ct).ConfigureAwait(false);
@@ -1607,6 +1608,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             // Ownership flips here: the session owns newWorkspace/newLease, the finally must
             // dispose the RETIRED pair. Everything fallible (invalidation, logging) stays below.
             swapped = true;
+            onSwapCommitted();
             // format-range-apply-preview-token-lifetime: drop only the tokens whose pinned
             // workspace-version range has been exceeded by this reload bump (default span = 1,
             // so a preview → single-reload → apply sequence inside the TTL window still
