@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,14 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// on the directories being walked.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Failures: an entry that cannot be opened, held, listed or deleted is recorded and the walk
+/// continues with every other entry. A directory that cannot be opened or held is never
+/// traversed, and a directory that keeps an entry is kept without a delete attempt. After the
+/// walk one failure is rethrown unchanged; several are reported as one
+/// <see cref="UnauthorizedAccessException"/> (when all are) or <see cref="IOException"/> whose
+/// message names them and whose inner <see cref="AggregateException"/> carries all of them.
+/// </para>
 /// <para>
 /// Windows: the walk is iterative and postorder over a depth-bounded stack of open handles. Every
 /// entry is opened with <c>FILE_FLAG_OPEN_REPARSE_POINT</c> (so a link is opened as the link, never
@@ -79,7 +88,7 @@ internal static class NoFollowDirectoryDeleter
     /// <summary>
     /// Deletes <paramref name="path"/> and everything beneath it. A reparse point at
     /// <paramref name="path"/> itself is removed as a link. No-op when the path does not exist.
-    /// Failures propagate to the caller's retry/log path.
+    /// Failures propagate to the caller's retry/log path after every other entry was tried.
     /// </summary>
     /// <param name="beforeEnumerate">
     /// Test seam: invoked with a directory's path after it is classified and held (Windows) and
@@ -102,11 +111,31 @@ internal static class NoFollowDirectoryDeleter
     {
         if (OperatingSystem.IsWindows())
         {
-            DeleteWindows(path, ct, beforeEnumerate, afterEnumerate, beforeMutate);
+            DeleteWindows(path, new DeletionLedger([]), ct, beforeEnumerate, afterEnumerate, beforeMutate);
         }
         else
         {
-            DeletePortable(path, ct, beforeEnumerate, afterEnumerate, beforeMutate);
+            DeletePortable(path, [], ct, beforeEnumerate, afterEnumerate, beforeMutate);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Delete"/> for a tree holding files that must outlive a partial delete.
+    /// </summary>
+    /// <param name="keepUntilLast">
+    /// Files relative to <paramref name="path"/>, built with <see cref="Path.Combine(string, string)"/>.
+    /// In every directory, the names that are or contain one of them are visited after all other
+    /// siblings, in list order. None of them is deleted once any failure has been recorded.
+    /// </param>
+    internal static void DeleteKeepingUntilLast(string path, IReadOnlyList<string> keepUntilLast, CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            DeleteWindows(path, new DeletionLedger(keepUntilLast), ct, null, null, null);
+        }
+        else
+        {
+            DeletePortable(path, keepUntilLast, ct, null, null, null);
         }
     }
 
@@ -150,36 +179,68 @@ internal static class NoFollowDirectoryDeleter
     [SupportedOSPlatform("windows")]
     private static void DeleteWindows(
         string path,
+        DeletionLedger ledger,
         CancellationToken ct,
         Action<string>? beforeEnumerate,
         Action<string>? afterEnumerate,
         Action<string>? beforeMutate)
     {
         var frames = new Stack<DirectoryFrame>();
+
+        void Visit(string display, string extended, string relative, DirectoryFrame? parent)
+        {
+            if (parent is not null && ledger.Retains(relative))
+            {
+                parent.KeepsEntries = true;
+                return;
+            }
+
+            try
+            {
+                VisitWindows(display, extended, relative, ledger, frames, beforeEnumerate, afterEnumerate, beforeMutate);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ledger.Record(ex);
+                if (parent is not null) parent.KeepsEntries = true;
+            }
+        }
+
         try
         {
-            VisitWindows(path, ToExtendedPath(path), frames, beforeEnumerate, afterEnumerate, beforeMutate);
+            Visit(path, ToExtendedPath(path), string.Empty, parent: null);
             while (frames.TryPeek(out var frame))
             {
                 ct.ThrowIfCancellationRequested();
                 if (frame.Next < frame.Names.Length)
                 {
                     var name = frame.Names[frame.Next++];
-                    VisitWindows(
+                    Visit(
                         Path.Combine(frame.Path, name),
                         AppendName(frame.ExtendedPath, name),
-                        frames,
-                        beforeEnumerate,
-                        afterEnumerate,
-                        beforeMutate);
+                        Path.Combine(frame.RelativePath, name),
+                        frame);
                     continue;
                 }
 
                 frames.Pop();
                 try
                 {
-                    beforeMutate?.Invoke(frame.Path);
-                    DeleteByHandle(frame.Handle, frame.Path, frame.ExtendedPath);
+                    if (!frame.KeepsEntries)
+                    {
+                        try
+                        {
+                            beforeMutate?.Invoke(frame.Path);
+                            DeleteByHandle(frame.Handle, frame.Path, frame.ExtendedPath);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            ledger.Record(ex);
+                            frame.KeepsEntries = true;
+                        }
+                    }
+
+                    if (frame.KeepsEntries && frames.TryPeek(out var parent)) parent.KeepsEntries = true;
                 }
                 finally
                 {
@@ -194,12 +255,16 @@ internal static class NoFollowDirectoryDeleter
                 open.Handle.Dispose();
             }
         }
+
+        ledger.ThrowIfAny(path);
     }
 
     [SupportedOSPlatform("windows")]
     private static void VisitWindows(
         string display,
         string extended,
+        string relative,
+        DeletionLedger ledger,
         Stack<DirectoryFrame> frames,
         Action<string>? beforeEnumerate,
         Action<string>? afterEnumerate,
@@ -285,7 +350,7 @@ internal static class NoFollowDirectoryDeleter
             }
 
             afterEnumerate?.Invoke(display);
-            frames.Push(new DirectoryFrame(display, extended, handle, names.ToArray()));
+            frames.Push(new DirectoryFrame(display, extended, relative, handle, ledger.Order(relative, names)));
             retained = true;
         }
         finally
@@ -397,8 +462,9 @@ internal static class NoFollowDirectoryDeleter
             : new IOException(message, inner);
     }
 
-    private static void DeletePortable(
+    internal static void DeletePortable(
         string path,
+        IReadOnlyList<string> keepUntilLast,
         CancellationToken ct,
         Action<string>? beforeEnumerate,
         Action<string>? afterEnumerate,
@@ -414,46 +480,135 @@ internal static class NoFollowDirectoryDeleter
         }
 
         // One physical level at a time, postorder; reparse points are removed as links.
-        var pending = new Stack<(string Path, bool Enumerated)>();
-        pending.Push((path, false));
+        var ledger = new DeletionLedger(keepUntilLast);
+        var pending = new Stack<PortableEntry>();
+        pending.Push(new PortableEntry(path, string.Empty, null));
         while (pending.TryPop(out var current))
         {
             ct.ThrowIfCancellationRequested();
-            var attributes = File.GetAttributes(current.Path);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            if (current.KeepsEntries || (current.Parent is not null && ledger.Retains(current.RelativePath)))
             {
-                beforeMutate?.Invoke(current.Path);
-                if ((attributes & FileAttributes.Directory) != 0) Directory.Delete(current.Path);
-                else File.Delete(current.Path);
+                if (current.Parent is not null) current.Parent.KeepsEntries = true;
+                continue;
             }
-            else if ((attributes & FileAttributes.Directory) == 0 || current.Enumerated)
-            {
-                beforeMutate?.Invoke(current.Path);
-                if ((attributes & FileAttributes.ReadOnly) != 0)
-                {
-                    File.SetAttributes(current.Path, attributes & ~FileAttributes.ReadOnly);
-                }
 
-                if ((attributes & FileAttributes.Directory) == 0) File.Delete(current.Path);
-                else Directory.Delete(current.Path);
-            }
-            else
+            try
             {
-                pending.Push((current.Path, true));
-                beforeEnumerate?.Invoke(current.Path);
-                var children = Directory.GetFileSystemEntries(current.Path);
-                afterEnumerate?.Invoke(current.Path);
-                foreach (var child in children)
+                var attributes = File.GetAttributes(current.Path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
                 {
-                    pending.Push((child, false));
+                    beforeMutate?.Invoke(current.Path);
+                    if ((attributes & FileAttributes.Directory) != 0) Directory.Delete(current.Path);
+                    else File.Delete(current.Path);
+                }
+                else if ((attributes & FileAttributes.Directory) == 0 || current.Enumerated)
+                {
+                    beforeMutate?.Invoke(current.Path);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(current.Path, attributes & ~FileAttributes.ReadOnly);
+                    }
+
+                    if ((attributes & FileAttributes.Directory) == 0) File.Delete(current.Path);
+                    else Directory.Delete(current.Path);
+                }
+                else
+                {
+                    beforeEnumerate?.Invoke(current.Path);
+                    var names = ledger.Order(
+                        current.RelativePath,
+                        Directory.GetFileSystemEntries(current.Path).Select(child => Path.GetFileName(child)));
+                    afterEnumerate?.Invoke(current.Path);
+
+                    // Queued only once the listing succeeded, so a directory that cannot be listed
+                    // leaves no postorder entry behind.
+                    current.Enumerated = true;
+                    pending.Push(current);
+                    for (var i = names.Length - 1; i >= 0; i--)
+                    {
+                        pending.Push(new PortableEntry(
+                            Path.Combine(current.Path, names[i]),
+                            Path.Combine(current.RelativePath, names[i]),
+                            current));
+                    }
                 }
             }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Already gone (a concurrent cleanup): nothing to delete.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ledger.Record(ex);
+                if (current.Parent is not null) current.Parent.KeepsEntries = true;
+            }
+        }
+
+        ledger.ThrowIfAny(path);
+    }
+
+    /// <summary>The failures of one walk, and the files it retains once there is one.</summary>
+    private sealed class DeletionLedger(IReadOnlyList<string> keepUntilLast)
+    {
+        private const int ListedFailures = 10;
+        private readonly List<Exception> _failures = [];
+
+        public void Record(Exception failure) => _failures.Add(failure);
+
+        public bool Retains(string relativePath) =>
+            _failures.Count > 0 && keepUntilLast.Contains(relativePath, FileSystemPath.Comparer);
+
+        /// <summary>Stable order: unlisted names first, then the listed ones in list order.</summary>
+        public string[] Order(string relativeDirectory, IEnumerable<string> names) =>
+            [.. names.OrderBy(name => Rank(Path.Combine(relativeDirectory, name)))];
+
+        public void ThrowIfAny(string root)
+        {
+            if (_failures.Count == 0) return;
+            if (_failures.Count == 1) ExceptionDispatchInfo.Capture(_failures[0]).Throw();
+
+            var message = $"Could not delete {_failures.Count} entries under '{root}' without following links: " +
+                          string.Join(" ", _failures.Take(ListedFailures).Select(failure => failure.Message));
+            if (_failures.Count > ListedFailures) message += $" ({_failures.Count - ListedFailures} more not listed.)";
+
+            var inner = new AggregateException(_failures);
+            throw _failures.TrueForAll(failure => failure is UnauthorizedAccessException)
+                ? new UnauthorizedAccessException(message, inner)
+                : new IOException(message, inner);
+        }
+
+        private int Rank(string relativePath)
+        {
+            for (var i = 0; i < keepUntilLast.Count; i++)
+            {
+                var listed = keepUntilLast[i];
+                if (FileSystemPath.Comparer.Equals(listed, relativePath) ||
+                    (listed.Length > relativePath.Length &&
+                     listed[relativePath.Length] == Path.DirectorySeparatorChar &&
+                     FileSystemPath.Comparer.Equals(listed[..relativePath.Length], relativePath)))
+                {
+                    return i + 1;
+                }
+            }
+
+            return 0;
         }
     }
 
-    private sealed record DirectoryFrame(string Path, string ExtendedPath, SafeFileHandle Handle, string[] Names)
+    private sealed class PortableEntry(string path, string relativePath, PortableEntry? parent)
+    {
+        public string Path { get; } = path;
+        public string RelativePath { get; } = relativePath;
+        public PortableEntry? Parent { get; } = parent;
+        public bool Enumerated { get; set; }
+        public bool KeepsEntries { get; set; }
+    }
+
+    private sealed record DirectoryFrame(
+        string Path, string ExtendedPath, string RelativePath, SafeFileHandle Handle, string[] Names)
     {
         public int Next { get; set; }
+        public bool KeepsEntries { get; set; }
     }
 
     [StructLayout(LayoutKind.Sequential)]

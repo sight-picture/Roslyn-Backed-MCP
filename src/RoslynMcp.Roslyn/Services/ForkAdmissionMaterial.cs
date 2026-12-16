@@ -13,13 +13,26 @@ internal static class ForkAdmissionMaterial
     internal const string ExecutionProperty = "RoslynMcpForkExecutionRoot";
     internal const string DeadlineProperty = "RoslynMcpForkDeadlineUtc";
     internal sealed record Configuration(int Schema, string SourceRoot, string ForkRoot, string GuardTargetsPath, string TaskAssemblyPath);
+    private const string TaskDirectoryName = "tasks";
+    internal const string ConfigurationFileName = "config.json";
+    private const string GuardTargetsFileName = "guard.targets";
+
+    /// <summary>
+    /// Fork-relative files <see cref="Read"/> requires, in the order a fork delete removes them.
+    /// </summary>
+    internal static IReadOnlyList<string> OwnershipEvidence { get; } =
+    [
+        Path.Combine(DirectoryName, TaskDirectoryName, Path.GetFileName(typeof(ForkAdmissionMaterial).Assembly.Location)),
+        Path.Combine(DirectoryName, ConfigurationFileName),
+        Path.Combine(DirectoryName, GuardTargetsFileName),
+    ];
 
     internal static Configuration Install(string sourceRoot, string forkRoot, IEnumerable<string> inventory, CancellationToken ct)
     {
         var source = PhysicalPathResolver.Resolve(sourceRoot);
         var fork = PhysicalPathResolver.Resolve(forkRoot);
         var material = Path.Combine(fork, DirectoryName);
-        var taskDirectory = Path.Combine(material, "tasks");
+        var taskDirectory = Path.Combine(material, TaskDirectoryName);
         Directory.CreateDirectory(taskDirectory);
         var assembly = typeof(ForkAdmissionMaterial).Assembly;
         var assemblyDirectory = Path.GetDirectoryName(assembly.Location)
@@ -31,9 +44,9 @@ internal static class ForkAdmissionMaterial
             ct.ThrowIfCancellationRequested();
             File.Copy(dependency, Path.Combine(taskDirectory, Path.GetFileName(dependency)), overwrite: false);
         }
-        var config = new Configuration(1, source, fork, Path.Combine(material, "guard.targets"),
+        var config = new Configuration(1, source, fork, Path.Combine(material, GuardTargetsFileName),
             Path.Combine(taskDirectory, Path.GetFileName(assembly.Location)));
-        var configPath = Path.Combine(material, "config.json");
+        var configPath = Path.Combine(material, ConfigurationFileName);
         File.WriteAllText(configPath, JsonSerializer.Serialize(config));
         using var resource = assembly.GetManifestResourceStream("RoslynMcp.Roslyn.Services.ForkAdmission.targets")
             ?? throw InvalidOperationErrors.Internal("The installed fork admission target resource is missing.");
@@ -72,10 +85,10 @@ internal static class ForkAdmissionMaterial
     internal static Configuration? ReadOwnedAtDirectory(string directory)
     {
         var physical = PhysicalPathResolver.Resolve(directory);
-        var configPath = Path.Combine(physical, DirectoryName, "config.json");
+        var configPath = Path.Combine(physical, DirectoryName, ConfigurationFileName);
         if (!File.Exists(configPath))
         {
-            var guard = Path.Combine(physical, DirectoryName, "guard.targets");
+            var guard = Path.Combine(physical, DirectoryName, GuardTargetsFileName);
             if (!File.Exists(guard)) return null;
             var text = File.ReadAllText(guard);
             if (!text.Contains("<RoslynMcpForkConfig>", StringComparison.Ordinal) ||
@@ -215,7 +228,7 @@ internal sealed class ForkAdmissionExecution : IWorkspaceAdmissionLifetime
             // Expiry may have won after Find. Validate again while deletion is excluded;
             // never recreate directories from a stale configuration snapshot.
             ForkAdmissionMaterial.RevalidateContainingOwned(configuration.ForkRoot, ancestry);
-            var current = ForkAdmissionMaterial.Read(Path.Combine(configuration.ForkRoot, ForkAdmissionMaterial.DirectoryName, "config.json"));
+            var current = ForkAdmissionMaterial.Read(Path.Combine(configuration.ForkRoot, ForkAdmissionMaterial.DirectoryName, ForkAdmissionMaterial.ConfigurationFileName));
             if (current != configuration)
                 throw InvalidOperationErrors.Internal("The retained fork admission configuration changed before invocation.");
             root = Path.Combine(configuration.ForkRoot, ForkAdmissionMaterial.DirectoryName, "executions", Guid.NewGuid().ToString("N"));

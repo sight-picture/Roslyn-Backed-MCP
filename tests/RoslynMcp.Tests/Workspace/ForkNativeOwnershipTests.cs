@@ -78,6 +78,52 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
     }
 
     [TestMethod]
+    [DataRow("payload")]
+    [DataRow("task-dependency")]
+    [DataRow("root")]
+    public void ExpiredForkSweep_PartialDelete_KeepsOwnershipEvidenceUntilARetrySucceeds(string locked)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Share-mode locks and directory holds are Windows file-system behaviors.");
+            return;
+        }
+
+        using var fixture = new NativeFixture(false);
+        var forks = Path.Combine(fixture.Root, "forks");
+        var fork = Path.Combine(forks, "20000101T000000000Z-locked");
+        Directory.CreateDirectory(fork);
+        var project = Path.Combine(fork, "Entry.csproj");
+        fixture.WriteProject(project, string.Empty);
+        var config = ForkAdmissionMaterial.Install(fixture.Source, fork, [project], CancellationToken.None);
+        // Sorts after the marker directory, so an in-name-order walk reaches it last.
+        var payload = Path.Combine(fork, "zzz.txt");
+        File.WriteAllText(payload, "payload");
+        var dependency = Directory.GetFiles(Path.GetDirectoryName(config.TaskAssemblyPath)!, "*.dll")
+            .First(path => !FileSystemPath.Comparer.Equals(path, config.TaskAssemblyPath));
+        var configPath = Path.Combine(fork, ForkAdmissionMaterial.DirectoryName, "config.json");
+
+        using (IDisposable hold = locked switch
+        {
+            "payload" => new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.None),
+            "task-dependency" => new FileStream(dependency, FileMode.Open, FileAccess.Read, FileShare.None),
+            _ => NoFollowDirectoryDeleter.TryHoldOwnedDirectory(fork, null)!,
+        })
+        {
+            WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
+
+            Assert.IsTrue(File.Exists(configPath), "The configuration must outlive a partial delete.");
+            Assert.IsTrue(File.Exists(config.GuardTargetsPath), "The guard must outlive a partial delete.");
+            Assert.IsTrue(File.Exists(config.TaskAssemblyPath), "The task assembly must outlive a partial delete.");
+            Assert.AreEqual(config, ForkAdmissionMaterial.ReadOwnedAtDirectory(fork));
+            if (locked == "root") Assert.IsTrue(File.Exists(payload), "A held root is never traversed.");
+        }
+
+        WorkspaceForkApplyService.SweepExpiredForks(forks, 1, DateTimeOffset.UtcNow, WorkspaceManager.TryReserveForkStorageDeletion);
+        Assert.IsFalse(Directory.Exists(fork), "A later sweep must still recognize and collect the fork.");
+    }
+
+    [TestMethod]
     [DataRow("valid")]
     [DataRow("valid-long-root")]
     [DataRow("missing-guard")]

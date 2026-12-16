@@ -1021,7 +1021,9 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
             return;
         }
 
-        NoFollowDirectoryDeleter.Delete(path, ct);
+        // Expiry only retries a fork it still recognizes as owned, so the admission evidence
+        // outlives every other entry of a partial delete.
+        NoFollowDirectoryDeleter.DeleteKeepingUntilLast(path, ForkAdmissionMaterial.OwnershipEvidence, ct);
     }
 
     private sealed record ForkValidationState(
