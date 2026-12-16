@@ -83,15 +83,20 @@ internal static class UsingDirectiveSynthesizer
     {
         var required = emittedMembers.SelectMany(member => member.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>())
             .Concat(emittedUsings.SelectMany(directive => directive.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>()))
-            .Select(name => name.Alias.Identifier.ValueText)
-            .Where(name => name != "global")
-            .Distinct(StringComparer.Ordinal);
-        var visible = typeDeclaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Select(name => name.Alias.Identifier.ValueText);
+        return SyntaxFactory.List(SelectVisibleExternAliases(sourceRoot, typeDeclaration, required)
+            .Select(directive => directive.WithoutTrivia()));
+    }
+
+    /// <summary>The extern directive each alias name resolves to at a declaration; other names select nothing.</summary>
+    public static IEnumerable<ExternAliasDirectiveSyntax> SelectVisibleExternAliases(
+        CompilationUnitSyntax sourceRoot, SyntaxNode declaration, IEnumerable<string> aliasNames)
+    {
+        var visible = declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
             .SelectMany(scope => scope.Externs).Concat(sourceRoot.Externs).ToArray(); // Nearest scope first.
-        return SyntaxFactory.List(required
+        return aliasNames.Distinct(StringComparer.Ordinal)
             .Select(name => visible.FirstOrDefault(directive => directive.Identifier.ValueText == name))
-            .Where(directive => directive is not null)
-            .Select(directive => directive!.WithoutTrivia()));
+            .OfType<ExternAliasDirectiveSyntax>();
     }
 
     public static async Task<IReadOnlyCollection<string>> GetProjectGlobalPlainNamespacesAsync(
