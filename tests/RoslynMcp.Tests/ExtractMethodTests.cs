@@ -423,6 +423,15 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     // Constraint gate: `class?` does not license widening; `T v` stays.
     [DataRow("#nullable enable", "public class NullFlowProbe<T> where T : class?", "System.Collections.Generic.List<T> l, T v",
         "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    // Constraint chain: `T : U` with unconstrained or `class?` `U` is not proven non-null.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U where U : class?", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    // A chain ending in a non-null constraint still widens.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U where U : class", "T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(v?.ToString());",
+        2, 2, "T? v", true)]
     // Constraint-type widening: `where T : Stream` (non-null constraint type) null-tested, `v?.ToString()`; base emits `T v` (CS8604).
     [DataRow("#nullable enable", "public class NullFlowProbe<T> where T : System.IO.Stream", "T v",
         "if (v is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(v?.ToString());",

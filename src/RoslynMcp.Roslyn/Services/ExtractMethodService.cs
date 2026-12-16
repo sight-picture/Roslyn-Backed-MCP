@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -623,8 +624,10 @@ public sealed class ExtractMethodService : IExtractMethodService
     }
 
     /// <summary>
-    /// Widening to nullable is only safe when the type is not an unconstrained or <c>class?</c> type parameter:
-    /// their normal flow state is MaybeNull, so <c>T?</c> would make a later <c>List&lt;T&gt;.Add(v)</c> warn.
+    /// Widening to nullable is only safe when the type is not a type parameter that admits null (unconstrained,
+    /// <c>class?</c>, or chained to such a parameter): its normal flow state is MaybeNull, so <c>T?</c> would make
+    /// a later <c>List&lt;T&gt;.Add(v)</c> warn. A constraint naming another type parameter (<c>where T : U</c>)
+    /// is annotated non-null even when <c>U</c> is unconstrained, so it proves only what <c>U</c> proves.
     /// </summary>
     private static bool CanBeNullableWhenWidened(ITypeSymbol declared)
     {
@@ -632,7 +635,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         return typeParameter.HasNotNullConstraint
             || (typeParameter.HasReferenceTypeConstraint
                 && typeParameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.NotAnnotated)
-            || typeParameter.ConstraintTypes.Any(constraint => constraint.NullableAnnotation == NullableAnnotation.NotAnnotated);
+            || typeParameter.ConstraintTypes.Any(constraint =>
+                constraint.NullableAnnotation == NullableAnnotation.NotAnnotated && CanBeNullableWhenWidened(constraint));
     }
 
     /// <summary>
@@ -1071,7 +1075,7 @@ public sealed class ExtractMethodService : IExtractMethodService
     }
 
     /// <summary>
-    /// Per free variable of one hit: the flow state at its first referencing identifier in that hit's model,
+    /// Per free variable of one hit: the flow state at its first evaluated reference in that hit's model,
     /// and whether the expression writes it (unknown analysis counts as written, the conservative choice).
     /// </summary>
     private static IReadOnlyList<VariableEntryFlow> CollectEntryFlows(
@@ -1082,17 +1086,25 @@ public sealed class ExtractMethodService : IExtractMethodService
         var analysis = model.AnalyzeDataFlow(expression);
         return freeVariables
             .Select(variable => new VariableEntryFlow(
-                FirstReferenceFlowState(expression, variable.Symbol, model),
+                FirstEvaluatedReferenceFlowState(expression, variable.Symbol, model),
                 analysis is not { Succeeded: true }
                     || analysis.WrittenInside.Any(written => SymbolEqualityComparer.Default.Equals(written, variable.Symbol))))
             .ToList();
     }
 
-    private static NullableFlowState FirstReferenceFlowState(ExpressionSyntax expression, ISymbol symbol, SemanticModel model)
+    /// <summary>
+    /// A <c>nameof</c> operand is never evaluated and reads NotNull whatever the flow, so it is skipped.
+    /// A variable with no evaluated reference has no entry state (<see cref="NullableFlowState.None"/>).
+    /// </summary>
+    private static NullableFlowState FirstEvaluatedReferenceFlowState(
+        ExpressionSyntax expression, ISymbol symbol, SemanticModel model)
     {
-        var firstReference = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-            .First(identifier => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, symbol));
-        return model.GetTypeInfo(firstReference).Nullability.FlowState;
+        var reference = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .FirstOrDefault(identifier =>
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, symbol)
+                && !identifier.Ancestors().OfType<InvocationExpressionSyntax>()
+                    .Any(invocation => model.GetOperation(invocation) is INameOfOperation));
+        return reference is null ? NullableFlowState.None : model.GetTypeInfo(reference).Nullability.FlowState;
     }
 
     /// <summary>

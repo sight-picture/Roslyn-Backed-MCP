@@ -420,6 +420,35 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
             helperName: "NullableLength", expectedParameter: "string? s");
     }
 
+    [TestMethod]
+    // A nameof operand is not evaluated and always reads NotNull: it must not stand for the entry state.
+    [DataRow("nameof(s) + s?.Length", 37)]
+    // A variable referenced only by nameof has no entry state; the declared type stays.
+    [DataRow("nameof(s) + string.Empty", 40)]
+    public async Task ExtractSharedExpression_NameofOperand_IsNotReadAsEntryState(string expression, int endColumn)
+    {
+        var source = $$"""
+            #nullable enable
+            namespace SampleLib;
+
+            public class NullFlowSharedProbe
+            {
+                public string First(string? s)
+                {
+                    return {{expression}};
+                }
+
+                public string Second(string? s)
+                {
+                    return {{expression}};
+                }
+            }
+            """;
+        await AssertSharedHelperNullFlowAsync(
+            source, exampleLine: 8, exampleStartColumn: 16, exampleEndColumn: endColumn,
+            helperName: "Describe", expectedParameter: "string? s");
+    }
+
     private async Task AssertSharedHelperNullFlowAsync(
         string source, int exampleLine, int exampleStartColumn, int exampleEndColumn,
         string helperName, string expectedParameter)
