@@ -48,11 +48,14 @@ public sealed class TypeExtractionConstructorDispatchTests : TypeExtractionTestB
         }
     }
 
+    private const string BothOverrides = "Read() + Second()";
+
     [TestMethod]
     [DataRow("Read()", "public override int Read() => Compute();")]
     [DataRow("((IBaseRead)this).Read()", "int IBaseRead.Read() => Compute();")]
     [DataRow("Read()", "public override int Read() => Relay(); private int Relay() => Compute();")]
     [DataRow("Dispatch()", "public override int Read() => Compute();")]
+    [DataRow(BothOverrides, "public override int Second() => Relay(); public override int Read() => Relay(); private int Relay() => Compute();")]
     public async Task ExtractType_BaseConstructorDispatchToExtractedHelper_RefusesBeforeStorage(
         string baseCall, string implementation)
     {
@@ -64,6 +67,7 @@ public sealed class TypeExtractionConstructorDispatchTests : TypeExtractionTestB
             {
                 public BaseDispatchFixture() { _ = {{baseCall}}; }
                 public virtual int Read() => 0;
+                public virtual int Second() => 0;
                 private int Dispatch() => Read();
             }
             public class DerivedDispatchFixture : BaseDispatchFixture, IBaseRead
@@ -82,6 +86,16 @@ public sealed class TypeExtractionConstructorDispatchTests : TypeExtractionTestB
                     "ComputeHelper", null, CancellationToken.None));
             Assert.IsTrue(exception.BlockingDependencies.Any(d => d.Member.Contains("Read", StringComparison.Ordinal)),
                 string.Join("; ", exception.BlockingDependencies.Select(d => $"{d.Member}: {d.Reason}")));
+            if (baseCall == BothOverrides)
+            {
+                CollectionAssert.AreEqual(new[] { "Second", "Read" },
+                    exception.BlockingDependencies.Select(d => d.Member).ToArray());
+                foreach (var blocker in exception.BlockingDependencies)
+                {
+                    Assert.AreEqual($"Base construction can dispatch to retained member '{blocker.Member}' before the extracted helper is assigned.",
+                        blocker.Reason);
+                }
+            }
             FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, fixture.WorkspaceId);
             Assert.AreEqual(version, WorkspaceManager.GetCurrentVersion(fixture.WorkspaceId));
             Assert.IsFalse(File.Exists(target));

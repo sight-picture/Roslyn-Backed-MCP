@@ -199,12 +199,17 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
     [DataRow("add", true, false)]
     [DataRow("aliases", false, true)]
     [DataRow("remove", false, true)]
+    [DataRow("add-and-remove", false, false)]
     public async Task Stale_ProjectReference_Preview_Preserves_Metadata_And_Sibling_Changes(
         string transition, bool siblingAlreadyAppliedDesiredReference, bool siblingChangesOtherReference)
     {
-        await using var workspace = await CreateReferenceWorkspaceAsync(transition != "add");
+        await using var workspace = await CreateReferenceWorkspaceAsync(transition is not ("add" or "add-and-remove"));
         var original = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
         var desired = ChangeReference(original, "Contracts", DesiredReference(original, transition));
+        if (transition == "add-and-remove")
+        {
+            desired = ChangeReference(desired, "OtherContracts", null);
+        }
         var token = StoreReferencePreview(workspace, desired);
 
         var sibling = siblingAlreadyAppliedDesiredReference ? desired : original;
@@ -228,7 +233,8 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
 
         Assert.IsTrue(result.Success, result.Error);
         await AssertReferenceStateAsync(workspace, "Contracts", DesiredReference(original, transition));
-        await AssertReferenceStateAsync(workspace, "OtherContracts", expectedOtherReference);
+        await AssertReferenceStateAsync(workspace, "OtherContracts",
+            transition == "add-and-remove" ? null : expectedOtherReference);
         Assert.AreEqual(siblingText, await File.ReadAllTextAsync(sourcePath));
         var currentSource = SymbolResolver.FindDocument(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), sourcePath)!;
         Assert.AreEqual(siblingText, (await currentSource.GetTextAsync()).ToString());
@@ -454,7 +460,7 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         "aliases" => Reference(original, "Contracts", "DesiredAlias", false),
         "embed" => Reference(original, "Contracts", "OriginalAlias", true),
         "remove" => null,
-        "add" => Reference(original, "Contracts", "DesiredAlias", true),
+        "add" or "add-and-remove" => Reference(original, "Contracts", "DesiredAlias", true),
         _ => throw new AssertFailedException($"Unknown reference transition: {transition}")
     };
 

@@ -13,8 +13,9 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// Covers <see cref="WorkspaceLoadFinalizer"/> (<c>workspace-manager-load-finalization-collaborator-extraction</c>):
-/// the projection it builds from an opened workspace, and the manager-level invariant that a finalization
-/// failure during reload disposes the new workspace and leaves the prior session observable and unchanged.
+/// the projection it builds from an opened workspace and the requirement that projection precedes cache writes.
+/// A finalization failure during reload must dispose the new workspace without writing to the cache
+/// and leave the prior session observable and unchanged.
 /// The link-refusal cases live in <see cref="WorkspaceLoadLinkRefusalTests"/>.
 /// </summary>
 // Private manager per test (same isolation rationale as WorkspaceLoadCleanupGateReleaseTests); no shared state beyond
@@ -51,6 +52,7 @@ public sealed class WorkspaceLoadFinalizerTests
     private static CancellationToken Bounded(int seconds = 120) => new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
 
     private static WorkspaceManager CreateManager(
+        IWorkspaceCacheStore? cacheStore,
         RestoreStalenessDetector? detector = null,
         WorkspaceLoadFinalizer? loadFinalizer = null) =>
         new(
@@ -58,7 +60,7 @@ public sealed class WorkspaceLoadFinalizerTests
             new PreviewStore(),
             new FileWatcherService(NullLogger<FileWatcherService>.Instance),
             new WorkspaceManagerOptions { MaxConcurrentWorkspaces = 2 },
-            cacheStore: null,
+            cacheStore,
             sessionLoader: null,
             restoreStalenessDetector: detector,
             ownsFileWatcher: true,
@@ -155,7 +157,7 @@ public sealed class WorkspaceLoadFinalizerTests
             </Solution>
             """);
 
-        var manager = CreateManager();
+        var manager = CreateManager(cacheStore: null);
         try
         {
             var loaded = await manager.LoadAsync(solutionPath, Bounded(180));
@@ -334,7 +336,7 @@ public sealed class WorkspaceLoadFinalizerTests
     [TestMethod]
     public async Task Load_InjectedRestoreDetector_FlowsThroughTheDefaultFinalizer()
     {
-        using var manager = CreateManager(detector: new StubRestoreStalenessDetector(restoreRequired: true));
+        using var manager = CreateManager(cacheStore: null, detector: new StubRestoreStalenessDetector(restoreRequired: true));
 
         var status = await manager.LoadAsync(_sampleSolutionPath, Bounded());
 
@@ -343,11 +345,16 @@ public sealed class WorkspaceLoadFinalizerTests
     }
 
     [TestMethod]
-    public async Task Reload_FinalizationFailure_DisposesNewWorkspace_AndPriorSessionStaysObservableAndUnchanged()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Reload_FinalizationFailure_DisposesNewWorkspace_AndPriorSessionStaysObservableAndUnchanged(bool overrideConfiguration)
     {
-        var finalizer = new ScriptedFinalizer(new RestoreStalenessDetector()) { ThrowOnCall = 2 };
-        using var manager = CreateManager(loadFinalizer: finalizer);
-        var loaded = await manager.LoadAsync(_sampleSolutionPath, Bounded());
+        var events = new ConcurrentQueue<string>();
+        var finalizer = new ScriptedFinalizer(new RestoreStalenessDetector(), events) { ThrowOnCall = 2 };
+        using var manager = CreateManager(new RecordingCacheStore(events), loadFinalizer: finalizer);
+        // Global property overrides bypass the cache probe and take the fresh-entry write path.
+        var properties = overrideConfiguration ? new Dictionary<string, string> { ["Configuration"] = "Release" } : null;
+        var loaded = await manager.LoadAsync(_sampleSolutionPath, properties, Bounded());
         var before = manager.GetStatus(loaded.WorkspaceId);
         var solutionBefore = manager.GetCurrentSolution(loaded.WorkspaceId);
         var indexedDocument = solutionBefore.Projects.SelectMany(p => p.Documents).First(d => d.FilePath is not null).FilePath!;
@@ -356,6 +363,8 @@ public sealed class WorkspaceLoadFinalizerTests
             () => manager.ReloadAsync(loaded.WorkspaceId, Bounded()));
 
         Assert.AreEqual(ScriptedFinalizer.FailureMessage, thrown.Message);
+        CollectionAssert.AreEqual(new[] { "projected", "put", "rejected" }, events.ToArray(),
+            $"Only the successful projection may write to the cache. Observed {string.Join(", ", events)}.");
         Assert.IsNotNull(finalizer.RejectedWorkspace, "The failing call must have been handed the freshly opened workspace.");
         Assert.AreNotSame(solutionBefore.Workspace, finalizer.RejectedWorkspace);
         Assert.AreEqual(0, finalizer.RejectedWorkspace.CurrentSolution.ProjectIds.Count,
@@ -382,9 +391,25 @@ public sealed class WorkspaceLoadFinalizerTests
 
         var recovered = await manager.ReloadAsync(loaded.WorkspaceId, Bounded(60));
         Assert.AreEqual(before.WorkspaceVersion + 1, recovered.WorkspaceVersion, "LoadLock must be released after the failed finalization.");
+        CollectionAssert.AreEqual(new[] { "projected", "put", "rejected", "projected", "put" }, events.ToArray(),
+            "Recovery must write to the cache after projection succeeds.");
     }
 
-    private sealed class ScriptedFinalizer(RestoreStalenessDetector detector) : WorkspaceLoadFinalizer(detector)
+    private sealed class RecordingCacheStore(ConcurrentQueue<string> events) : IWorkspaceCacheStore
+    {
+        public Task<WorkspaceCacheEntry?> TryGetAsync(WorkspaceCacheKey key, CancellationToken ct) =>
+            Task.FromResult<WorkspaceCacheEntry?>(null);
+
+        public Task<bool> PutAsync(WorkspaceCacheKey key, WorkspaceCacheEntry entry, CancellationToken ct)
+        {
+            events.Enqueue("put");
+            return Task.FromResult(true);
+        }
+
+        public Task InvalidateAsync(WorkspaceCacheKey key, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class ScriptedFinalizer(RestoreStalenessDetector detector, ConcurrentQueue<string> events) : WorkspaceLoadFinalizer(detector)
     {
         internal const string FailureMessage = "scripted finalization failure";
 
@@ -400,10 +425,13 @@ public sealed class WorkspaceLoadFinalizerTests
         {
             if (Interlocked.Increment(ref _calls) != ThrowOnCall)
             {
-                return base.BuildLoadProjection(workspace, diagnostics, logger);
+                var projection = base.BuildLoadProjection(workspace, diagnostics, logger);
+                events.Enqueue("projected");
+                return projection;
             }
 
             RejectedWorkspace = workspace;
+            events.Enqueue("rejected");
             throw new InvalidOperationException(FailureMessage);
         }
     }

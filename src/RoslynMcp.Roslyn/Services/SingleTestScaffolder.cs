@@ -1311,14 +1311,18 @@ internal static class TestScaffoldRenderer
             : BuildMethodTargetInvocationBlock(
                 framework, simpleTypeName, request.TargetMethodName, targetMethod, useStaticScaffold);
 
-        // When target is inaccessible, suppress the `var subject = new T(...);` setup line
-        // — there is no callable type. The framework-specific `isStaticType=true` branch
-        // already produces a body that doesn't reference `subject`, so we route through it.
+        // Inaccessible targets already have a terminal assertion explaining the access issue.
+        // Static scaffolds have no subject to check. Keep the invocation as a starting point
+        // and mark the test unfinished until the caller supplies an assertion.
+        var needsPlaceholder = useStaticScaffold && !isTargetInaccessible;
+        if (needsPlaceholder && framework != "xunit")
+            methodTargetBlock += $"        Assert.Inconclusive(\"{PlaceholderReason}\");\n";
+
         var suppressInstanceSubject = useStaticScaffold || isTargetInaccessible;
 
         return framework switch
         {
-            "xunit" => BuildXUnitTestContent(testNamespace, usingDirective, ctorParamUsings, simpleTypeName, methodName, ctorCall, methodTargetBlock, suppressInstanceSubject, siblingPattern),
+            "xunit" => BuildXUnitTestContent(testNamespace, usingDirective, ctorParamUsings, simpleTypeName, methodName, ctorCall, methodTargetBlock, suppressInstanceSubject, needsPlaceholder, siblingPattern),
             "nunit" => BuildNUnitTestContent(testNamespace, usingDirective, ctorParamUsings, simpleTypeName, methodName, ctorCall, methodTargetBlock, suppressInstanceSubject, siblingPattern),
             _ => BuildMSTestTestContent(testNamespace, usingDirective, ctorParamUsings, simpleTypeName, methodName, ctorCall, methodTargetBlock, suppressInstanceSubject, siblingPattern),
         };
@@ -1638,6 +1642,8 @@ internal static class TestScaffoldRenderer
             $"        // Example: subject.{targetMethodName}(/* args */);\n";
     }
 
+    private const string PlaceholderReason = "Replace this placeholder with an assertion.";
+
     private static string BuildMSTestTestContent(
         string testNamespace,
         string usingDirective,
@@ -1646,16 +1652,16 @@ internal static class TestScaffoldRenderer
         string methodName,
         string ctorCall,
         string methodBlock,
-        bool isStaticType,
+        bool suppressInstanceSubject,
         SiblingTestPattern? siblingPattern)
     {
         var (extraUsings, extraAttributes, baseClause, ctorBlock) =
             BuildSiblingFragments(siblingPattern, targetTypeName, testNamespace, usingDirective);
-        var instanceSetup = isStaticType
+        var instanceSetup = suppressInstanceSubject
             ? string.Empty
             : "        var subject = " + ctorCall + ";\n\n";
-        var tailAssert = isStaticType
-            ? "        Assert.IsTrue(true);\n"
+        var tailAssert = suppressInstanceSubject
+            ? string.Empty
             : "        Assert.IsNotNull(subject);\n";
         return
             "using Microsoft.VisualStudio.TestTools.UnitTesting;\n" +
@@ -1686,16 +1692,18 @@ internal static class TestScaffoldRenderer
         string methodName,
         string ctorCall,
         string methodBlock,
-        bool isStaticType,
+        bool suppressInstanceSubject,
+        bool needsPlaceholder,
         SiblingTestPattern? siblingPattern)
     {
         var (extraUsings, extraAttributes, baseClause, ctorBlock) =
             BuildSiblingFragments(siblingPattern, targetTypeName, testNamespace, usingDirective);
-        var instanceSetup = isStaticType
+        var instanceSetup = suppressInstanceSubject
             ? string.Empty
             : "        var subject = " + ctorCall + ";\n\n";
-        var tailAssert = isStaticType
-            ? "        Assert.True(true);\n"
+        var fact = needsPlaceholder ? $"    [Fact(Skip = \"{PlaceholderReason}\")]\n" : "    [Fact]\n";
+        var tailAssert = suppressInstanceSubject
+            ? string.Empty
             : "        Assert.NotNull(subject);\n";
         return
             "using Xunit;\n" +
@@ -1707,7 +1715,7 @@ internal static class TestScaffoldRenderer
             "public class " + targetTypeName + "GeneratedTests" + baseClause + "\n" +
             "{\n" +
             ctorBlock +
-            "    [Fact]\n" +
+            fact +
             "    public void " + methodName + "()\n" +
             "    {\n" +
             instanceSetup +
@@ -1725,16 +1733,16 @@ internal static class TestScaffoldRenderer
         string methodName,
         string ctorCall,
         string methodBlock,
-        bool isStaticType,
+        bool suppressInstanceSubject,
         SiblingTestPattern? siblingPattern)
     {
         var (extraUsings, extraAttributes, baseClause, ctorBlock) =
             BuildSiblingFragments(siblingPattern, targetTypeName, testNamespace, usingDirective);
-        var instanceSetup = isStaticType
+        var instanceSetup = suppressInstanceSubject
             ? string.Empty
             : "        var subject = " + ctorCall + ";\n\n";
-        var tailAssert = isStaticType
-            ? "        Assert.That(true, Is.True);\n"
+        var tailAssert = suppressInstanceSubject
+            ? string.Empty
             : "        Assert.That(subject, Is.Not.Null);\n";
         return
             "using NUnit.Framework;\n" +
