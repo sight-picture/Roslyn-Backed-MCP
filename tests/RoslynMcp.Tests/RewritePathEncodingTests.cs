@@ -121,11 +121,12 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
     // one physical file owned by several project documents, previewed, applied and verified.
 
     [TestMethod]
-    [DataRow("#if NET10_0\n public static int Run() => MultiTargetMath.Sum(1, 2);\n#endif")]
-    [DataRow("")]
-    public async Task ParameterObject_MultiTarget_ApplyWithVerify_Applies(string callerMember)
+    [DataRow("#if NET10_0\n public static int Run() => MultiTargetMath.Sum(1, 2);\n#endif", false)]
+    [DataRow("", false)]
+    [DataRow("#if NET10_0\n public static int Run() => MultiTargetMath.Sum(1, 2);\n#endif", true)]
+    public async Task ParameterObject_MultiTarget_ApplyWithVerify_Applies(string callerMember, bool explicitItems)
     {
-        var (workspaceId, project) = await LoadMultiTargetAsync(callerMember);
+        var (workspaceId, project) = await LoadMultiTargetAsync(callerMember, explicitItems);
         var directory = Path.GetDirectoryName(project)!;
         var mathPath = Path.Combine(directory, "MultiTargetMath.cs");
         var projectBefore = await File.ReadAllBytesAsync(project);
@@ -138,8 +139,17 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
 
         AssertApplied(outcome);
         var dtoPath = Directory.GetFiles(directory, "MultiTargetArgs.cs", SearchOption.AllDirectories).Single();
-        CollectionAssert.AreEqual(projectBefore, await File.ReadAllBytesAsync(project),
-            "The SDK glob includes the new file, so the project file needs no item.");
+        if (explicitItems)
+        {
+            Assert.ContainsSingle(XDocument.Load(project).Descendants("Compile")
+                .Where(item => item.Attribute("Include")!.Value.EndsWith("MultiTargetArgs.cs", StringComparison.Ordinal)),
+                "One physical project file gets one item for the new file.");
+        }
+        else
+        {
+            CollectionAssert.AreEqual(projectBefore, await File.ReadAllBytesAsync(project),
+                "The SDK glob includes the new file, so the project file needs no item.");
+        }
         Assert.HasCount(2, Services.WorkspaceManager.GetCurrentSolution(workspaceId).GetDocumentIdsWithFilePath(dtoPath));
         var build = await Services.DotnetCommandRunner.RunAsync(
             directory, project, ["build", project, "--nologo"], CancellationToken.None);
@@ -148,12 +158,13 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
         Assert.IsTrue(await Services.UndoService.RevertAsync(workspaceId, CancellationToken.None));
         Assert.IsFalse(File.Exists(dtoPath));
         Assert.AreEqual(mathBefore, await File.ReadAllTextAsync(mathPath));
+        CollectionAssert.AreEqual(projectBefore, await File.ReadAllBytesAsync(project), "Revert restores the project file.");
     }
 
     [TestMethod]
     public async Task ParameterObject_MultiTarget_CallCompiledByBothFrameworks_IsRefused()
     {
-        var (workspaceId, _) = await LoadMultiTargetAsync("public static int Run() => MultiTargetMath.Sum(1, 2);");
+        var (workspaceId, _) = await LoadMultiTargetAsync("public static int Run() => MultiTargetMath.Sum(1, 2);", explicitItems: false);
 
         var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => PreviewMultiTargetAsync(workspaceId));
@@ -161,12 +172,16 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
         StringAssert.Contains(refusal.Message, "does not resolve to a direct invocation");
     }
 
-    private async Task<(string WorkspaceId, string ProjectPath)> LoadMultiTargetAsync(string callerMember)
+    private async Task<(string WorkspaceId, string ProjectPath)> LoadMultiTargetAsync(string callerMember, bool explicitItems)
     {
         var solutionPath = CreateSampleSolutionCopy();
         // The copied Directory.Build.props sets TargetFramework, which would suppress TargetFrameworks.
         var project = AddProject(solutionPath, "MultiTarget",
-            "<TargetFramework></TargetFramework><TargetFrameworks>net10.0;net9.0</TargetFrameworks>", "",
+            "<TargetFramework></TargetFramework><TargetFrameworks>net10.0;net9.0</TargetFrameworks>" +
+                (explicitItems ? "<EnableDefaultCompileItems>false</EnableDefaultCompileItems>" : ""),
+            explicitItems
+                ? """<ItemGroup><Compile Include="MultiTargetMath.cs" /><Compile Include="MultiTargetUse.cs" /></ItemGroup>"""
+                : "",
             ("MultiTargetMath.cs",
                 "namespace MultiTarget; public static class MultiTargetMath { public static int Sum(int left, int right) => left + right; }"),
             ("MultiTargetUse.cs",
