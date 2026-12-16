@@ -84,7 +84,8 @@ public sealed class TestDiscoveryService : ITestDiscoveryService, IDisposable
     }
 
     /// <summary>
-    /// Publishes only while the workspace is still open. The workspace manager removes the session
+    /// Publishes only a complete result (a partial one is rebuilt by the next call, so a transient
+    /// failure can recover) and only while the workspace is still open. The workspace manager removes the session
     /// before it raises WorkspaceClosed, and the eviction handler takes the same lock, so either the
     /// handler runs after this publish and removes it, or this check already sees the session gone and
     /// drops it. Only <see cref="IWorkspaceManager.ContainsWorkspace"/> (a lock-free lookup) runs under
@@ -94,7 +95,7 @@ public sealed class TestDiscoveryService : ITestDiscoveryService, IDisposable
     {
         lock (_cacheSync)
         {
-            if (_workspaceManager.ContainsWorkspace(workspaceId))
+            if (!result.HasSkippedProjects && _workspaceManager.ContainsWorkspace(workspaceId))
             {
                 _cache[workspaceId] = (version, result);
             }

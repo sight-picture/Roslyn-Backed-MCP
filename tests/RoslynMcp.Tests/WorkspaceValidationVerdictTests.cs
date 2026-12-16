@@ -538,7 +538,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task SkippedTestProject_CannotReportClean_EvenFromCachedDiscovery(bool runTests)
+    public async Task SkippedTestProject_CannotReportClean_AndIsRetriedUntilItRecovers(bool runTests)
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync();
         var path = workspace.GetPath("SampleLib", "AnimalService.cs");
@@ -546,9 +546,10 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         var loaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
         var testProject = loaded.Projects.First(project =>
             status.Projects.Any(candidate => candidate.IsTestProject && candidate.Name == project.Name));
+        var loader = new SwitchableTextLoader { Broken = true };
         var solution = loaded.AddDocument(DocumentInfo.Create(
             DocumentId.CreateNewId(testProject.Id), "Unreadable.cs",
-            loader: new ThrowingTextLoader(), filePath: workspace.GetPath("Unreadable.cs")));
+            loader: loader, filePath: workspace.GetPath("Unreadable.cs")));
         var manager = new FailClosedWorkspaceManagerStub
         {
             GetStatusHandler = _ => status,
@@ -565,15 +566,19 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         var service = CreateService(Compile(), manager: manager, discovery: discovery);
 
         var first = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests, CancellationToken.None);
-        var cached = await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None);
+        var partial = await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None);
+        loader.Broken = false;
         var second = await service.ValidateAsync(workspace.WorkspaceId, [path], runTests, CancellationToken.None);
+        var complete = await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None);
 
-        Assert.IsFalse(cached.TestProjects.Any(project => project.ProjectName == testProject.Name),
-            "The unreadable project must have been skipped.");
-        Assert.AreSame(cached, await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None));
         Assert.AreEqual("test-discovery-incomplete", first.OverallStatus);
-        Assert.AreEqual("test-discovery-incomplete", second.OverallStatus);
-        using var json = JsonDocument.Parse(JsonSerializer.Serialize(cached, JsonDefaults.Indented));
+        Assert.IsFalse(partial.TestProjects.Any(project => project.ProjectName == testProject.Name),
+            "The unreadable project must have been skipped.");
+        Assert.AreEqual("clean", second.OverallStatus, "A re-run must retry the skipped project.");
+        Assert.IsTrue(complete.TestProjects.Any(project => project.ProjectName == testProject.Name));
+        Assert.AreSame(complete, await discovery.DiscoverTestsAsync(workspace.WorkspaceId, CancellationToken.None),
+            "A complete result is cached.");
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(partial, JsonDefaults.Indented));
         CollectionAssert.AreEqual(new[] { "testProjects" },
             json.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
     }
@@ -654,10 +659,14 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             FindReferencesAsync = static (_, _, _) => throw new InvalidOperationException("sweep failed"),
         };
 
-    private sealed class ThrowingTextLoader : TextLoader
+    private sealed class SwitchableTextLoader : TextLoader
     {
+        public bool Broken { get; set; }
+
         public override Task<TextAndVersion> LoadTextAndVersionAsync(LoadTextOptions options, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("document text unavailable");
+            Broken
+                ? throw new InvalidOperationException("document text unavailable")
+                : Task.FromResult(TextAndVersion.Create(SourceText.From(string.Empty), VersionStamp.Create()));
     }
 
     private static Task<WorkspaceValidationDto> ValidateAsync(

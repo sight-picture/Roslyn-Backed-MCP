@@ -10,7 +10,7 @@ public sealed record TestDiscoveryDto(
 {
     /// <summary>
     /// Host-side signal, never serialized: discovery threw for at least one test project, so
-    /// <see cref="TestProjects"/> is partial. Cached together with the result.
+    /// <see cref="TestProjects"/> is partial. A partial result is never cached.
     /// </summary>
     [JsonIgnore]
     public bool HasSkippedProjects { get; init; }
