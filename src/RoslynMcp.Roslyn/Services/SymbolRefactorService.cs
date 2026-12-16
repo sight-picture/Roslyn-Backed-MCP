@@ -210,7 +210,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var mutations = new List<CompositeFileMutation>();
         var changes = new List<FileChangeDto>();
 
-        EmitPartitionFiles(context, partitions, mutations, changes);
+        await EmitPartitionFilesAsync(workspaceId, context, partitions, mutations, changes, warnings, ct).ConfigureAwait(false);
         var sourceOriginalContent = await EmitFacadeFileAsync(
             context, sourceFilePath, sourceType, partitions, mutations, changes, ct).ConfigureAwait(false);
         var hasRegistrationRewrite = await EmitDiRegistrationDeltaAsync(
@@ -388,11 +388,14 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     //    instance fields those methods reference (split-service-with-di-broken-output). When
     //    the source constructor copied parameters into any of those fields, BuildPartitionFile
     //    also emits a constructor reproducing exactly those copies.
-    private static void EmitPartitionFiles(
+    private async Task EmitPartitionFilesAsync(
+        string workspaceId,
         SplitServiceContext context,
         IReadOnlyList<SplitServicePartition> partitions,
         List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes)
+        List<FileChangeDto> changes,
+        List<string> warnings,
+        CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
         var claimedPartitionFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -409,7 +412,8 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             var referencedFields = ResolveFieldsReferencedByMethods(context.FieldDeclarations, rawPartitionMethods);
 
             var partitionFilePath = Path.Combine(context.SourceDirectory, $"{partition.TypeName}.cs");
-            RefusePartitionFileCollision(context, partition.TypeName, partitionFilePath, claimedPartitionFiles);
+            await RefusePartitionFileCollisionAsync(
+                workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, warnings, ct).ConfigureAwait(false);
             var partitionInjections = referencedFields
                 .SelectMany(field => field.Declaration.Variables)
                 .Select(declarator => context.ConstructorInjections.GetValueOrDefault(declarator.Identifier.ValueText))
@@ -1156,11 +1160,14 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     /// workspace, or the file of an earlier partition in the same preview (duplicate TypeName).
     /// The composite apply writes each mutation unconditionally, so a collision destroys content.
     /// </summary>
-    private static void RefusePartitionFileCollision(
+    private async Task RefusePartitionFileCollisionAsync(
+        string workspaceId,
         SplitServiceContext context,
         string partitionTypeName,
         string partitionFilePath,
-        Dictionary<string, string> claimedPartitionFiles)
+        Dictionary<string, string> claimedPartitionFiles,
+        List<string> warnings,
+        CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(partitionFilePath);
         if (claimedPartitionFiles.TryGetValue(fullPath, out var earlier))
@@ -1183,7 +1190,22 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             .SelectMany(project => project.Documents)
             .Any(candidate => candidate.FilePath is not null
                 && string.Equals(Path.GetFullPath(candidate.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
-        if (inWorkspace || File.Exists(fullPath))
+        // Only a boundary refusal skips the disk probe; a resolution fault propagates, so it can
+        // never silently drop the overwrite guard. apply_composite refuses the outside write.
+        var probeAllowed = true;
+        try
+        {
+            await _validatePath(workspaceId, fullPath, ct).ConfigureAwait(false);
+        }
+        catch (ArgumentException)
+        {
+            probeAllowed = false;
+            const string skipped = "A partition destination is outside the configured roots and was not checked.";
+            if (!warnings.Contains(skipped))
+                warnings.Add(skipped);
+        }
+
+        if (inWorkspace || (probeAllowed && File.Exists(fullPath)))
         {
             throw new InvalidOperationException(
                 $"Partition '{partitionTypeName}' would overwrite the existing file '{fullPath}'. " +

@@ -216,6 +216,28 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task SplitService_OutsidePartitionDestination_IsNotProbed()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        await File.WriteAllTextAsync(Path.Combine(outside, "Existing.cs"), "class Existing { }\n");
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        var warnings = new List<string>();
+        foreach (var name in new[] { "Existing", "Missing" })
+        {
+            var reply = await session.SplitAsync(source, Path.Combine(outside, name), hostRegistrationFile: null);
+            Assert.IsFalse(reply.IsError, reply.Raw);
+            var skipped = reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray();
+            Assert.HasCount(1, skipped, reply.Raw);
+            warnings.Add(skipped[0]);
+        }
+
+        Assert.AreEqual(warnings[0], warnings[1]);
+    }
+
+    [TestMethod]
     public async Task InterfacePreviews_OutsideDestination_RefuseIdenticallyWhetherOrNotItExists()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
