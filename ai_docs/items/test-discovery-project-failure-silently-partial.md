@@ -1,6 +1,6 @@
 # test-discovery-project-failure-silently-partial — Surface per-project discovery failures in test_discover results
 
-**row:** `test-discovery-project-failure-silently-partial` · **pri:** `Medium` · **size:** `S` · **verified:** `a2a51ec4de033bfd3aa36ba9d238b73e849b0f9a`
+**row:** `test-discovery-project-failure-silently-partial` · **pri:** `Medium` · **size:** `M` · **verified:** `a2a51ec4de033bfd3aa36ba9d238b73e849b0f9a`
 
 ## Anchors
 
@@ -13,3 +13,7 @@
 ## Evidence
 
 - TestDiscoveryService.cs ~:79-82 logs and skips a failing project; same observability defect class as PR 2052 (sweep failures).
+
+## Notes
+
+2026-12-15: resized S -> M; the fix spans five production files. Open operator decision before work: whether a new field on the test_discover result counts as additive (minor) or breaking (major).
