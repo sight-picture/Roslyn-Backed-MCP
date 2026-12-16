@@ -258,6 +258,32 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task SplitService_WithHost_DoesNotScanALinkedFileOutsideRootsForTryAdd()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        var linked = Path.Combine(outside, "LinkedTryAdd.cs");
+        await File.WriteAllTextAsync(linked,
+            "namespace SampleLib;\n\npublic sealed class TryShim { public void TryAddSingleton<T>() { } }\n\n" +
+            "public static class OutsideTryAdd\n{\n    public static void Add(TryShim services)\n    {\n        services.TryAddSingleton<SplitTarget>(); // OUTSIDE-MARKER-LINE\n    }\n}\n");
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var project = XDocument.Load(projectPath);
+        project.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
+            new XAttribute("Include", linked), new XAttribute("Link", "LinkedTryAdd.cs"))));
+        project.Save(projectPath);
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+        var host = Path.Combine(workspace.RootPath, "SampleLib", "ChosenHost.cs");
+        await File.WriteAllTextAsync(host, "namespace SampleLib;\n\npublic static class ChosenHost { }\n");
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        var reply = await session.SplitAsync(source, "SplitTargetPart", host);
+
+        Assert.IsFalse(reply.IsError, reply.Raw);
+        Assert.IsFalse(reply.Warnings.Any(w => w.Contains(OutsideText, StringComparison.Ordinal)), reply.Raw);
+        Assert.IsFalse(reply.Raw.Contains("LinkedTryAdd", StringComparison.Ordinal), reply.Raw);
+    }
+
+    [TestMethod]
     public Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists() =>
         AssertOutsideWriteDestinationRefusesIdenticallyAsync(
             (session, source, destination) => session.SplitAsync(source, destination, hostRegistrationFile: null));

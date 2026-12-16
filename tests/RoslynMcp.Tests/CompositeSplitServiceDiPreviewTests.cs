@@ -1085,6 +1085,27 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     }
 
     [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Warns_About_TryAdd_Outside_The_Supplied_Host()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "TryElsewhereService");
+        var host = await WriteRegistrationsAsync(workspace, "TryChosenRegistrations", "        services.AddTransient<TryElsewhereService>();\n");
+        var other = await WriteRegistrationsAsync(workspace, "TryOtherRegistrations",
+            "        services.TryAddSingleton<TryElsewhereService>();\n        services.AddScoped<TryElsewhereService>();\n");
+        var otherText = "using Microsoft.Extensions.DependencyInjection.Extensions;\n" + await File.ReadAllTextAsync(other);
+        await File.WriteAllTextAsync(other, otherText);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "TryElsewhereService", host);
+
+        AssertWarning(preview, $"TryOtherRegistrations.cs':{LineOf(otherText, "services.TryAddSingleton")}: TryAdd");
+        AssertWarning(preview, $"TryOtherRegistrations.cs':{LineOf(otherText, "services.AddScoped")}: no textual rewrite matched");
+        Assert.HasCount(2, preview.Warnings!, string.Join("\n", preview.Warnings!));
+        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, other)));
+    }
+
+    [TestMethod]
     public async Task Split_Service_With_Di_Preview_Leaves_Inactive_Unbraced_And_Unrelated_Registrations_Alone()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();

@@ -535,7 +535,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     //    hostRegistrationFile the only other target is that file, without it every workspace
     //    document holding a registration of the source type is. Partition registrations are inserted
     //    before each rewritable statement, which itself stays unchanged. Every registration that is
-    //    found and not rewritten gets a warning.
+    //    found and not rewritten gets a warning. Documents that are not targets are searched only for
+    //    TryAdd statements (the DI scan reports Add* alone), and only inside the configured roots.
     // Returns true only when a registration rewrite was actually staged (it annotates the preview
     // description).
     private async Task<bool> EmitDiRegistrationDeltaAsync(
@@ -583,11 +584,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .GroupBy(document => Path.GetFullPath(document.FilePath!), FileSystemPath.Comparer)
             .ToDictionary(group => group.Key, group => group.ToArray(), FileSystemPath.Comparer);
 
-        // The source file first, then the supplied host or every document, then files only the
-        // semantic scan knows (they can only be warned about).
+        // The source file first, then the supplied host, then every other document, then files only
+        // the semantic scan knows (they can only be warned about).
         var paths = new[] { sourceFullPath }
             .Concat(hostFullPath is not null ? [hostFullPath] : [])
-            .Concat(string.IsNullOrWhiteSpace(hostRegistrationFile) ? documentsByPath.Keys : [])
+            .Concat(documentsByPath.Keys)
             .Concat(semanticRegistrations.Keys)
             .Distinct(FileSystemPath.Comparer)
             .ToArray();
@@ -625,6 +626,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                         originalContent, (CSharpParseOptions?)context.Document.Project.ParseOptions, cancellationToken: ct);
                     matches = FindRegistrationStatements(await tree.GetRootAsync(ct).ConfigureAwait(false), null, sourceIdentity, ct);
                 }
+            }
+            else if (documents.Length > 0 && !PathFilter.IsPackageFile(path) &&
+                await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is not null)
+            {
+                // The caller chose another host: warn only. Add* calls here are warned from the DI scan.
+                var found = await FindRegistrationStatementsAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
+                matches = found.Where(match => match.IsTryAdd).ToArray();
             }
 
             if ((matches.Count == 0 && lineCounts is null) || PathFilter.IsPackageFile(path))
