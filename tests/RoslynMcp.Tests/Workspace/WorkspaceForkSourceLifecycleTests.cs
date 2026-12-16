@@ -438,7 +438,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
             }
             services.AddSingleton<IDotnetCommandRunner>(_ => runner);
             // These direct service fixtures have no MCP request; use the real canonical configured-root validator.
-            services.AddSingleton<ForkStoragePathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
+            services.AddSingleton<SanctionedPathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
             var host = builder?.Build();
             provider = host is null ? services.BuildServiceProvider() : (ServiceProvider)host.Services;
             try

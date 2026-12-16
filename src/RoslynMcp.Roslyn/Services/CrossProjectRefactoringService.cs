@@ -20,14 +20,17 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         "Target interface file already exists. Choose a different interface name or resolve the destination collision before previewing again.";
 
     private readonly IWorkspaceManager _workspace;
+    private readonly SanctionedPathValidator _validatePath;
     private readonly IPreviewStore _previewStore;
     private readonly ICompilationCache _compilationCache;
 
     public CrossProjectRefactoringService(
         IWorkspaceManager workspace,
         IPreviewStore previewStore,
-        ICompilationCache compilationCache)
+        ICompilationCache compilationCache,
+        SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _previewStore = previewStore;
         _compilationCache = compilationCache;
@@ -98,17 +101,34 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions));
         destinationNamespace = MovedDeclarationFileWriter.FrameNamespace(destinationNamespace,
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed));
-        var (movedRoot, movedTypeIdentifier) = MovedDeclarationFileWriter.CreateCompilationUnit(
-            sourceRoot, typeDeclaration, sourceRoot.Usings, destinationNamespace, semanticModel, ct);
         // Item #1 — pass folders so MSBuildWorkspace.TryApplyChanges resolves the disk path
         // consistently with our explicit write. Without folders, Roslyn resolves cross-project
         // adds to {targetProjectDir}/{fileName} and produces a rogue project-root copy.
         var movedDocFolders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, targetFilePath);
-        var movedDocument = targetProject.AddDocument(
-            Path.GetFileName(targetFilePath),
-            SourceText.From(movedRoot.ToFullString()),
-            folders: movedDocFolders,
-            filePath: targetFilePath);
+        (Document Document, TextSpan TypeIdentifier) ProjectMovedType(IReadOnlySet<string> globalizedExternAliases)
+        {
+            var (movedRoot, identifier) = MovedDeclarationFileWriter.CreateCompilationUnit(sourceRoot, typeDeclaration,
+                sourceRoot.Usings, destinationNamespace, semanticModel, globalizedExternAliases, ct);
+            return (targetProject.AddDocument(Path.GetFileName(targetFilePath), SourceText.From(movedRoot.ToFullString()),
+                folders: movedDocFolders, filePath: targetFilePath), identifier);
+        }
+
+        // Extern aliases belong to the source project's references. A receiver without the alias gets
+        // global:: when that reaches the same symbols; anything else is refused.
+        var (movedDocument, movedTypeIdentifier) = ProjectMovedType(new HashSet<string>());
+        var unresolved = await MovedDeclarationFileWriter.FindUnresolvedExternAliasesAsync(
+            sourceRoot, typeDeclaration, semanticModel, movedDocument, ct).ConfigureAwait(false);
+        if (unresolved.Count > 0)
+        {
+            (movedDocument, movedTypeIdentifier) = ProjectMovedType(unresolved);
+            if ((await MovedDeclarationFileWriter.FindUnresolvedExternAliasesAsync(
+                    sourceRoot, typeDeclaration, semanticModel, movedDocument, ct).ConfigureAwait(false)).Count > 0)
+            {
+                throw new PublicInvalidOperationException(
+                    "The destination project cannot resolve an extern alias that the moved declaration uses to the same " +
+                    "symbols. Reference that assembly from the destination project, then preview again.");
+            }
+        }
 
         var updatedSolution = EnsureProjectReference(movedDocument.Project.Solution, sourceDocument.Project.Id, targetProject.Id);
 
@@ -198,6 +218,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, semanticModel, ct);
         var interfaceFilePath = Path.Combine(interfaceDirectory, resolvedInterfaceName + ".cs");
+        // Outside the roots this throws before the probe; inside, the probe is the overwrite guard.
+        await _validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
         if (File.Exists(interfaceFilePath))
         {
             throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);
@@ -254,6 +276,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (updatedSolution, interfaceDocumentId, afterRepin) = await CreateInterfaceExtractionSolutionAsync(
             workspaceId,
             _compilationCache,
+            _validatePath,
             solution,
             sourceDocument,
             sourceRoot,
@@ -672,6 +695,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     private static async Task<(Solution Solution, DocumentId InterfaceDocumentId, Solution AfterRepin)> CreateInterfaceExtractionSolutionAsync(
         string workspaceId,
         ICompilationCache compilationCache,
+        SanctionedPathValidator validatePath,
         Solution solution,
         Document sourceDocument,
         CompilationUnitSyntax sourceRoot,
@@ -683,7 +707,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     {
         var targetProject = ResolveProject(solution, targetProjectName);
         var targetProjectDirectory = Path.GetDirectoryName(targetProject.FilePath)
-            ?? throw new InvalidOperationException("Target project must have a file path on disk.");
+            ?? throw InvalidOperationErrors.Internal("Target project must have a file path on disk.");
         var isCrossProject = targetProject.Id != sourceDocument.Project.Id;
         var (interfaceDirectory, namespaceName) = ResolveInterfaceDestination(
             sourceDocument.Project, targetProject, targetProjectDirectory, typeSymbol);
@@ -703,6 +727,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, sourceSemanticModel, ct);
         var interfaceFilePath = Path.Combine(interfaceDirectory, interfaceName + ".cs");
+        await validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
         if (File.Exists(interfaceFilePath))
         {
             throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);

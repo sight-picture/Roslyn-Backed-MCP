@@ -2,6 +2,7 @@ using System.ComponentModel;
 using RoslynMcp.Core.Services;
 using ModelContextProtocol.Server;
 using RoslynMcp.Host.Stdio.Catalog;
+using RoslynMcp.Host.Stdio.Security;
 
 namespace RoslynMcp.Host.Stdio.Tools;
 
@@ -69,8 +70,9 @@ public static class SuppressionTools
         "Verify an existing #pragma warning disable/restore pair covers a fire line."),
      Description("Check whether a '#pragma warning disable/restore' pair for a diagnostic id actually covers the given 1-based line. Detects 'cosmetic pragma' bugs where the pair wraps the wrong span. Read-only.")]
     public static Task<string> VerifyPragmaSuppresses(
+        McpServer server,
         IWorkspaceExecutionGate gate,
-        ISuppressionService suppressionService,
+        IPinnedSuppressionReadService suppressionService,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file")] string filePath,
         [Description("1-based line number that should be covered (the diagnostic fire site)")] int line,
@@ -79,9 +81,31 @@ public static class SuppressionTools
         => ToolDispatch.ReadByWorkspaceIdAsync(
             gate,
             workspaceId,
-            c => suppressionService.VerifyPragmaSuppressesAsync(
-                workspaceId, filePath, line, diagnosticId, c),
+            async c => await suppressionService.VerifyPragmaSuppressesAsync(
+                workspaceId,
+                filePath,
+                await TryResolveReadPathAsync(server, workspaceId, filePath, c).ConfigureAwait(false),
+                line,
+                diagnosticId,
+                c).ConfigureAwait(false),
             ct);
+
+    /// <summary>The canonical path to read, or <see langword="null"/> when the roots do not allow it.</summary>
+    private static async Task<string?> TryResolveReadPathAsync(
+        McpServer server, string workspaceId, string filePath, CancellationToken ct)
+    {
+        try
+        {
+            return await ClientRootPathValidator.ValidatePathAgainstRootsAsync(
+                server, filePath, ct,
+                expandSanctionedRoots: RootExpansionGrantRegistry.IsGranted(workspaceId)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException
+            or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     /// <remarks>
     /// Both refusal conditions exist because relocating the restore across a

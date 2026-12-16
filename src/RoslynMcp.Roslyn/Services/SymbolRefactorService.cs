@@ -32,6 +32,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     private readonly IWorkspaceManager _workspace;
     private readonly ICompositePreviewStore _compositePreviewStore;
     private readonly IDiRegistrationService _diRegistrationService;
+    private readonly SanctionedPathValidator _validatePath;
 
     // symbol-refactor-preview-auto-applies-without-explicit-apply-call: in-memory
     // composite chaining needs the concrete services' Solution-threading overloads.
@@ -45,8 +46,10 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         EditService editService,
         RestructureService restructureService,
         ICompositePreviewStore compositePreviewStore,
-        IDiRegistrationService diRegistrationService)
+        IDiRegistrationService diRegistrationService,
+        SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _compositePreviewStore = compositePreviewStore;
         _diRegistrationService = diRegistrationService;
@@ -207,7 +210,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var mutations = new List<CompositeFileMutation>();
         var changes = new List<FileChangeDto>();
 
-        EmitPartitionFiles(context, partitions, mutations, changes);
+        await EmitPartitionFilesAsync(workspaceId, context, partitions, mutations, changes, ct).ConfigureAwait(false);
         var sourceOriginalContent = await EmitFacadeFileAsync(
             context, sourceFilePath, sourceType, partitions, mutations, changes, ct).ConfigureAwait(false);
         var hasRegistrationRewrite = await EmitDiRegistrationDeltaAsync(
@@ -385,11 +388,13 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     //    instance fields those methods reference (split-service-with-di-broken-output). When
     //    the source constructor copied parameters into any of those fields, BuildPartitionFile
     //    also emits a constructor reproducing exactly those copies.
-    private static void EmitPartitionFiles(
+    private async Task EmitPartitionFilesAsync(
+        string workspaceId,
         SplitServiceContext context,
         IReadOnlyList<SplitServicePartition> partitions,
         List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes)
+        List<FileChangeDto> changes,
+        CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
         var claimedPartitionFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -406,7 +411,8 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             var referencedFields = ResolveFieldsReferencedByMethods(context.FieldDeclarations, rawPartitionMethods);
 
             var partitionFilePath = Path.Combine(context.SourceDirectory, $"{partition.TypeName}.cs");
-            RefusePartitionFileCollision(context, partition.TypeName, partitionFilePath, claimedPartitionFiles);
+            await RefusePartitionFileCollisionAsync(
+                workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, ct).ConfigureAwait(false);
             var partitionInjections = referencedFields
                 .SelectMany(field => field.Declaration.Variables)
                 .Select(declarator => context.ConstructorInjections.GetValueOrDefault(declarator.Identifier.ValueText))
@@ -543,7 +549,19 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         List<string> warnings,
         CancellationToken ct)
     {
-        var registrationInfo = await TryResolveRegistrationAsync(workspaceId, sourceType, hostRegistrationFile, ct).ConfigureAwait(false);
+        string? hostReadPath = null;
+        if (!string.IsNullOrWhiteSpace(hostRegistrationFile))
+        {
+            hostReadPath = await _validatePath.TryResolveAllowedAsync(workspaceId, hostRegistrationFile, ct).ConfigureAwait(false);
+            if (hostReadPath is null)
+            {
+                warnings.Add("hostRegistrationFile is outside the configured roots and was not read; the preview omits DI-registration deltas.");
+                return false;
+            }
+        }
+
+        var registrationInfo = await TryResolveRegistrationAsync(
+            workspaceId, sourceType, hostRegistrationFile, hostReadPath, ct).ConfigureAwait(false);
         if (registrationInfo is null)
         {
             warnings.Add(
@@ -557,7 +575,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var inSourceFile = FileSystemPath.Comparer.Equals(Path.GetFullPath(registrationFilePath), Path.GetFullPath(sourceFilePath));
         var originalContent = inSourceFile
             ? sourceOriginalContent
-            : await File.ReadAllTextAsync(registrationFilePath, ct).ConfigureAwait(false);
+            : await File.ReadAllTextAsync(hostReadPath ?? registrationFilePath, ct).ConfigureAwait(false);
         var baseContent = inSourceFile
             ? mutations.Single(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath))).UpdatedContent
                 ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.")
@@ -649,7 +667,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             .ToArray();
 
     private async Task<(string FilePath, string Lifetime)?> TryResolveRegistrationAsync(
-        string workspaceId, string sourceType, string? hostRegistrationFile, CancellationToken ct)
+        string workspaceId, string sourceType, string? hostRegistrationFile, string? hostReadPath, CancellationToken ct)
     {
         // Primary lookup: semantic scan via DiRegistrationService. Requires the workspace to
         // reference Microsoft.Extensions.DependencyInjection so that symbols resolve.
@@ -698,12 +716,14 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
 
         foreach (var candidate in candidateFiles)
         {
-            if (!File.Exists(candidate))
+            // A caller-supplied candidate keeps its spelling for identity and is read canonically.
+            var readPath = hostRegistrationFile is not null ? hostReadPath ?? candidate : candidate;
+            if (!File.Exists(readPath))
             {
                 continue;
             }
 
-            var content = await File.ReadAllTextAsync(candidate, ct).ConfigureAwait(false);
+            var content = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
             foreach (Match match in textualPattern.Matches(content))
             {
                 if (GenericsReferenceSourceType(match.Groups["generics"].Value, sourceType))
@@ -1139,16 +1159,18 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     /// workspace, or the file of an earlier partition in the same preview (duplicate TypeName).
     /// The composite apply writes each mutation unconditionally, so a collision destroys content.
     /// </summary>
-    private static void RefusePartitionFileCollision(
+    private async Task RefusePartitionFileCollisionAsync(
+        string workspaceId,
         SplitServiceContext context,
         string partitionTypeName,
         string partitionFilePath,
-        Dictionary<string, string> claimedPartitionFiles)
+        Dictionary<string, string> claimedPartitionFiles,
+        CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(partitionFilePath);
         if (claimedPartitionFiles.TryGetValue(fullPath, out var earlier))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partitions '{earlier}' and '{partitionTypeName}' would both be written to '{fullPath}'. Give each partition a distinct TypeName.");
         }
 
@@ -1157,7 +1179,7 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         var sourcePath = context.Document.FilePath;
         if (sourcePath is not null && string.Equals(Path.GetFullPath(sourcePath), fullPath, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partition '{partitionTypeName}' would be written to the source file '{fullPath}', which the facade rewrite also targets. " +
                 "Choose a partition TypeName that differs from the source file name.");
         }
@@ -1166,9 +1188,12 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             .SelectMany(project => project.Documents)
             .Any(candidate => candidate.FilePath is not null
                 && string.Equals(Path.GetFullPath(candidate.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
+        // A write destination outside the roots is refused here, before the disk is probed.
+        await _validatePath(workspaceId, fullPath, ct).ConfigureAwait(false);
+
         if (inWorkspace || File.Exists(fullPath))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Partition '{partitionTypeName}' would overwrite the existing file '{fullPath}'. " +
                 "Choose an unused partition TypeName or remove the file, then split.");
         }

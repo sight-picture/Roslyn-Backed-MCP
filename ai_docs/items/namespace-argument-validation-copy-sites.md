@@ -1,6 +1,6 @@
 # namespace-argument-validation-copy-sites — Validate and escape namespace strings outside change_type_namespace
 
-**row:** `namespace-argument-validation-copy-sites` · **pri:** `Medium` · **size:** `M` · **verified:** `12bc2c8b5395056e11d2772b593347500033e5b6` · **deps:** `relocation-destination-namespace-syntax-validation`
+**row:** `namespace-argument-validation-copy-sites` · **pri:** `Medium` · **size:** `M` · **verified:** `12bc2c8b5395056e11d2772b593347500033e5b6`
 
 ## Anchors
 

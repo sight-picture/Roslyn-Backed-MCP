@@ -18,7 +18,7 @@ public sealed class ServiceCollectionExtensionsTests
     {
         var services = new ServiceCollection();
         services.AddLogging(b => b.ClearProviders());
-        services.AddSingleton<ForkStoragePathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+        services.AddSingleton<SanctionedPathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         services.AddRoslynServices();
 
         await using var sp = services.BuildServiceProvider();
@@ -47,7 +47,7 @@ public sealed class ServiceCollectionExtensionsTests
     {
         var services = new ServiceCollection();
         services.AddLogging(b => b.ClearProviders());
-        services.AddSingleton<ForkStoragePathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+        services.AddSingleton<SanctionedPathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         services.AddRoslynServices();
 
         using var sp = services.BuildServiceProvider();
@@ -163,7 +163,7 @@ public sealed class ServiceCollectionExtensionsTests
             var services = new ServiceCollection();
             services.AddLogging(b => b.ClearProviders());
             services.AddSingleton(new PreviewStoreOptions { PersistDirectory = tempDir });
-            services.AddSingleton<ForkStoragePathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+            services.AddSingleton<SanctionedPathValidator>(Helpers.ForkStorageFixtureBoundary.ValidateAsync);
             services.AddRoslynServices();
 
             using var sp = services.BuildServiceProvider();

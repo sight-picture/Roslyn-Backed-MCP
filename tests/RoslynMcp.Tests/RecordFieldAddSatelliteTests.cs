@@ -573,7 +573,8 @@ public sealed class RecordFieldAddSatelliteTests : IsolatedWorkspaceTestBase
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService);
+            DiRegistrationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 
     private static async Task AssertSampleLibCompilesAsync(IsolatedWorkspaceScope workspace)
