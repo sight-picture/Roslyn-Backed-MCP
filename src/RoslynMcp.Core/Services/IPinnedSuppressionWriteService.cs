@@ -31,3 +31,22 @@ public interface IPinnedSuppressionWriteService
         string canonicalWritePath,
         CancellationToken ct);
 }
+
+/// <summary>
+/// Reads pragma-suppression state from a boundary-validated physical target.
+/// </summary>
+public interface IPinnedSuppressionReadService
+{
+    /// <summary>
+    /// Verifies a pragma pair, reading <paramref name="canonicalReadPath"/> while
+    /// <paramref name="filePath"/> keeps the caller's identity. A <see langword="null"/>
+    /// <paramref name="canonicalReadPath"/> means the file must not be touched.
+    /// </summary>
+    Task<PragmaVerifyResultDto> VerifyPragmaSuppressesAsync(
+        string workspaceId,
+        string filePath,
+        string? canonicalReadPath,
+        int line,
+        string diagnosticId,
+        CancellationToken ct);
+}

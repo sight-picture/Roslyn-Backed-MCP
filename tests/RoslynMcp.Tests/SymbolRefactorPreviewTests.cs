@@ -675,6 +675,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService);
+            DiRegistrationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 }

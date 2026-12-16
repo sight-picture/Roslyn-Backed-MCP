@@ -73,7 +73,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(previewStoreOptions);
         services.AddSingleton(executionGateOptions);
         services.AddSingleton(securityOptions);
-        services.AddSingleton<ForkStoragePathValidator>(provider => async (workspaceId, path, ct) =>
+        services.AddSingleton<SanctionedPathValidator>(provider => async (workspaceId, path, ct) =>
         {
             var server = RequestMcpServerContext.Current
                 ?? throw new PublicInvalidOperationException("Fork storage authorization requires an active MCP request. Retry workspace_fork_apply through the connected client.");

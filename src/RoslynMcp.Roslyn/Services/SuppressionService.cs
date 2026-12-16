@@ -10,7 +10,7 @@ using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
-public sealed class SuppressionService : ISuppressionService, IPinnedSuppressionWriteService
+public sealed class SuppressionService : ISuppressionService, IPinnedSuppressionWriteService, IPinnedSuppressionReadService
 {
     private readonly IEditorConfigService _editorConfig;
     private readonly IEditService _editService;
@@ -182,12 +182,37 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
             .ConfigureAwait(false);
     }
 
-    public async Task<PragmaVerifyResultDto> VerifyPragmaSuppressesAsync(
+    public Task<PragmaVerifyResultDto> VerifyPragmaSuppressesAsync(
         string workspaceId, string filePath, int line, string diagnosticId, CancellationToken ct)
+        => VerifyPragmaSuppressesAsync(workspaceId, filePath, filePath, line, diagnosticId, ct);
+
+    /// <inheritdoc />
+    public async Task<PragmaVerifyResultDto> VerifyPragmaSuppressesAsync(
+        string workspaceId,
+        string filePath,
+        string? canonicalReadPath,
+        int line,
+        string diagnosticId,
+        CancellationToken ct)
     {
         ValidateVerifyWidenArgs(filePath, line, diagnosticId);
         var normalizedId = diagnosticId.Trim();
-        var sourceText = await ReadSourceTextAsync(filePath, ct).ConfigureAwait(false);
+        if (canonicalReadPath is null)
+        {
+            return new PragmaVerifyResultDto(
+                Suppresses: false,
+                FilePath: Path.GetFullPath(filePath),
+                Line: line,
+                DiagnosticId: normalizedId,
+                DisableLine: null,
+                RestoreLine: null,
+                Reason: "The file is outside the configured roots and was not read.")
+            {
+                DiagnosticFiresAtLineUnavailableReason = "outside-configured-roots"
+            };
+        }
+
+        var sourceText = await ReadSourceTextAsync(canonicalReadPath, ct).ConfigureAwait(false);
         var tree = CSharpSyntaxTree.ParseText(sourceText, GetParseOptions(workspaceId, filePath), path: filePath, cancellationToken: ct);
         var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
 

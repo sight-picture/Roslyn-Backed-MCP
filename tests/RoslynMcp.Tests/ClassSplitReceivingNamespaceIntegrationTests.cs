@@ -49,7 +49,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         }
 
         var store = new CompositePreviewStore();
-        var split = new ClassSplitOrchestrator(WorkspaceManager, store);
+        var split = new ClassSplitOrchestrator(WorkspaceManager, store, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, split, workspace.WorkspaceId,
                 sourcePath, "Worker", ["Move"], newFileName, CancellationToken.None));
@@ -69,7 +69,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         await File.WriteAllTextAsync(sourcePath, source);
         await workspace.LoadAsync();
         var store = new CompositePreviewStore();
-        var split = new ClassSplitOrchestrator(WorkspaceManager, store);
+        var split = new ClassSplitOrchestrator(WorkspaceManager, store, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var preview = await split.PreviewSplitClassAsync(workspace.WorkspaceId, sourcePath, "Worker",
             ["Move"], Path.GetFileName(destination), CancellationToken.None);
         Assert.IsFalse(File.Exists(destination));
@@ -130,7 +130,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         await AssertRuntimeAsync(project, metadataName);
         var originalVersion = WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId);
         var store = new CompositePreviewStore();
-        var split = new ClassSplitOrchestrator(WorkspaceManager, store);
+        var split = new ClassSplitOrchestrator(WorkspaceManager, store, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var previewJson = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, split,
             workspace.WorkspaceId, sourcePath, "Worker", ["Move"], "Worker.Move.cs", CancellationToken.None);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(previewJson,
@@ -256,7 +256,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         await AssertNestedRuntimeAsync(project, metadataName, generic, false);
         var version = WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId);
         var store = new CompositePreviewStore();
-        var json = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, new ClassSplitOrchestrator(WorkspaceManager, store),
+        var json = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, new ClassSplitOrchestrator(WorkspaceManager, store, Helpers.ForkStorageFixtureBoundary.ValidateAsync),
             workspace.WorkspaceId, sourcePath, "Worker", ["Move"], "Worker.Move.cs", CancellationToken.None);
         TestContext.WriteLine(json);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
@@ -341,7 +341,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         var version = WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId);
         var store = new CompositePreviewStore(maxEntries: 1);
         var sentinel = store.Store(workspace.WorkspaceId, version, "sentinel", []);
-        var json = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, new ClassSplitOrchestrator(WorkspaceManager, store),
+        var json = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate, new ClassSplitOrchestrator(WorkspaceManager, store, Helpers.ForkStorageFixtureBoundary.ValidateAsync),
             workspace.WorkspaceId, sourcePath, "Worker", ["Move"], "Worker.Move.cs", CancellationToken.None);
         TestContext.WriteLine(json);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;

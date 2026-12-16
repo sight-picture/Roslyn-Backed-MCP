@@ -50,7 +50,7 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
 
         var store = new PreviewStore();
         using var cache = new CompilationCache(WorkspaceManager);
-        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         await AssertRefusesCollisionAsync(workspace, store, workspace.GetPath("Contracts", SourceFile),
             "move_type_to_project_preview", () => CrossProjectRefactoringTools.PreviewMoveTypeToProject(
                 WorkspaceExecutionGate, service, workspace.WorkspaceId, sourcePath, name, "Contracts",
@@ -111,7 +111,7 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
 
         var store = new PreviewStore();
         using var cache = new CompilationCache(WorkspaceManager);
-        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var json = await CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service,
             workspace.WorkspaceId, sourcePath, TypeName, "Contracts", "Destination");
         await AssertSingleMovedDeclarationAsync(store, json, "Contracts", "Destination.MoveProbe");
@@ -165,7 +165,7 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
         var manager = new GeneratorWorkspace(WorkspaceManager, target.Solution);
         var store = new PreviewStore();
         using var cache = new CompilationCache(manager);
-        var service = new CrossProjectRefactoringService(manager, store, cache);
+        var service = new CrossProjectRefactoringService(manager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var relocation = new NamespaceRelocationService(manager, store, NullLogger<NamespaceRelocationService>.Instance);
         Task<string> Preview() => relocate
             ? TypeMoveTools.PreviewChangeTypeNamespace(WorkspaceExecutionGate, relocation,

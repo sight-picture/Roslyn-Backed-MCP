@@ -107,7 +107,7 @@ public sealed class CrossProjectPartialTypeMoveIntegrationTests : IsolatedWorksp
 
         var store = new PreviewStore();
         using var cache = new CompilationCache(WorkspaceManager);
-        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var json = await CrossProjectRefactoringTools.PreviewMoveTypeToProject(
             WorkspaceExecutionGate, service, workspace.WorkspaceId, sourcePath, TypeName, "Contracts", DestinationNamespace);
         using var envelope = JsonDocument.Parse(json);
@@ -153,7 +153,7 @@ public sealed class CrossProjectPartialTypeMoveIntegrationTests : IsolatedWorksp
         Assert.AreEqual(0, StoreCount(store));
 
         using var cache = new CompilationCache(WorkspaceManager);
-        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service, workspace.WorkspaceId,
                 sourcePath, TypeName, "Contracts", DestinationNamespace));

@@ -988,7 +988,8 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService);
+            DiRegistrationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 
     private static Task AssertSampleLibCompilesAsync(IsolatedWorkspaceScope workspace, string evidence) =>

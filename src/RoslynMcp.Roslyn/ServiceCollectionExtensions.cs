@@ -129,6 +129,7 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<ILogger<SuppressionService>>()));
         services.AddSingleton<ISuppressionService>(sp => sp.GetRequiredService<SuppressionService>());
         services.AddSingleton<IPinnedSuppressionWriteService>(sp => sp.GetRequiredService<SuppressionService>());
+        services.AddSingleton<IPinnedSuppressionReadService>(sp => sp.GetRequiredService<SuppressionService>());
         services.AddSingleton<ICodePatternAnalyzer, CodePatternAnalyzer>();
         services.AddSingleton<EditService>();
         services.AddSingleton<IEditService>(sp => sp.GetRequiredService<EditService>());
@@ -195,7 +196,7 @@ public static class ServiceCollectionExtensions
             var logger = sp.GetRequiredService<ILogger<WorkspaceForkApplyService>>();
             var sourceOwner = manager as WorkspaceManager
                 ?? throw new PublicInvalidOperationException("Fork apply requires a WorkspaceManager that owns source-session retention.");
-            return new WorkspaceForkApplyService(manager, gate, previews, validation, tests, commands, sp.GetRequiredService<ForkStoragePathValidator>(), logger,
+            return new WorkspaceForkApplyService(manager, gate, previews, validation, tests, commands, sp.GetRequiredService<SanctionedPathValidator>(), logger,
                 sourceOwner.RunWithRetainedForkSourceAsync, sourceOwner.TryReserveForkStorageDeletion);
         });
         services.AddSingleton<IWorkspaceWarmService, WorkspaceWarmService>();
