@@ -45,7 +45,7 @@ public sealed class CodeMetricsService : ICodeMetricsService
         else
         {
             var projects = ProjectFilterHelper.ResolveProjects(solution, projectFilter);
-            documents = projects.SelectMany(p => p.Documents);
+            documents = projects.SelectMany(p => p.Documents).Where(d => !PathFilter.IsPackageFile(d.FilePath));
         }
 
         foreach (var doc in documents)

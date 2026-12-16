@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis.FindSymbols;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -183,7 +184,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
             var compilation = await _compilationCache.GetCompilationAsync(workspaceId, testProject, ct).ConfigureAwait(false);
             if (compilation is null) continue;
 
-            foreach (var document in testProject.Documents)
+            foreach (var document in testProject.Documents.Where(d => !PathFilter.IsPackageFile(d.FilePath)))
             {
                 var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
                 var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
@@ -352,7 +353,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
         foreach (var testProject in scopedProjects.Where(p => testProjectIds.Contains(p.Id)))
         {
             ct.ThrowIfCancellationRequested();
-            foreach (var document in testProject.Documents)
+            foreach (var document in testProject.Documents.Where(d => !PathFilter.IsPackageFile(d.FilePath)))
             {
                 await ScanDocumentForMockDriftAsync(document, solution, testProjectIds, warnings, ct).ConfigureAwait(false);
             }
@@ -504,7 +505,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
         {
             if (testProjectIds.Contains(project.Id)) continue;
             ct.ThrowIfCancellationRequested();
-            foreach (var document in project.Documents)
+            foreach (var document in project.Documents.Where(d => !PathFilter.IsPackageFile(d.FilePath)))
             {
                 var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
                 var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
@@ -585,6 +586,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
             if (method.IsImplicitlyDeclared) continue;
             if (method.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor)) continue;
             if (method.Locations.All(l => l.Kind == LocationKind.MetadataFile)) continue;
+            if (PathFilter.IsDeclaredOnlyInPackageFiles(method)) continue;
             if (method.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.Protected or Accessibility.ProtectedOrInternal))
                 continue;
             accumulator.Add(method.OriginalDefinition.ToDisplayString());

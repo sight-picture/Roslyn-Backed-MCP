@@ -108,7 +108,7 @@ public sealed class CouplingAnalysisService : ICouplingAnalysisService
             foreach (var symbol in RoslynSymbolTraversal.EnumerateNamedTypes(compilation.Assembly.GlobalNamespace))
             {
                 ct.ThrowIfCancellationRequested();
-                if (ShouldAnalyze(symbol, includeInterfaces))
+                if (ShouldAnalyze(symbol, includeInterfaces) && !PathFilter.IsDeclaredOnlyInPackageFiles(symbol))
                 {
                     candidates.Add(new CouplingCandidate(symbol, project, compilation));
                 }

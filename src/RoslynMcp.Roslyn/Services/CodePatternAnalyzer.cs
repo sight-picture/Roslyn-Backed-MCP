@@ -279,6 +279,7 @@ public sealed partial class CodePatternAnalyzer : ICodePatternAnalyzer
             foreach (var tree in compilation.SyntaxTrees)
             {
                 if (ct.IsCancellationRequested || results.Count >= limit) break;
+                if (PathFilter.IsPackageFile(tree.FilePath)) continue;
 
                 var semanticModel = compilation.GetSemanticModel(tree);
                 var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
