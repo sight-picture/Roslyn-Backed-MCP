@@ -42,7 +42,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         _logger.LogDebug("SymbolSearchService.SearchSymbolsAsync: workspaceId={WorkspaceId} query={Query} projectFilter={ProjectFilter} kindFilter={KindFilter} namespaceFilter={NamespaceFilter} maxResults={MaxResults}", workspaceId, query, projectFilter, kindFilter, namespaceFilter, maxResults);
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var results = new List<SymbolDto>();
-        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var seenKeys = new HashSet<(string? Assembly, string Display)>();
 
         var selectedProjects = ResolveSelectedProjects(solution, projectFilter);
         if (selectedProjects is { Count: 0 })
@@ -86,7 +86,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         string? namespaceFilter,
         IReadOnlyList<Project>? selectedProjects,
         List<SymbolDto> results,
-        HashSet<string> seenKeys,
+        HashSet<(string? Assembly, string Display)> seenKeys,
         CancellationToken ct)
     {
         if (selectedProjects is null)
@@ -113,7 +113,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         string? namespaceFilter,
         Solution solution,
         List<SymbolDto> results,
-        HashSet<string> seenKeys,
+        HashSet<(string? Assembly, string Display)> seenKeys,
         CancellationToken ct)
     {
         foreach (var symbol in symbols)
@@ -135,7 +135,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         string? namespaceFilter,
         IReadOnlyList<Project>? selectedProjects,
         List<SymbolDto> results,
-        HashSet<string> seenKeys,
+        HashSet<(string? Assembly, string Display)> seenKeys,
         CancellationToken ct)
     {
         IEnumerable<Project> projects = selectedProjects is null ? solution.Projects : selectedProjects;
@@ -166,7 +166,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         string? namespaceFilter,
         Solution solution,
         List<SymbolDto> results,
-        HashSet<string> seenKeys,
+        HashSet<(string? Assembly, string Display)> seenKeys,
         CancellationToken ct)
     {
         foreach (var typeSymbol in RoslynSymbolTraversal.EnumerateNamedTypes(root))
@@ -207,7 +207,7 @@ public sealed class SymbolSearchService : ISymbolSearchService
         string? namespaceFilter,
         Solution solution,
         List<SymbolDto> results,
-        HashSet<string> seenKeys,
+        HashSet<(string? Assembly, string Display)> seenKeys,
         CancellationToken ct)
     {
         if (ct.IsCancellationRequested) return false;
@@ -219,8 +219,14 @@ public sealed class SymbolSearchService : ISymbolSearchService
         if (namespaceFilter is not null && NamespaceNameIdentity.Of(symbol.ContainingNamespace) != NamespaceNameIdentity.Of(namespaceFilter))
             return true;
 
-        // Dedupe by SymbolDisplayString — same symbol surfaces from both passes for simple names.
-        var key = symbol.ToDisplayString();
+        // The same symbol surfaces from both passes for simple names, possibly as different
+        // compilation instances, so a source declaration is identified by (assembly name, display).
+        // Namespaces (no single declaring assembly) and metadata symbols (one library type arrives
+        // under differently named reference assemblies across target frameworks) use display alone.
+        var assembly = symbol is not INamespaceSymbol && symbol.Locations.Any(static l => l.IsInSource)
+            ? symbol.ContainingAssembly?.Identity.Name
+            : null;
+        var key = (assembly, symbol.ToDisplayString());
         if (!seenKeys.Add(key)) return true;
 
         results.Add(SymbolMapper.ToDto(symbol, solution));

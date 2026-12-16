@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using RoslynMcp.Core.Models;
 
 namespace RoslynMcp.Core.Services;
@@ -67,12 +68,16 @@ public sealed record WorkspaceValidationPlan(
 /// <param name="OverallStatus">
 /// One of <c>clean</c>, <c>compile-error</c>, <c>analyzer-error</c>, <c>test-failure</c>,
 /// <c>test-zero-run</c>, <c>git-status-unknown</c>, <c>timeout</c>, <c>compile-incomplete</c>,
-/// or <c>workspace-changed</c>. Only <c>clean</c> is passing.
+/// <c>test-discovery-incomplete</c>, or <c>workspace-changed</c>. Only <c>clean</c> is passing.
 /// Compiler and analyzer errors take precedence over test outcomes. <c>compile-incomplete</c>
 /// means compilation was cancelled or fewer projects completed than were selected, with no
 /// higher-priority error or test outcome. <c>test-zero-run</c> means a non-empty discovered
 /// filter produced no reported tests. <c>git-status-unknown</c> means Git collection timed out
 /// and an otherwise clean verdict used the change-tracker fallback scope.
+/// <c>test-discovery-incomplete</c> means an otherwise clean verdict rests on a partial related-test
+/// set: a reference sweep failed or a test project was skipped, or the executed filter covered only
+/// the first page of the related tests. A list that is only capped, with no tests executed, stays
+/// <c>clean</c> and is reported in <paramref name="Warnings"/>.
 /// <c>timeout</c> covers an internal compilation, diagnostics, or discovery phase timeout
 /// (synthetic retryable envelope), or the test runner's own timeout (its original non-retryable
 /// envelope and compilation result are retained). <c>workspace-changed</c> means an otherwise
@@ -124,4 +129,12 @@ public sealed record WorkspaceValidationDto(
     IReadOnlyList<RelatedTestCaseDto> DiscoveredTests,
     string? DotnetTestFilter,
     TestRunResultDto? TestRunResult,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>
+    /// Host-side signal, never serialized: <see cref="DotnetTestFilter"/> covers only the first page
+    /// of the related tests. Set independently of <c>summary</c>.
+    /// </summary>
+    [JsonIgnore]
+    public bool RelatedTestsTruncated { get; init; }
+}

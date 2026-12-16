@@ -367,6 +367,52 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
     }
 
     [TestMethod]
+    public async Task SearchSymbols_MrtrChoice_LinkedCopiesSharingAHandle_AreSeparatelySelectable()
+    {
+        // One file linked into two projects: the handle carries no assembly, so both entries share it.
+        var first = CreateSearchCandidate("Shared", "Linked.Shared") with { SymbolHandle = "shared-handle", Project = "A" };
+        var candidates = new[] { first, first with { Project = "B" } };
+        var searchService = new StaticSymbolSearchService(candidates);
+        var server = await GetPathAuthorizedServerAsync();
+
+        var inputRequired = await Assert.ThrowsExactlyAsync<InputRequiredException>(() => SymbolTools.SearchSymbols(
+            CreateModernFormRequestContext(server, toolName: "symbol_search"),
+            WorkspaceExecutionGate, searchService, _workspaceId,
+            query: "Shared", allowElicitation: true, ct: CancellationToken.None));
+
+        var choiceSchema = inputRequired.Result.InputRequests![RequestScopedInputAdapter.SymbolChoiceInputRequestKey]
+            .ElicitationParams?.RequestedSchema?.Properties["choice"] as ElicitRequestParams.TitledSingleSelectEnumSchema;
+        Assert.IsNotNull(choiceSchema);
+        var options = choiceSchema.OneOf.ToArray();
+        Assert.AreEqual(2, options.Select(static option => option.Const).Distinct(StringComparer.Ordinal).Count());
+        StringAssert.EndsWith(options[0].Title, "[A]");
+        StringAssert.EndsWith(options[1].Title, "[B]");
+
+        var retryContext = CreateModernFormRequestContext(
+            server,
+            new Dictionary<string, InputResponse>(StringComparer.Ordinal)
+            {
+                [RequestScopedInputAdapter.SymbolChoiceInputRequestKey] =
+                    InputResponse.FromElicitResult(new ElicitResult
+                    {
+                        Action = "accept",
+                        Content = new Dictionary<string, JsonElement>
+                        {
+                            ["choice"] = JsonSerializer.SerializeToElement(options[1].Const),
+                        },
+                    }),
+            },
+            toolName: "symbol_search");
+
+        var json = await SymbolTools.SearchSymbols(
+            retryContext, WorkspaceExecutionGate, searchService, _workspaceId,
+            query: "Shared", allowElicitation: true, ct: CancellationToken.None);
+
+        using var document = JsonDocument.Parse(json);
+        Assert.AreEqual("B", document.RootElement.GetProperty("symbols")[0].GetProperty("project").GetString());
+    }
+
+    [TestMethod]
     public async Task FindAllByMetadataNameAsync_DedupesSameSourceDeclarationAcrossProjectCompilations()
     {
         // A metadata-name lookup may see the same source declaration through more than one

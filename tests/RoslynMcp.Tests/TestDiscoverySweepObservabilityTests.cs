@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.Extensions.Logging;
@@ -50,6 +51,7 @@ public sealed class TestDiscoverySweepObservabilityTests
         Assert.IsFalse(result.Diagnostics.HeuristicsAttempted.Contains("direct-reference"));
         Assert.IsTrue(result.Diagnostics.HeuristicsAttempted.Contains("type-name"));
         Assert.IsTrue(logger.Exceptions.Any(e => e.Message == SecretText), "exception must reach the logger");
+        AssertIncompleteSignalIsHostOnly(result.Diagnostics);
     }
 
     [TestMethod]
@@ -104,6 +106,7 @@ public sealed class TestDiscoverySweepObservabilityTests
         CollectionAssert.AreEqual(
             new[] { "direct-reference", "type-name", "file-name" },
             result.Diagnostics.HeuristicsAttempted.ToArray());
+        Assert.IsFalse(result.Diagnostics.SweepIncomplete);
         Assert.AreEqual(0, logger.Exceptions.Count);
     }
 
@@ -125,6 +128,7 @@ public sealed class TestDiscoverySweepObservabilityTests
         Assert.IsFalse(result.Diagnostics.HeuristicsAttempted.Contains("reference-sweep"));
         Assert.IsTrue(result.Diagnostics.HeuristicsAttempted.Contains("symbol-name"));
         Assert.IsTrue(logger.Exceptions.Any(e => e.Message == SecretText));
+        AssertIncompleteSignalIsHostOnly(result.Diagnostics);
     }
 
     [TestMethod]
@@ -152,6 +156,14 @@ public sealed class TestDiscoverySweepObservabilityTests
         CollectionAssert.AreEqual(
             new[] { "symbol-name", "container-name", "reference-sweep" },
             result.Diagnostics.HeuristicsAttempted.ToArray());
+        Assert.IsFalse(result.Diagnostics.SweepIncomplete);
+    }
+
+    private static void AssertIncompleteSignalIsHostOnly(RelatedTestsDiagnosticsDto diagnostics)
+    {
+        Assert.IsTrue(diagnostics.SweepIncomplete);
+        Assert.IsFalse(JsonSerializer.Serialize(diagnostics).Contains(
+            nameof(diagnostics.SweepIncomplete), StringComparison.OrdinalIgnoreCase));
     }
 
     private static void AssertPayloadSafe(RelatedTestsDiagnosticsDto diagnostics, string sourcePath)
