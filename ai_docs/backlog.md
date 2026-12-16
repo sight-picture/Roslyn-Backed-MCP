@@ -260,7 +260,7 @@
 | `extract-method-outer-guard-on-member-lost` | Medium | — | **Keep nullable state for fields guarded outside the selection** — extract_method gives the new method a CS8602 the original did not have. [type: bug] [source: remediation 2026-12-15 follow-up] | S | items/extract-method-outer-guard-on-member-lost.md |
 | `split-service-di-rewrites-disabled-registration` | Medium | — | **Leave #if-disabled registrations alone when splitting a service** — the textual rewrite also rewrites a registration inside disabled code, using the active registration's lifetime. [type: bug] [source: remediation 2026-12-15 follow-up] | S | items/split-service-di-rewrites-disabled-registration.md |
 | `validate-workspace-drops-related-test-diagnostics` | Medium | — | **Report related-test discovery diagnostics from validate_workspace** — they are discarded, so an incomplete sweep can report clean with partial or no related tests. [type: bug] [source: remediation 2026-12-15 follow-up] | S | items/validate-workspace-drops-related-test-diagnostics.md |
-| `actionlint-api-fallback-unauthenticated` | Medium | — | **Authenticate the actionlint API fallback** — the unauthenticated asset download hits the GitHub rate limit on hosted runners and fails release verification. [type: bug] [source: reconcile-branches 2026-12-15] | S | items/actionlint-api-fallback-unauthenticated.md |
+| `actionlint-api-fallback-unauthenticated` | Medium | — | **Authenticate the actionlint API fallback** — the unauthenticated asset download hits the GitHub rate limit on hosted runners and fails release verification. [type: bug] [source: reconcile-branches 2026-12-15] | M | items/actionlint-api-fallback-unauthenticated.md |
 
 ## Low
 

@@ -1,6 +1,6 @@
 # actionlint-api-fallback-unauthenticated — Authenticate the actionlint release-asset API fallback
 
-**row:** `actionlint-api-fallback-unauthenticated` · **pri:** `Medium` · **size:** `S` · **verified:** `46abcd8712e1ae19ad417fddd7c88e0e984463e6`
+**row:** `actionlint-api-fallback-unauthenticated` · **pri:** `Medium` · **size:** `M` · **verified:** `46abcd8712e1ae19ad417fddd7c88e0e984463e6`
 
 ## Anchors
 
