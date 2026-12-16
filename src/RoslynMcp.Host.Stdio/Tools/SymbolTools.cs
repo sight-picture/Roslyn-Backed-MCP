@@ -109,6 +109,9 @@ public static class SymbolTools
                     var label = string.IsNullOrEmpty(r.Location?.FilePath)
                         ? $"{r.Kind} {r.FullyQualifiedName}"
                         : $"{r.Kind} {r.FullyQualifiedName} — {Path.GetFileName(r.Location?.FilePath)}:{r.Location?.StartLine}";
+                    // Linked copies differ only by declaring project.
+                    if (!string.IsNullOrEmpty(r.Project))
+                        label += $" [{r.Project}]";
                     var choiceToken = CreateSymbolChoiceToken(r);
                     choiceTokens.Add(choiceToken);
                     options.Add((choiceToken, label));
@@ -897,16 +900,17 @@ public static class SymbolTools
 
     /// <summary>
     /// Creates a stable opaque choice token for a search result. Source symbols and named types
-    /// use their stable handle. Metadata members can legitimately lack a handle, so those use a
-    /// deterministic kind/FQN/project/location projection before hashing rather than disabling
-    /// the entire multi-candidate prompt with an empty option key.
+    /// use their stable handle plus the declaring project, because the handle carries no assembly
+    /// and copies of a linked file share it. Metadata members can legitimately lack a handle, so
+    /// those use a deterministic kind/FQN/project/location projection before hashing rather than
+    /// disabling the entire multi-candidate prompt with an empty option key.
     /// </summary>
     internal static string CreateSymbolChoiceToken(Core.Models.SymbolDto candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         if (!string.IsNullOrWhiteSpace(candidate.SymbolHandle))
         {
-            return CreateSymbolChoiceToken(candidate.SymbolHandle);
+            return CreateSymbolChoiceToken(string.Join("\u001f", candidate.SymbolHandle, candidate.Project ?? string.Empty));
         }
 
         var identity = string.Join(
