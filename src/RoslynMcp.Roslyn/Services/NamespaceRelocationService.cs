@@ -80,7 +80,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         {
             throw new PublicArgumentException("Destination namespace must be provided.", nameof(toNamespace));
         }
-        if (NamespaceNameIdentity.AreSame(fromNamespace, toNamespace))
+        var destinationNamespace = ReceivingNamespaceFactory.TryNormalizeName(toNamespace)
+            ?? throw new PublicArgumentException("Destination namespace must be a dot-separated list of C# identifiers.", nameof(toNamespace));
+        if (NamespaceNameIdentity.AreSame(fromNamespace, destinationNamespace))
         {
             throw new PublicArgumentException("Source and destination namespaces must differ.", nameof(toNamespace));
         }
@@ -124,7 +126,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         //       top-level namespace declaration in the same file;
         //   (c) with file relocation, write the selected type to the destination file and
         //       remove its declaration from the source file.
-        var tracking = await ConsumerBindings.CaptureAsync(solution, sourceDocument, typeDecl, selectedType, toNamespace, ct)
+        var tracking = await ConsumerBindings.CaptureAsync(solution, sourceDocument, typeDecl, selectedType, destinationNamespace, ct)
             .ConfigureAwait(false);
         var annotatedSource = tracking.Solution.GetDocument(sourceDocument.Id)
             ?? throw InvalidOperationErrors.Internal("The annotated source document is unavailable.");
@@ -136,7 +138,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             annotatedSource,
             annotatedRoot,
             annotatedType,
-            toNamespace,
+            destinationNamespace,
             resolvedDestinationPath,
             isRelocating,
             ct).ConfigureAwait(false);
@@ -444,9 +446,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
 
         // The moved copy keeps the type's own trivia (doc comments included), so none is left
         // behind in the retained file; the end-of-file trivia stays in the retained file.
-        var (movedMember, namespaceUsings) = MovedDeclarationFileWriter.PrepareMovedMember(
+        var (movedMember, namespaceExterns, namespaceUsings) = MovedDeclarationFileWriter.PrepareMovedMember(
             root, typeDecl, SyntaxFactory.List<UsingDirectiveSyntax>(), SyntaxFactory.TriviaList(),
-            endOfFileTravelsWithMember: false, semanticModel, ct);
+            endOfFileTravelsWithMember: false, semanticModel, new HashSet<string>(), ct);
 
         var containingNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().First();
         var outermostNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Last();
@@ -506,6 +508,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var appended = SyntaxFactory.NamespaceDeclaration(ReceivingNamespaceFactory.CreateName(toNamespace))
             // The enclosing namespace scopes' imports stay with the retained declarations; the
             // moved copy gets its own so it keeps the bindings it was written against.
+            .WithExterns(namespaceExterns)
             .WithUsings(namespaceUsings)
             .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(relocatedType))
             .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken).WithTrailingTrivia(endOfLine))
@@ -531,7 +534,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             ReceivingNamespaceFactory.Create(toNamespace, receivingOptions),
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed, SyntaxFactory.CarriageReturnLineFeed));
         var (root, _) = MovedDeclarationFileWriter.CreateCompilationUnit(
-            sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, ct);
+            sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, new HashSet<string>(), ct);
         if (transferGlobalUsings)
             return root;
 
@@ -944,10 +947,12 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     .ToDictionary(pair => (UsingDirectiveSyntax)pair.Node, pair => pair.Item);
                 if (badAliases.Count == 0)
                     continue;
+                var missing = badAliases.Where(pair => pair.Value.ExternAlias is { } alias && !IsExternAliasInScope(pair.Key, alias))
+                    .Select(pair => pair.Value.ExternAlias!).ToArray();
                 var qualified = root.ReplaceNodes(badAliases.Keys, (original, rewritten) =>
                     rewritten.WithNamespaceOrType(WithQualifierTrivia(CreateQualifiedDestination(badAliases[original].ExternAlias),
                         rewritten.NamespaceOrType)));
-                solution = solution.WithDocumentSyntaxRoot(id, qualified);
+                solution = solution.WithDocumentSyntaxRoot(id, DeclareExternAliases(qualified, missing));
             }
             return solution;
         }
@@ -1017,8 +1022,11 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     .ToDictionary(pair => pair.Node, pair => pair.Item);
                 if (sites.Count > 0)
                 {
-                    rewrites.Add((id, root.ReplaceNodes(sites.Keys, (original, rewritten) =>
-                        Qualify(rewritten, sites[original]))));
+                    var missing = sites.Where(pair => pair.Value.ExternAlias is { } alias && !IsExternAliasInScope(pair.Key, alias))
+                        .Select(pair => pair.Value.ExternAlias!).ToArray();
+                    var qualified = root.ReplaceNodes(sites.Keys, (original, rewritten) =>
+                        Qualify(rewritten, sites[original]));
+                    rewrites.Add((id, DeclareExternAliases(qualified, missing)));
                 }
             }
             foreach (var (id, root) in rewrites)
@@ -1523,6 +1531,34 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             if (!_importMarkers.TryGetValue((document, directive.Span), out var marker))
                 _importMarkers.Add((document, directive.Span), marker = new SyntaxAnnotation(AnnotationKind));
             return marker;
+        }
+
+        /// <summary>
+        /// Adds the <c>extern alias</c> directives an edited file needs for its new qualifiers: a
+        /// reference reached through another file's global using alias has no directive of its own.
+        /// Where a directive cannot work (a linked file whose other project lacks the alias, or a
+        /// name already taken by a using alias) the final binding check refuses the preview.
+        /// </summary>
+        private static CompilationUnitSyntax DeclareExternAliases(CompilationUnitSyntax root, IEnumerable<string> aliases)
+        {
+            var endOfLine = DocumentEndOfLine(root);
+            foreach (var alias in aliases.Distinct(StringComparer.Ordinal))
+            {
+                var directive = SyntaxFactory.ExternAliasDirective(alias)
+                    .WithExternKeyword(SyntaxFactory.Token(SyntaxKind.ExternKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithAliasKeyword(SyntaxFactory.Token(SyntaxKind.AliasKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithTrailingTrivia(endOfLine);
+                if (root.Externs.Count == 0)
+                {
+                    // The file header and file-wide directives stay above the new first directive.
+                    var prelude = MovedDeclarationFileWriter.GetFilePrelude(root);
+                    var first = root.GetFirstToken();
+                    root = root.ReplaceToken(first, first.WithLeadingTrivia(first.LeadingTrivia.Skip(prelude.Count)));
+                    directive = directive.WithLeadingTrivia(prelude);
+                }
+                root = root.AddExterns(directive);
+            }
+            return root;
         }
 
         private static bool IsExternAliasInScope(SyntaxNode node, string alias) =>

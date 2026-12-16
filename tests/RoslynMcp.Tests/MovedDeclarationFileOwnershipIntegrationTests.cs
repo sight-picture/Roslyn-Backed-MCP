@@ -262,6 +262,108 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
     public Task Native_Move_Preserves_Local_Policy(string route, bool selectedFirst) =>
         Native_Move_Preserves_File_And_Declaration_Roles(route, "namespace", selectedFirst, false, "14.0", "explicit", "local-policy");
 
+    private const string ExternBody = "extern alias Dep;\n\nnamespace Old;\npublic class Selected { public Dep::P.W? First; public Dep.P.W? Second; }\npublic class Retained { }\n";
+    private const string ExternRootImport = "extern alias Dep;\nusing Q = Dep::P.W;\n\nnamespace Old;\npublic class Selected { public Q? First; public Q? Second; }\npublic class Retained { }\n";
+    private const string ExternNamespaceImport = "extern alias Dep;\n\nnamespace Old;\nusing Q = Dep::P.W;\npublic class Selected { public Q? First; public Q? Second; }\npublic class Retained { }\n";
+    private const string ExternGuarded = "#if NET\nextern alias Dep;\n#endif\nusing System;\n\nnamespace Old;\npublic class Selected { public Dep::P.W? First; public Dep::P.W? Second; }\npublic class Retained { }\n";
+    private const string ExternNamespaceScoped = "namespace Old\n{\n    extern alias Dep;\n\n    public class Selected { public Dep::P.W? First; public Dep.P.W? Second; }\n    public class Retained { }\n}\n";
+
+    [TestMethod]
+    [DataRow("Dep", ExternBody, true, DisplayName = "alias only, member body")]
+    [DataRow("global,Dep", ExternBody, true, DisplayName = "global and alias, member body")]
+    [DataRow("Dep", ExternRootImport, true, DisplayName = "alias only, file import")]
+    [DataRow("global,Dep", ExternNamespaceImport, true, DisplayName = "global and alias, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, true, DisplayName = "alias only, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, false, DisplayName = "same file, namespace import")]
+    [DataRow("Dep", ExternGuarded, true, DisplayName = "guarded extern directive")]
+    [DataRow("Dep", ExternNamespaceScoped, false, DisplayName = "same file, namespace-scoped extern")]
+    public async Task Relocation_Carries_Required_Extern_Aliases(string aliases, string source, bool newFile)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = await SetUpExternSourceAsync(workspace, aliases, source);
+        var targetPath = newFile ? workspace.GetPath("SampleApp", "Moved.cs") : sourcePath;
+        await workspace.LoadAsync();
+
+        var preview = await new NamespaceRelocationService(WorkspaceManager, PreviewStore, NullLogger<NamespaceRelocationService>.Instance)
+            .PreviewChangeTypeNamespaceAsync(workspace.WorkspaceId, "Selected", "Old", "New", newFile ? targetPath : null, CancellationToken.None);
+
+        var modified = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        await AssertExternBindingsAsync(modified, "SampleApp", "New.Selected", sourcePath, targetPath);
+    }
+
+    [TestMethod]
+    [DataRow("global,Dep", ExternBody, DisplayName = "global and alias, member body")]
+    [DataRow("", ExternBody, DisplayName = "unaliased, member body")]
+    [DataRow("Dep", ExternBody, DisplayName = "alias only, member body")]
+    [DataRow(null, ExternBody, DisplayName = "no reference, member body")]
+    [DataRow("global,Dep", ExternRootImport, DisplayName = "global and alias, file import")]
+    [DataRow("", ExternRootImport, DisplayName = "unaliased, file import")]
+    [DataRow("global,Dep", ExternNamespaceImport, DisplayName = "global and alias, namespace import")]
+    [DataRow("Dep", ExternNamespaceImport, DisplayName = "alias only, namespace import")]
+    [DataRow("", ExternNamespaceImport, DisplayName = "unaliased, namespace import")]
+    [DataRow(null, ExternRootImport, DisplayName = "no reference, file import")]
+    public async Task MoveToProject_Resolves_Extern_Aliases_In_The_Receiver_Or_Refuses(string? receiverAliases, string source)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = await SetUpExternSourceAsync(workspace, "Dep", source);
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        if (receiverAliases is not null)
+        {
+            var receiverPath = workspace.GetPath("Contracts", "Contracts.csproj");
+            var receiver = XDocument.Load(receiverPath);
+            var reference = new XElement("ProjectReference", new XAttribute("Include", "../SampleLib/SampleLib.csproj"));
+            if (receiverAliases.Length > 0) reference.SetAttributeValue("Aliases", receiverAliases);
+            receiver.Root!.Add(new XElement("ItemGroup", reference));
+            receiver.Save(receiverPath);
+        }
+        await workspace.LoadAsync();
+        Task<RefactoringPreviewDto> Preview() => CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", "Contracts", "New", CancellationToken.None);
+
+        if (receiverAliases is null)
+        {
+            var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(Preview);
+            StringAssert.Contains(refusal.Message, "extern alias");
+            Assert.IsFalse(refusal.Message.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase));
+            return;
+        }
+
+        var preview = await Preview();
+        var modified = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        await AssertExternBindingsAsync(modified, "Contracts", "New.Selected", sourcePath,
+            workspace.GetPath("Contracts", "ExternSource.cs"));
+    }
+
+    private static async Task<string> SetUpExternSourceAsync(IsolatedWorkspaceScope workspace, string aliases, string source)
+    {
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", aliases);
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "ExternTarget.cs"), "namespace P; public class W { }\n");
+        var sourcePath = workspace.GetPath("SampleApp", "ExternSource.cs");
+        await File.WriteAllTextAsync(sourcePath, source);
+        return sourcePath;
+    }
+
+    private static async Task AssertExternBindingsAsync(
+        Solution solution, string projectName, string metadataName, params string[] paths)
+    {
+        var compilation = (await solution.Projects.Single(p => p.Name == projectName).GetCompilationAsync())!;
+        var type = compilation.GetTypeByMetadataName(metadataName);
+        Assert.IsNotNull(type, metadataName);
+        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+        {
+            Assert.AreEqual("P.W", field.Type.ContainingNamespace?.Name + "." + field.Type.Name, field.Name);
+            Assert.AreEqual("SampleLib", field.Type.ContainingAssembly?.Name, field.Name);
+        }
+        var errors = compilation.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error && paths.Contains(d.Location.SourceTree?.FilePath))
+            .Select(d => d.ToString()).ToArray();
+        Assert.IsEmpty(errors, string.Join("\n", errors) + "\n" + string.Join("\n---\n", type.DeclaringSyntaxReferences.Select(r => r.SyntaxTree.ToString())));
+    }
+
     private static string CompilationPolicy(CSharpCompilationOptions options) => JsonSerializer.Serialize(new
     {
         options.OutputKind,
