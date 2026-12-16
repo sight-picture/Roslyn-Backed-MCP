@@ -632,6 +632,7 @@ public sealed class DogReadableTests
         var scaffolder = new SingleTestScaffolder(
             Services.WorkspaceManager,
             Services.FileOperationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync,
             reporter,
             readAllText: path =>
                 (string.Equals(path, unreadablePath, StringComparison.OrdinalIgnoreCase) ||
@@ -699,6 +700,7 @@ public sealed class DogReadableTests
         var scaffolder = new SingleTestScaffolder(
             Services.WorkspaceManager,
             Services.FileOperationService,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync,
             readAllText: _ => throw expected);
 
         Task Act() => scaffolder.PreviewAsync(
@@ -748,7 +750,8 @@ public sealed class DogReplayTests
         // detection go through GetStatus on the facade, so this counter isolates exactly the work the
         // hoist is meant to keep off the replayed leg.
         var countingWorkspace = new CountingWorkspaceManager(Services.WorkspaceManager);
-        var scaffoldingService = new ScaffoldingService(countingWorkspace, Services.FileOperationService, Services.PreviewStore);
+        var scaffoldingService = new ScaffoldingService(countingWorkspace, Services.FileOperationService, Services.PreviewStore,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var provider = new ReplayTestNameSuggestionProvider("Speak_WhenDogIsReady_ReturnsBark");
         var request = new ScaffoldTestDto(
             "SampleLib.Tests",

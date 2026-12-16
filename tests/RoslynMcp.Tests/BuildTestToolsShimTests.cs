@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Server;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
 
@@ -81,7 +83,13 @@ public sealed class BuildTestToolsShimTests : SharedWorkspaceTestBase
             CompileCheckService);
 
         var programPath = FindDocumentPath("Program.cs");
+        await using var services = new ServiceCollection()
+            .AddSingleton(new SecurityOptions { SanctionedRoots = [Path.GetDirectoryName(SampleSolutionPath)!] })
+            .BuildServiceProvider();
+        await using var server = McpServer.Create(
+            new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions(), serviceProvider: services);
         var json = await SuppressionTools.VerifyPragmaSuppresses(
+            server,
             WorkspaceExecutionGate,
             suppressionService,
             WorkspaceId,
@@ -91,6 +99,7 @@ public sealed class BuildTestToolsShimTests : SharedWorkspaceTestBase
             ct: CancellationToken.None);
 
         AssertJsonObject(json);
+        Assert.IsFalse(json.Contains("outside-configured-roots", StringComparison.Ordinal), json);
     }
 
     [TestMethod]

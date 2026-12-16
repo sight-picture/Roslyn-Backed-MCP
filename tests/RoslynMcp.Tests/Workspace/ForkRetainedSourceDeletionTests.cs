@@ -345,7 +345,7 @@ public sealed class ForkRetainedSourceDeletionTests
         await using var service = new WorkspaceForkApplyService(new FailClosedWorkspaceManagerStub(), fixture.Gate,
             fixture.Store, fixture.Provider.GetRequiredService<IWorkspaceValidationService>(),
             fixture.Provider.GetRequiredService<ITestRunnerService>(), fixture.Provider.GetRequiredService<IDotnetCommandRunner>(),
-            fixture.Provider.GetRequiredService<ForkStoragePathValidator>(), NullLogger<WorkspaceForkApplyService>.Instance,
+            fixture.Provider.GetRequiredService<SanctionedPathValidator>(), NullLogger<WorkspaceForkApplyService>.Instance,
             fixture.Manager.RunWithRetainedForkSourceAsync, fixture.Manager.TryReserveForkStorageDeletion);
         var warnings = new List<string>();
         typeof(WorkspaceForkApplyService).GetMethod("CleanupFork", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -389,7 +389,7 @@ public sealed class ForkRetainedSourceDeletionTests
                     sp.GetRequiredService<Lazy<IWorkspaceExecutionGate>>(), TimeProvider.System));
             services.AddSingleton<IWorkspaceExecutionGate>(sp => new PausedGate(new WorkspaceExecutionGate(
                 new ExecutionGateOptions(), sp.GetRequiredService<IWorkspaceManager>())));
-            services.AddSingleton<ForkStoragePathValidator>(async (id, path, ct) =>
+            services.AddSingleton<SanctionedPathValidator>(async (id, path, ct) =>
             {
                 var requestedPool = Path.Combine(Path.GetDirectoryName(Project)!, ".roslynmcp", "forks");
                 if (path == requestedPool) path = Pool;
@@ -407,7 +407,7 @@ public sealed class ForkRetainedSourceDeletionTests
 
         internal WorkspaceForkApplyService CreateService(IWorkspaceValidationService validation) => new(
             Manager, Gate, Store, validation, Provider.GetRequiredService<ITestRunnerService>(),
-            Provider.GetRequiredService<IDotnetCommandRunner>(), Provider.GetRequiredService<ForkStoragePathValidator>(),
+            Provider.GetRequiredService<IDotnetCommandRunner>(), Provider.GetRequiredService<SanctionedPathValidator>(),
             NullLogger<WorkspaceForkApplyService>.Instance, Manager.RunWithRetainedForkSourceAsync, Manager.TryReserveForkStorageDeletion);
 
         internal async Task<(string Root, string Project)> CreateExpiredAsync(string name, bool nested)

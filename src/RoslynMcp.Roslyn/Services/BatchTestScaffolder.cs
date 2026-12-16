@@ -33,6 +33,7 @@ internal sealed class BatchTestScaffolder
     private readonly Action<ProjectStatusDto> _validateIsTestProject;
     private readonly Func<string?, string?, string> _resolveTestFramework;
     private readonly IUnexpectedExceptionReporter? _exceptionReporter;
+    private readonly SanctionedPathValidator _validatePath;
 
     public BatchTestScaffolder(
         IWorkspaceManager workspace,
@@ -41,6 +42,7 @@ internal sealed class BatchTestScaffolder
         Func<string, string, ProjectStatusDto> resolveProject,
         Action<ProjectStatusDto> validateIsTestProject,
         Func<string?, string?, string> resolveTestFramework,
+        SanctionedPathValidator validatePath,
         IUnexpectedExceptionReporter? exceptionReporter = null)
     {
         _workspace = workspace;
@@ -49,6 +51,7 @@ internal sealed class BatchTestScaffolder
         _resolveProject = resolveProject;
         _validateIsTestProject = validateIsTestProject;
         _resolveTestFramework = resolveTestFramework;
+        _validatePath = validatePath;
         _exceptionReporter = exceptionReporter;
     }
 
@@ -317,7 +320,8 @@ internal sealed class BatchTestScaffolder
         var testCompilation = testRoslynProject is null
             ? null
             : await testRoslynProject.GetCompilationAsync(ct).ConfigureAwait(false);
-        var siblingInference = InferSiblingPatternFromRecent(projectDirectory, testFilePath, maxSiblings: 3, testCompilation);
+        var siblingInference = await InferSiblingPatternFromRecentAsync(
+            workspaceId, projectDirectory, testFilePath, testCompilation, ct).ConfigureAwait(false);
 
         var serviceNamespace = serviceSymbol.ContainingNamespace.IsGlobalNamespace
             ? string.Empty
@@ -522,9 +526,8 @@ internal sealed class BatchTestScaffolder
     }
 
     /// <summary>
-    /// Inspects up to <paramref name="maxSiblings"/> most-recently-modified <c>*Tests.cs</c>
-    /// fixtures in <paramref name="projectDirectory"/> and returns the pattern captured from
-    /// the most recent one (used as the "primary" boilerplate template). Falls back to
+    /// Returns the pattern captured from the most-recently-modified allowed <c>*Tests.cs</c>
+    /// fixture in <paramref name="projectDirectory"/>. Falls back to
     /// repo-convention defaults (returns <see cref="SiblingInferenceResult.None"/>) when no
     /// sibling fixtures exist — the per-framework emitter then writes the framework's standard
     /// boilerplate.
@@ -534,41 +537,27 @@ internal sealed class BatchTestScaffolder
     /// <c>scaffold-test-preview-sibling-inference-overbroad</c>.
     /// </para>
     /// </summary>
-    private SiblingInferenceResult InferSiblingPatternFromRecent(
-        string projectDirectory, string destinationFilePath, int maxSiblings, Compilation? compilation = null)
+    private async Task<SiblingInferenceResult> InferSiblingPatternFromRecentAsync(
+        string workspaceId,
+        string projectDirectory,
+        string destinationFilePath,
+        Compilation? compilation,
+        CancellationToken ct)
     {
-        if (!Directory.Exists(projectDirectory))
-            return SiblingInferenceResult.None;
-
-        var destinationNormalized = Path.GetFullPath(destinationFilePath);
-        var siblings = Directory.EnumerateFiles(projectDirectory, "*Tests.cs", SearchOption.AllDirectories)
-            .Where(p =>
-            {
-                var normalized = Path.GetFullPath(p);
-                if (string.Equals(normalized, destinationNormalized, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                var rel = Path.GetRelativePath(projectDirectory, normalized);
-                return !rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    .Any(seg => string.Equals(seg, "obj", StringComparison.OrdinalIgnoreCase)
-                             || string.Equals(seg, "bin", StringComparison.OrdinalIgnoreCase));
-            })
-            .Select(p => new FileInfo(p))
-            .OrderByDescending(fi => fi.LastWriteTimeUtc)
-            .Take(maxSiblings)
-            .ToList();
-
-        if (siblings.Count == 0)
-            return SiblingInferenceResult.None;
-
+        var siblings = await SiblingTestFileDiscovery.FindAsync(
+            _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
         var warnings = new List<string>();
-        // Use the most-recently-modified sibling as the primary pattern source. The maxSiblings
-        // window above is a forward-compatible hook — today only the freshest sibling drives the
-        // scaffolded shape; future revisions can union attribute lists across the window.
+        if (siblings.AnySkipped)
+            warnings.Add(SiblingTestFiles.SkippedWarning);
+
+        if (siblings.Allowed.Count == 0)
+            return new SiblingInferenceResult(null, warnings);
+
         try
         {
-            var primary = siblings[0];
-            var sourceText = File.ReadAllText(primary.FullName);
-            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, primary.Name, compilation, primary.FullName);
+            var primary = siblings.Allowed[0];
+            var sourceText = File.ReadAllText(primary.ReadPath);
+            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, Path.GetFileName(primary.Path), compilation, primary.Path);
             return new SiblingInferenceResult(pattern, warnings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

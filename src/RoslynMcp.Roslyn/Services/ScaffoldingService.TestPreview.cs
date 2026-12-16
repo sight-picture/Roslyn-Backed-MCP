@@ -25,6 +25,7 @@ public sealed partial class ScaffoldingService
         var scaffolder = new SingleTestScaffolder(
             _workspace,
             _fileOperationService,
+            _validatePath,
             _exceptionReporter);
         return await scaffolder
             .PreviewAsync(project, framework, workspaceId, request, ct, testNameSuggestionProvider)

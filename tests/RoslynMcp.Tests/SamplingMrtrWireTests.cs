@@ -187,6 +187,72 @@ public sealed class SamplingMrtrWireTests : IsolatedWorkspaceTestBase
 
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
+    public async Task ModernSession_SiblingOutsideTheRoots_IsNeitherPromptedNorSilent()
+    {
+        const string outsideMethodName = "OutsideSampledMarker_WhenRead_Leaks";
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = Path.Combine(TestTempRoot.Current, "outside-" + Guid.NewGuid().ToString("N"));
+        var link = workspace.GetPath("SampleLib.Tests", "Linked");
+        Directory.CreateDirectory(outside);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(outside, "OutsideTests.cs"),
+                $$"""public class OutsideTests { [TestMethod] public void {{outsideMethodName}}() { } }""",
+                CancellationToken.None);
+            await workspace.LoadAsync(CancellationToken.None);
+            if (OperatingSystem.IsWindows())
+                WindowsDirectoryJunction.Create(link, outside);
+            else
+                Directory.CreateSymbolicLink(link, outside);
+
+            var scaffoldingService = new SingleTestScaffoldingService(
+                WorkspaceManager,
+                FileOperationService,
+                new RecordingReporter(),
+                (_, path, ct) => ClientRootPathValidator.ValidatePathAgainstRootsAsync(null, path, ct,
+                    securityOptions: new SecurityOptions { SanctionedRoots = [workspace.RootPath] }),
+                File.ReadAllText);
+            string? samplingRequest = null;
+#pragma warning disable MCP9005 // The handler observes what the real scaffold flow would send to the client.
+            await using var harness = await CreateProductionHarnessAsync(
+                scaffoldingService,
+                (request, _, _) =>
+                {
+                    samplingRequest = JsonSerializer.Serialize(request);
+                    return ValueTask.FromResult(SamplingResult(_suggestedName));
+                },
+                WorkspaceManager);
+#pragma warning restore MCP9005
+
+            var result = await harness.Client.CallToolAsync(
+                "scaffold_test_preview",
+                new Dictionary<string, object?>
+                {
+                    ["workspaceId"] = workspace.WorkspaceId,
+                    ["testProjectName"] = "SampleLib.Tests",
+                    ["targetTypeName"] = "Dog",
+                    ["targetMethodName"] = "Speak",
+                    ["referenceTestFile"] = string.Empty,
+                    ["useSampling"] = true,
+                },
+                cancellationToken: CancellationToken.None);
+
+            var terminalText = ((TextContentBlock)result.Content![0]).Text;
+            Assert.IsFalse(result.IsError is true, terminalText);
+            Assert.IsNotNull(samplingRequest);
+            Assert.IsFalse(samplingRequest.Contains(outsideMethodName, StringComparison.Ordinal), samplingRequest);
+            Assert.AreEqual(1, CountOccurrences(terminalText, "outside the configured roots"), terminalText);
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            DeleteDirectoryIfExists(outside);
+        }
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
     public async Task ModernSession_IncompleteSiblingDiscoveryWarning_RoundTripsOnceWithoutRescan()
     {
         const string sentinel = "SECRET-SENTINEL-mrtr-sibling-read";
@@ -236,6 +302,7 @@ public sealed class DogReadableTests
             WorkspaceManager,
             FileOperationService,
             reporter,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync,
             ReadAllText);
         var samplingCount = 0;
         string? samplingRequest = null;
@@ -1090,6 +1157,7 @@ public sealed class Dog { public void Speak() { } }
         IWorkspaceManager workspace,
         IFileOperationService fileOperationService,
         IUnexpectedExceptionReporter exceptionReporter,
+        SanctionedPathValidator validatePath,
         Func<string, string> readAllText) : IScaffoldingService
     {
         private int _attemptCount;
@@ -1115,6 +1183,7 @@ public sealed class Dog { public void Speak() { } }
             var scaffolder = new SingleTestScaffolder(
                 workspace,
                 fileOperationService,
+                validatePath,
                 exceptionReporter,
                 readAllText);
             return scaffolder.PreviewAsync(

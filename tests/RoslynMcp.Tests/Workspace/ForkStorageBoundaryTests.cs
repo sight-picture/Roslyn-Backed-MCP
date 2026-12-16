@@ -23,7 +23,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
     public async Task HostStorageValidator_MissingRequestContext_FailsClosed()
     {
         using var provider = CreateHostBoundaryProvider(TestTempRoot.Current);
-        var validator = provider.GetRequiredService<ForkStoragePathValidator>();
+        var validator = provider.GetRequiredService<SanctionedPathValidator>();
         var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             validator("missing-request", Path.Combine(TestTempRoot.Current, "never-created"), CancellationToken.None));
         StringAssert.Contains(refusal.Message, "active MCP request");
@@ -44,7 +44,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
                 clientRootPaths: [narrow ? retained : root]);
             using var provider = CreateHostBoundaryProvider(root);
             using var context = RequestMcpServerContext.Begin(session.Server);
-            var validator = provider.GetRequiredService<ForkStoragePathValidator>();
+            var validator = provider.GetRequiredService<SanctionedPathValidator>();
             var pool = Path.GetDirectoryName(retained)!;
             Assert.AreEqual(pool, await validator("allowed-client", pool, CancellationToken.None));
             await Assert.ThrowsExactlyAsync<ArgumentException>(() => validator("outside-root", outside, CancellationToken.None));
@@ -185,7 +185,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
         services.AddLogging();
         services.AddRoslynMcpHostServices(new WorkspaceManagerOptions(), new ValidationServiceOptions(), new PreviewStoreOptions(),
             new ExecutionGateOptions(), new SecurityOptions { SanctionedRoots = [TestTempRoot.Current] }, new ScriptingServiceOptions());
-        services.AddSingleton<ForkStoragePathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
+        services.AddSingleton<SanctionedPathValidator>(ForkStorageFixtureBoundary.ValidateAsync);
         await using var provider = services.BuildServiceProvider();
         var manager = (WorkspaceManager)provider.GetRequiredService<IWorkspaceManager>();
         var gate = provider.GetRequiredService<IWorkspaceExecutionGate>();

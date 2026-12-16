@@ -50,6 +50,7 @@ public static class ApplyWithVerifyTool
 
         return gate.RunWriteAsync(workspaceId, async c =>
         {
+            await ToolDispatch.RevalidateChangedPathsAsync(previewStore, previewToken, workspaceId, c).ConfigureAwait(false);
             var outcome = await workflowService.ApplyWithVerifyAsync(previewToken, rollbackOnError, c).ConfigureAwait(false);
 
             return outcome switch

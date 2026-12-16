@@ -60,7 +60,7 @@ public sealed class RestructureService : IRestructureService
                 var newText = newRoot.ToFullString();
                 var oldText = root.ToFullString();
 
-                accumulator = accumulator.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(newText));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
                 var docPath = document.FilePath ?? document.Name;
                 changes.Add(new FileChangeDto(
                     FilePath: docPath,
@@ -74,6 +74,9 @@ public sealed class RestructureService : IRestructureService
                 $"restructure_preview: no matches found for pattern in scope. " +
                 $"Verify pattern kind ({patternKind}), placeholder names, and scope filters.");
         }
+
+        accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
+        changes = changes.DistinctBy(change => change.FilePath, FileSystemPath.Comparer).ToList();
 
         var description = $"Restructure {totalMatches} match(es) across {changes.Count} file(s)";
         var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
@@ -114,7 +117,7 @@ public sealed class RestructureService : IRestructureService
                 if (rewriter.MatchCount == 0 || newRoot is null) continue;
                 totalMatches += rewriter.MatchCount;
                 matchedDocuments++;
-                accumulator = accumulator.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(newRoot.ToFullString()));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newRoot.ToFullString(), ct).ConfigureAwait(false);
             }
         }
 

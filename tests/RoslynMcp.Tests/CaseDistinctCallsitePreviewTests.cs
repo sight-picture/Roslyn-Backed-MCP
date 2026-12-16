@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
@@ -43,12 +44,47 @@ public sealed class CaseDistinctCallsitePreviewTests
     }
 
     [TestMethod]
-    public async Task ParameterObject_CaseDistinctCallerDocuments_ProduceSeparateCallsiteUpdates()
+    public async Task ParameterObject_CaseDistinctCallerDocuments_RespectPhysicalIdentity()
     {
         var (solution, upperPath, lowerPath) = BuildSolution(
             "public static class Target { public static int Sum(int a, int b) => a + b; }",
             callExpression: "Target.Sum(1, 2)");
-        var service = new ParameterObjectService(CreateWorkspace(solution), new PreviewStore());
+
+        if (OperatingSystem.IsWindows())
+        {
+            // One physical file with two different texts: no single write can satisfy both owners.
+            await AssertDivergentRefusalAsync(() => PreviewParameterObjectAsync(solution));
+            return;
+        }
+
+        AssertSeparateEntries(await PreviewParameterObjectAsync(solution), upperPath, lowerPath);
+    }
+
+    [TestMethod]
+    public async Task ParameterObject_LinkedOwnerThatCannotSeeTheRecord_IsRefused()
+    {
+        // Second owns its own Target, so its copy of Caller.cs is not a callsite and cannot name the new record.
+        var (solution, _) = BuildSharedFileSolution(
+            "public static class Caller { public static int Run() => Target.Sum(1, 2); }",
+            secondReferencesFirst: false);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewParameterObjectAsync(solution));
+
+        StringAssert.Contains(refusal.Message, "CS0400");
+        StringAssert.Contains(refusal.Message, "Second");
+    }
+
+    [TestMethod]
+    public async Task ParameterObject_MultiTargetCallUnderOneSymbol_PublishesOneTextPerPhysicalFile()
+    {
+        // Two projects with one project-file path are the multi-target shape: both own Target.cs and Caller.cs,
+        // and only First compiles the call, so Second's copies are reached by propagation alone.
+        var (solution, _) = BuildSharedFileSolution(
+            "public static class Caller {\n#if FIRST\n    public static int Run() => Target.Sum(1, 2);\n#endif\n}",
+            secondReferencesFirst: false, multiTarget: true);
+        var store = new PreviewStore();
+        var service = new ParameterObjectService(CreateWorkspace(solution), store);
 
         var preview = await service.PreviewParameterObjectAsync(
             WorkspaceId,
@@ -56,7 +92,125 @@ public sealed class CaseDistinctCallsitePreviewTests
             new ParameterObjectPreviewRequest(["a", "b"], "SumArgs"),
             CancellationToken.None);
 
-        AssertSeparateEntries(preview, upperPath, lowerPath);
+        CollectionAssert.AreEquivalent(
+            new[] { "Target.cs", "Caller.cs", "SumArgs.cs" },
+            preview.Changes.Select(change => Path.GetFileName(change.FilePath)).ToArray());
+        await AssertOwnersAgreeAsync(store.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution, "SumArgs");
+    }
+
+    [TestMethod]
+    public async Task ParameterObject_LinkedOwnersRewrittenDifferently_IsRefused()
+    {
+        var (solution, _) = BuildSharedFileSolution(
+            "public static class Caller {\n#if FIRST\n    public static int Run() => Target.Sum(1, 2);\n" +
+            "#else\n    public static int Run() => Target.Sum(3, 4);\n#endif\n}",
+            secondReferencesFirst: true);
+
+        await AssertDivergentRefusalAsync(() => PreviewParameterObjectAsync(solution));
+    }
+
+    [TestMethod]
+    public async Task ParameterObject_RecordPathMappedByAnotherProject_IsRefused()
+    {
+        var (solution, root) = BuildSharedFileSolution(
+            "public static class Caller { public static int Run() => Target.Sum(1, 2); }",
+            secondReferencesFirst: true);
+        var second = solution.Projects.Single(project => project.Name == "Second");
+        var occupied = solution.AddDocument(DocumentId.CreateNewId(second.Id), "SumArgs.cs",
+            SourceText.From("public sealed class Unrelated;"), filePath: Path.Combine(root, "SumArgs.cs"));
+
+        var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => PreviewParameterObjectAsync(occupied));
+
+        StringAssert.Contains(refusal.Message, "already contains a document");
+    }
+
+    [TestMethod]
+    [DataRow("restructure")]
+    [DataRow("string-literal")]
+    public async Task SyntaxRewrite_ScopedToOneLinkedOwner_UpdatesEveryOwnerOnce(string route)
+    {
+        var (solution, _) = BuildSharedFileSolution(
+            "public static class Caller { public static string Run(int value) => string.Concat((value + 0).ToString(), \"magic\"); }",
+            secondReferencesFirst: true);
+        var store = new PreviewStore();
+        var scope = new RestructureScope(null, "First");
+
+        var preview = route == "restructure"
+            ? await new RestructureService(CreateWorkspace(solution), store).PreviewRestructureAsync(
+                WorkspaceId, "__x__ + 0", "__x__", scope, CancellationToken.None)
+            : await new StringLiteralReplaceService(CreateWorkspace(solution), store).PreviewReplaceAsync(
+                WorkspaceId, [new StringLiteralReplacementDto("magic", "string.Empty")], scope, CancellationToken.None);
+
+        Assert.HasCount(1, preview.Changes);
+        await AssertOwnersAgreeAsync(
+            store.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution,
+            route == "restructure" ? "(value).ToString()" : "string.Empty");
+    }
+
+    private static Task<RefactoringPreviewDto> PreviewParameterObjectAsync(Solution solution) =>
+        new ParameterObjectService(CreateWorkspace(solution), new PreviewStore()).PreviewParameterObjectAsync(
+            WorkspaceId,
+            SymbolLocator.ByMetadataName("Target.Sum"),
+            new ParameterObjectPreviewRequest(["a", "b"], "SumArgs"),
+            CancellationToken.None);
+
+    private static async Task AssertDivergentRefusalAsync(Func<Task> preview)
+    {
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(preview);
+        StringAssert.Contains(refusal.Message, "divergent composite mutations");
+    }
+
+    /// <summary>Every physical file has one text across its owners, and the shared caller carries the rewrite.</summary>
+    private static async Task AssertOwnersAgreeAsync(Solution solution, string expectedInCaller)
+    {
+        foreach (var group in solution.Projects.SelectMany(project => project.Documents).GroupBy(document => document.FilePath!))
+        {
+            var texts = new List<string>();
+            foreach (var document in group)
+                texts.Add((await document.GetTextAsync()).ToString());
+            Assert.ContainsSingle(texts.Distinct(), $"Owners of '{Path.GetFileName(group.Key)}' disagree.");
+            if (Path.GetFileName(group.Key) == "Caller.cs")
+            {
+                Assert.HasCount(2, texts);
+                StringAssert.Contains(texts[0], expectedInCaller);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Projects First (symbol FIRST) and Second own one physical Caller.cs. Second sees Target through a project
+    /// reference, or compiles its own copy of Target.cs: a separate file, or the same file when multi-target.
+    /// </summary>
+    private static (Solution Solution, string Root) BuildSharedFileSolution(
+        string callerSource, bool secondReferencesFirst, bool multiTarget = false)
+    {
+        const string target = "public static class Target { public static int Sum(int a, int b) => a + b; }";
+        var root = Path.Combine(Path.GetTempPath(), "shared-" + Guid.NewGuid().ToString("N"));
+        var callerPath = Path.Combine(root, "Caller.cs");
+        var targetPath = Path.Combine(root, "Target.cs");
+        var reference = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
+        var first = ProjectId.CreateNewId();
+        var second = ProjectId.CreateNewId();
+        var solution = new AdhocWorkspace().CurrentSolution
+            .AddProject(ProjectInfo.Create(first, VersionStamp.Create(), "First", "First", LanguageNames.CSharp,
+                filePath: Path.Combine(root, "First.csproj"), compilationOptions: options,
+                parseOptions: new CSharpParseOptions(preprocessorSymbols: ["FIRST"]), metadataReferences: [reference]))
+            .AddProject(ProjectInfo.Create(second, VersionStamp.Create(), "Second", "Second", LanguageNames.CSharp,
+                filePath: Path.Combine(root, multiTarget ? "First.csproj" : "Second.csproj"), compilationOptions: options,
+                metadataReferences: [reference],
+                projectReferences: secondReferencesFirst ? [new ProjectReference(first)] : []))
+            .AddDocument(DocumentId.CreateNewId(first), "Target.cs", SourceText.From(target), filePath: targetPath)
+            .AddDocument(DocumentId.CreateNewId(first), "Caller.cs", SourceText.From(callerSource), filePath: callerPath)
+            .AddDocument(DocumentId.CreateNewId(second), "Caller.cs", SourceText.From(callerSource), filePath: callerPath);
+        if (!secondReferencesFirst)
+        {
+            solution = solution.AddDocument(DocumentId.CreateNewId(second), "Target.cs", SourceText.From(target),
+                filePath: multiTarget ? targetPath : Path.Combine(root, "SecondTarget.cs"));
+        }
+
+        return (solution, root);
     }
 
     private static void AssertSeparateEntries(RefactoringPreviewDto preview, string upperPath, string lowerPath)
@@ -111,6 +265,8 @@ public sealed class CaseDistinctCallsitePreviewTests
 
     private static void AssertSingleLinkedEntry(RefactoringPreviewDto preview, string callerPath)
     {
+        Assert.ContainsSingle(preview.Changes.Where(change => change.FilePath == callerPath),
+            "One physical file gets one diff.");
         var updates = preview.CallsiteUpdates;
         Assert.IsNotNull(updates);
         Assert.HasCount(1, updates, "A file linked into two projects is one physical file.");

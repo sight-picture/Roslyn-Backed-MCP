@@ -32,15 +32,18 @@ internal sealed class SingleTestScaffolder
     private readonly IFileOperationService _fileOperationService;
     private readonly IUnexpectedExceptionReporter? _exceptionReporter;
     private readonly Func<string, string> _readAllText;
+    private readonly SanctionedPathValidator _validatePath;
 
     public SingleTestScaffolder(
         IWorkspaceManager workspace,
         IFileOperationService fileOperationService,
+        SanctionedPathValidator validatePath,
         IUnexpectedExceptionReporter? exceptionReporter = null,
         Func<string, string>? readAllText = null)
     {
         _workspace = workspace;
         _fileOperationService = fileOperationService;
+        _validatePath = validatePath;
         _exceptionReporter = exceptionReporter;
         _readAllText = readAllText ?? File.ReadAllText;
     }
@@ -68,7 +71,7 @@ internal sealed class SingleTestScaffolder
         // the request is resolved again on every replay. Hoisted here, the initial leg builds only
         // the syntactic prompt context and the retry leg consumes the answer without rebuilding it,
         // leaving project resolution, compilation and sibling inference paid exactly once.
-        var (sampledTestName, solution) = await SuggestSampledTestNameAsync(
+        var (sampledTestName, solution, sampledSiblingsSkipped) = await SuggestSampledTestNameAsync(
             request, requestedTypeName, workspaceId, project, projectDirectory, testNameSuggestionProvider, ct).ConfigureAwait(false);
 
         // The initial MRTR leg obtains a snapshot for the syntax-only ambiguity preflight, then
@@ -96,7 +99,8 @@ internal sealed class SingleTestScaffolder
         var testProjectCompilation = testRoslynProject is null
             ? null
             : await testRoslynProject.GetCompilationAsync(ct).ConfigureAwait(false);
-        var siblingInference = InferSiblingTestPattern(request.ReferenceTestFile, projectDirectory, testFilePath, testProjectCompilation);
+        var siblingInference = await InferSiblingTestPatternAsync(
+            workspaceId, request.ReferenceTestFile, projectDirectory, testFilePath, testProjectCompilation, ct).ConfigureAwait(false);
         var siblingWarnings = siblingInference.Warnings;
 
         var content = TestScaffoldRenderer.BuildTestContent(new BuildTestContentRequest(
@@ -106,6 +110,11 @@ internal sealed class SingleTestScaffolder
         var preview = await _fileOperationService.PreviewCreateFileAsync(workspaceId, new CreateFileDto(project.Name, testFilePath, content), ct).ConfigureAwait(false);
 
         var combinedWarnings = CombineWarnings(typeInfo.Warnings, siblingWarnings, sampledTestName.Warning);
+        if (sampledSiblingsSkipped && !combinedWarnings.Contains(SiblingTestFiles.SkippedWarning))
+        {
+            combinedWarnings = [.. combinedWarnings, SiblingTestFiles.SkippedWarning];
+        }
+
         return combinedWarnings.Count == 0 ? preview : preview with { Warnings = combinedWarnings };
     }
 
@@ -115,7 +124,7 @@ internal sealed class SingleTestScaffolder
     /// <see cref="ITestNameSuggestionProvider.TryConsumePendingSuggestion"/> on the retry leg, so
     /// the sibling enumerate-and-parse below is paid only on the leg that actually sends a prompt.
     /// </summary>
-    private async Task<(TestNameSuggestionResult Suggestion, Solution? Solution)> SuggestSampledTestNameAsync(
+    private async Task<(TestNameSuggestionResult Suggestion, Solution? Solution, bool SiblingsSkipped)> SuggestSampledTestNameAsync(
         ScaffoldTestDto request,
         string requestedTypeName,
         string workspaceId,
@@ -126,32 +135,36 @@ internal sealed class SingleTestScaffolder
     {
         if (!request.UseSampling || string.IsNullOrWhiteSpace(request.TargetMethodName))
         {
-            return (new TestNameSuggestionResult(null), null);
+            return (new TestNameSuggestionResult(null), null, false);
         }
 
         if (provider is null)
         {
             return (new TestNameSuggestionResult(
                 null,
-                "useSampling was true but no sampling provider was available; emitted the deterministic placeholder test name."), null);
-        }
-
-        if (provider.TryConsumePendingSuggestion(out var pending))
-        {
-            return (NormalizeSuggestion(pending), null);
+                "useSampling was true but no sampling provider was available; emitted the deterministic placeholder test name."), null, false);
         }
 
         var simpleTypeName = TestScaffoldRenderer.StripToSimpleTypeName(requestedTypeName);
+        var destinationFilePath = Path.Combine(projectDirectory, GeneratedTestFileName(simpleTypeName));
+        if (provider.TryConsumePendingSuggestion(out var pending))
+        {
+            // The replay does not collect names again; validate the candidates (no reads) so the leg
+            // that answers the caller still reports a skipped sibling.
+            var replayed = await SiblingTestFileDiscovery.FindAsync(
+                _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
+            return (NormalizeSuggestion(pending), null, replayed.AnySkipped);
+        }
+
         var solution = _workspace.GetCurrentSolution(workspaceId);
         await ThrowIfTargetTypeIsSyntacticallyAmbiguousAsync(
             solution, project.Name, project.FilePath, requestedTypeName, ct).ConfigureAwait(false);
 
         // Syntactic inputs only: this runs ahead of symbol resolution, so anything the compilation
         // would supply is out of reach here by design — see ScaffoldTestNameSuggestionContext.
-        var siblingNames = CollectSiblingTestMethodNames(
-            projectDirectory,
-            Path.Combine(projectDirectory, GeneratedTestFileName(simpleTypeName)),
-            maxNames: 6);
+        var siblings = await SiblingTestFileDiscovery.FindAsync(
+            _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
+        var siblingNames = CollectSiblingTestMethodNames(siblings.Allowed, maxNames: 6);
         var context = new ScaffoldTestNameSuggestionContext(
             simpleTypeName,
             request.TargetMethodName,
@@ -169,7 +182,8 @@ internal sealed class SingleTestScaffolder
 
         return (
             suggestion,
-            solution);
+            solution,
+            siblings.AnySkipped);
     }
 
     /// <summary>
@@ -429,35 +443,47 @@ internal sealed class SingleTestScaffolder
     /// types + constructor parameter types). See <c>scaffold-test-preview-sibling-inference-overbroad</c>.
     /// </para>
     /// </summary>
-    private SiblingInferenceResult InferSiblingTestPattern(
+    private async Task<SiblingInferenceResult> InferSiblingTestPatternAsync(
+        string workspaceId,
         string? referenceTestFile,
         string projectDirectory,
         string destinationFilePath,
-        Compilation? compilation = null)
+        Compilation? compilation,
+        CancellationToken ct)
     {
         // Explicit opt-out: empty string means "do not infer".
         if (referenceTestFile is not null && string.IsNullOrWhiteSpace(referenceTestFile))
             return SiblingInferenceResult.None;
 
-        string? resolved;
+        SiblingTestFile? resolved = null;
         var warnings = new List<string>();
 
         if (!string.IsNullOrWhiteSpace(referenceTestFile))
         {
-            if (!File.Exists(referenceTestFile))
+            var readPath = await _validatePath.TryResolveAllowedAsync(workspaceId, referenceTestFile, ct).ConfigureAwait(false);
+            if (readPath is null)
+            {
+                warnings.Add(
+                    "referenceTestFile is outside the configured roots and was not read — falling back to auto-detection.");
+            }
+            else if (!File.Exists(readPath))
             {
                 warnings.Add(
                     "referenceTestFile was not found on disk — falling back to auto-detection.");
-                resolved = FindMostRecentSiblingTestFile(projectDirectory, destinationFilePath);
             }
             else
             {
-                resolved = referenceTestFile;
+                resolved = new SiblingTestFile(referenceTestFile, readPath);
             }
         }
-        else
+
+        if (resolved is null)
         {
-            resolved = FindMostRecentSiblingTestFile(projectDirectory, destinationFilePath);
+            var siblings = await SiblingTestFileDiscovery.FindAsync(
+                _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
+            if (siblings.AnySkipped)
+                warnings.Add(SiblingTestFiles.SkippedWarning);
+            resolved = siblings.Allowed.Count > 0 ? siblings.Allowed[0] : null;
         }
 
         if (resolved is null)
@@ -465,8 +491,8 @@ internal sealed class SingleTestScaffolder
 
         try
         {
-            var sourceText = _readAllText(resolved);
-            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, Path.GetFileName(resolved), compilation, resolved);
+            var sourceText = _readAllText(resolved.ReadPath);
+            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, Path.GetFileName(resolved.Path), compilation, resolved.Path);
             return new SiblingInferenceResult(pattern, warnings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -479,65 +505,17 @@ internal sealed class SingleTestScaffolder
         }
     }
 
-    private static string? FindMostRecentSiblingTestFile(string projectDirectory, string destinationFilePath)
-    {
-        if (!Directory.Exists(projectDirectory))
-            return null;
-
-        // Only consider files ending in *Tests.cs (the canonical convention that scaffold
-        // itself produces). Exclude the destination so we never self-reference, and skip
-        // obj/bin subdirectories so we don't pick up generated files.
-        var destinationNormalized = Path.GetFullPath(destinationFilePath);
-        return Directory.EnumerateFiles(projectDirectory, "*Tests.cs", SearchOption.AllDirectories)
-            .Where(p =>
-            {
-                var normalized = Path.GetFullPath(p);
-                if (string.Equals(normalized, destinationNormalized, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                var rel = Path.GetRelativePath(projectDirectory, normalized);
-                return !rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    .Any(seg => string.Equals(seg, "obj", StringComparison.OrdinalIgnoreCase)
-                             || string.Equals(seg, "bin", StringComparison.OrdinalIgnoreCase));
-            })
-            .Select(p => new FileInfo(p))
-            .OrderByDescending(fi => fi.LastWriteTimeUtc)
-            .Select(fi => fi.FullName)
-            .FirstOrDefault();
-    }
-
     private SiblingTestMethodNameCollection CollectSiblingTestMethodNames(
-        string projectDirectory,
-        string destinationFilePath,
+        IReadOnlyList<SiblingTestFile> siblings,
         int maxNames)
     {
-        if (!Directory.Exists(projectDirectory))
-        {
-            return SiblingTestMethodNameCollection.Empty;
-        }
-
-        var destinationNormalized = Path.GetFullPath(destinationFilePath);
         var names = new List<string>();
         string? warning = null;
-        foreach (var file in Directory.EnumerateFiles(projectDirectory, "*Tests.cs", SearchOption.AllDirectories)
-                     .Where(p =>
-                     {
-                         var normalized = Path.GetFullPath(p);
-                         if (string.Equals(normalized, destinationNormalized, StringComparison.OrdinalIgnoreCase))
-                         {
-                             return false;
-                         }
-
-                         var rel = Path.GetRelativePath(projectDirectory, normalized);
-                         return !rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                             .Any(seg => string.Equals(seg, "obj", StringComparison.OrdinalIgnoreCase)
-                                      || string.Equals(seg, "bin", StringComparison.OrdinalIgnoreCase));
-                     })
-                     .Select(p => new FileInfo(p))
-                     .OrderByDescending(fi => fi.LastWriteTimeUtc))
+        foreach (var file in siblings)
         {
             try
             {
-                var tree = CSharpSyntaxTree.ParseText(_readAllText(file.FullName));
+                var tree = CSharpSyntaxTree.ParseText(_readAllText(file.ReadPath));
                 var root = tree.GetRoot();
                 foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
                 {
@@ -1819,10 +1797,7 @@ internal sealed record SiblingInferenceResult(
 /// </summary>
 internal sealed record SiblingTestMethodNameCollection(
     IReadOnlyList<string> Names,
-    string? Warning)
-{
-    public static SiblingTestMethodNameCollection Empty { get; } = new(Array.Empty<string>(), null);
-}
+    string? Warning);
 
 /// <summary>
 /// Request bundle for <see cref="TestScaffoldRenderer.BuildTestContent(BuildTestContentRequest)"/>.
