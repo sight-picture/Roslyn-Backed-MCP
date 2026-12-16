@@ -551,7 +551,6 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         string destinationNamespace)
     {
         private const string AnnotationKind = "NamespaceRelocationBinding";
-        private const string SiblingImportKind = "NamespaceRelocationSiblingImport";
 
         // ImportOwner marks the global extern-qualified import of the old namespace that a short
         // reference reaches from another file, where that extern alias is not in scope.
@@ -1225,15 +1224,19 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 var (root, model) = await GetDocumentBindingAsync(
                     current.GetDocument(destinationId) ?? throw InvalidOperationErrors.Internal("The moved declaration document is unavailable."),
                     ct).ConfigureAwait(false);
-                if (!NamespaceExists(model.Compilation, name))
+                if (NamespaceMemberClassifier.FindNamespaceSymbol(model.Compilation.GlobalNamespace, _sourceNamespace.Take(length)) is null)
                     continue;
 
-                var trialRoot = AddSiblingImport(root, name, destinationId == sourceDocument.Id);
-                var trial = current.WithDocumentSyntaxRoot(destinationId, trialRoot);
-                var (trialBoundRoot, trialModel) = await GetDocumentBindingAsync(
-                    trial.GetDocument(destinationId) ?? throw InvalidOperationErrors.Internal("The moved declaration trial document is unavailable."),
-                    ct).ConfigureAwait(false);
-                var added = trialBoundRoot.GetAnnotatedNodes(SiblingImportKind).OfType<UsingDirectiveSyntax>().Single();
+                // One marker per trial: an import kept from an earlier iteration is still in the root.
+                var marker = new SyntaxAnnotation();
+                var unformatted = current.WithDocumentSyntaxRoot(
+                    destinationId, AddSiblingImport(root, name, destinationId == sourceDocument.Id, marker));
+                var formatted = await Formatter.FormatAsync(
+                    unformatted.GetDocument(destinationId) ?? throw InvalidOperationErrors.Internal("The moved declaration trial document is unavailable."),
+                    marker, options: null, cancellationToken: ct).ConfigureAwait(false);
+                var trial = formatted.Project.Solution;
+                var (trialBoundRoot, trialModel) = await GetDocumentBindingAsync(formatted, ct).ConfigureAwait(false);
+                var added = trialBoundRoot.GetAnnotatedNodes(marker).OfType<UsingDirectiveSyntax>().Single();
                 if (trialModel.GetSymbolInfo(added.NamespaceOrType, ct).Symbol is not INamespaceSymbol bound ||
                     NamespaceNameIdentity.Of(bound) != name)
                 {
@@ -1302,29 +1305,17 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             return extra;
         }
 
-        private static bool NamespaceExists(Compilation compilation, string dotted)
-        {
-            INamespaceSymbol current = compilation.GlobalNamespace;
-            foreach (var part in dotted.Split('.'))
-            {
-                var next = current.GetMembers(part).OfType<INamespaceSymbol>().FirstOrDefault();
-                if (next is null)
-                    return false;
-                current = next;
-            }
-            return true;
-        }
-
         /// <summary>
         /// Adds <c>using name;</c> where the moved declaration sees it: the compilation unit for a new
         /// file, or the moved declaration's own namespace block when it shares the source file.
         /// </summary>
-        private CompilationUnitSyntax AddSiblingImport(CompilationUnitSyntax root, string name, bool sameFile)
+        private CompilationUnitSyntax AddSiblingImport(
+            CompilationUnitSyntax root, string name, bool sameFile, SyntaxAnnotation marker)
         {
             var import = SyntaxFactory.UsingDirective(ReceivingNamespaceFactory.CreateName(name))
                 .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
                 .WithTrailingTrivia(DocumentEndOfLine(root))
-                .WithAdditionalAnnotations(new SyntaxAnnotation(SiblingImportKind));
+                .WithAdditionalAnnotations(marker);
             if (!sameFile)
                 return root.WithUsings(root.Usings.Add(import));
 

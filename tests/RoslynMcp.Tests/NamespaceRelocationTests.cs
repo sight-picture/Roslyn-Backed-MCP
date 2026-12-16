@@ -472,7 +472,10 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
 
         var movedPath = relocate ? destinationPath : sourcePath;
         var text = await ReadDocumentTextAsync(modified, movedPath);
-        StringAssert.Contains(text, "using Old;", $"The moved declaration needs `using Old;`:\n{text}");
+        // A same-file import sits inside the appended block, so it is indented with the block's members.
+        var indent = relocate ? string.Empty : "    ";
+        StringAssert.Matches(text, new System.Text.RegularExpressions.Regex($@"(?m)^{indent}using Old;\r?$"),
+            $"The moved declaration needs a formatted `using Old;`:\n{text}");
         var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
         Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
 
@@ -498,34 +501,41 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
     /// <summary>
     /// Regression (relocation-moved-declaration-sibling-import): an enclosing namespace of the old
     /// declaration (<c>A</c> for <c>A.B</c>) is in scope for the moved type only before the move. The
-    /// receiving namespace needs <c>using A;</c> to keep binding <c>A.Keep</c>.
+    /// receiving namespace needs <c>using A;</c> to keep binding <c>A.Keep</c>. A second sibling in
+    /// <c>A.B</c> makes one declaration need both imports.
     /// </summary>
     [TestMethod]
-    public async Task Preview_Imports_An_Enclosing_Namespace_For_A_Parent_Reference()
+    [DataRow(true, DisplayName = "new file")]
+    [DataRow(false, DisplayName = "same-file extraction")]
+    public async Task Preview_Imports_Every_Enclosing_Namespace_The_Moved_Declaration_Uses(bool relocate)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         const string source =
-            "namespace A\n{\n    public class Keep { }\n\n    namespace B\n    {\n        public class Selected { public Keep Field; }\n    }\n}\n";
+            "namespace A\n{\n    public class Keep { }\n\n    namespace B\n    {\n        public class Near { }\n\n        public class Selected { public Keep Field; public Near Other; }\n    }\n}\n";
 
         var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
-            workspace, source, fromNamespace: "A.B", toNamespace: "C");
+            workspace, source, relocate: relocate, fromNamespace: "A.B", toNamespace: "C");
 
-        var text = await ReadDocumentTextAsync(modified, destinationPath);
+        var text = await ReadDocumentTextAsync(modified, relocate ? destinationPath : sourcePath);
         StringAssert.Contains(text, "using A;", $"The moved declaration needs `using A;`:\n{text}");
+        StringAssert.Contains(text, "using A.B;", $"The moved declaration needs `using A.B;`:\n{text}");
         var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
         Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
         var compilation = await modified.Projects.Single(p => p.Name == "SampleLib").GetCompilationAsync(CancellationToken.None);
         Assert.IsNotNull(compilation);
         var moved = compilation.GetTypeByMetadataName("C.Selected");
         Assert.IsNotNull(moved, "Selected must arrive in C.");
-        AssertTypeBinding(moved.GetMembers().OfType<IFieldSymbol>().Single().Type, compilation, "A.Keep");
+        var fields = moved.GetMembers().OfType<IFieldSymbol>().ToDictionary(field => field.Name);
+        AssertTypeBinding(fields["Field"].Type, compilation, "A.Keep");
+        AssertTypeBinding(fields["Other"].Type, compilation, "A.B.Near");
     }
 
     /// <summary>
     /// Regression (relocation-moved-declaration-sibling-import): extension members reached through an
-    /// explicit call and through an implicit <c>foreach</c> binding are not recorded as lookups. Both
-    /// lose their binding when the type moves unless the old namespace is imported. The explicit call
-    /// fails with CS1061 and the foreach with CS1579 today.
+    /// explicit call and through an implicit <c>foreach</c> binding lose their binding when the type
+    /// moves unless the old namespace is imported. The explicit call is a recorded lookup; the
+    /// foreach is not. Before the fix the preview refused with "could not preserve every consumer
+    /// binding".
     /// </summary>
     [TestMethod]
     [DataRow(true, DisplayName = "new file")]
