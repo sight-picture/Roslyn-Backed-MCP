@@ -27,6 +27,54 @@ public sealed class AuditFixesTests : SharedWorkspaceTestBase
         _workspaceId = await LoadSharedSampleWorkspaceAsync();
     }
 
+    [TestMethod]
+    public async Task AnalyzeSnippet_Members_ListsEachDeclarationInOrder()
+    {
+        const string code = """
+            private string _name = "A", _alias = "B";
+            public const int Answer = 42;
+            public enum Color { Red }
+            public delegate void Notify();
+            public event Notify? First, Second;
+            public event Notify Third { add { } remove { } }
+            public Snippet() { }
+            ~Snippet() { }
+            public int this[int index] => index;
+            public static Snippet operator +(Snippet a, Snippet b) => a;
+            public static explicit operator int(Snippet s) => Answer;
+            public int Value => Answer;
+            public int Read() { int local = Value; return local; }
+            """;
+
+        var result = await SnippetAnalysisService.AnalyzeAsync(code, null, "members", CancellationToken.None);
+
+        Assert.IsTrue(result.IsValid);
+        CollectionAssert.AreEquivalent(new[] { "CS0067", "CS0067", "CS0414", "CS0414" },
+            result.Diagnostics.Select(d => d.Id).ToArray());
+        Assert.IsNotNull(result.DeclaredSymbols);
+        string[] expected =
+        [
+            "NamedType: Snippet",
+            "Field: string Snippet._name",
+            "Field: string Snippet._alias",
+            "Field: int Snippet.Answer",
+            "NamedType: Color",
+            "Field: Color.Red",
+            "NamedType: Notify",
+            "Event: event Notify? Snippet.First",
+            "Event: event Notify? Snippet.Second",
+            "Event: event Notify Snippet.Third",
+            "Method: Snippet.Snippet()",
+            "Method: Snippet.~Snippet()",
+            "Property: int Snippet.this[int index]",
+            "Method: Snippet Snippet.operator +(Snippet a, Snippet b)",
+            "Method: Snippet.explicit operator int(Snippet s)",
+            "Property: int Snippet.Value",
+            "Method: int Snippet.Read()"
+        ];
+        CollectionAssert.AreEqual(expected, result.DeclaredSymbols.ToArray(), string.Join(Environment.NewLine, result.DeclaredSymbols));
+    }
+
     // ── FLAG-C: analyze_snippet column offset for kind=statements ──
 
     [TestMethod]
