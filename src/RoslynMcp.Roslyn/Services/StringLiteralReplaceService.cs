@@ -1,7 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
@@ -121,7 +120,7 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
 
                 var oldText = compilationUnit.ToFullString();
                 var newText = newRoot.ToFullString();
-                accumulator = accumulator.WithDocumentText(document.Id, SourceText.From(newText));
+                accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
                 var docPath = document.FilePath ?? document.Name;
                 changes.Add(new FileChangeDto(
                     FilePath: docPath,
@@ -143,6 +142,9 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
                 Changes: Array.Empty<FileChangeDto>(),
                 Warnings: null);
         }
+
+        accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
+        changes = changes.DistinctBy(change => change.FilePath, FileSystemPath.Comparer).ToList();
 
         var description = $"Replace {totalHits} string literal(s) across {changes.Count} file(s)";
         var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
