@@ -947,10 +947,12 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     .ToDictionary(pair => (UsingDirectiveSyntax)pair.Node, pair => pair.Item);
                 if (badAliases.Count == 0)
                     continue;
+                var missing = badAliases.Where(pair => pair.Value.ExternAlias is { } alias && !IsExternAliasInScope(pair.Key, alias))
+                    .Select(pair => pair.Value.ExternAlias!).ToArray();
                 var qualified = root.ReplaceNodes(badAliases.Keys, (original, rewritten) =>
                     rewritten.WithNamespaceOrType(WithQualifierTrivia(CreateQualifiedDestination(badAliases[original].ExternAlias),
                         rewritten.NamespaceOrType)));
-                solution = solution.WithDocumentSyntaxRoot(id, qualified);
+                solution = solution.WithDocumentSyntaxRoot(id, DeclareExternAliases(qualified, missing));
             }
             return solution;
         }
@@ -1020,8 +1022,11 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     .ToDictionary(pair => pair.Node, pair => pair.Item);
                 if (sites.Count > 0)
                 {
-                    rewrites.Add((id, root.ReplaceNodes(sites.Keys, (original, rewritten) =>
-                        Qualify(rewritten, sites[original]))));
+                    var missing = sites.Where(pair => pair.Value.ExternAlias is { } alias && !IsExternAliasInScope(pair.Key, alias))
+                        .Select(pair => pair.Value.ExternAlias!).ToArray();
+                    var qualified = root.ReplaceNodes(sites.Keys, (original, rewritten) =>
+                        Qualify(rewritten, sites[original]));
+                    rewrites.Add((id, DeclareExternAliases(qualified, missing)));
                 }
             }
             foreach (var (id, root) in rewrites)
@@ -1526,6 +1531,34 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             if (!_importMarkers.TryGetValue((document, directive.Span), out var marker))
                 _importMarkers.Add((document, directive.Span), marker = new SyntaxAnnotation(AnnotationKind));
             return marker;
+        }
+
+        /// <summary>
+        /// Adds the <c>extern alias</c> directives an edited file needs for its new qualifiers: a
+        /// reference reached through another file's global using alias has no directive of its own.
+        /// Where a directive cannot work (a linked file whose other project lacks the alias, or a
+        /// name already taken by a using alias) the final binding check refuses the preview.
+        /// </summary>
+        private static CompilationUnitSyntax DeclareExternAliases(CompilationUnitSyntax root, IEnumerable<string> aliases)
+        {
+            var endOfLine = DocumentEndOfLine(root);
+            foreach (var alias in aliases.Distinct(StringComparer.Ordinal))
+            {
+                var directive = SyntaxFactory.ExternAliasDirective(alias)
+                    .WithExternKeyword(SyntaxFactory.Token(SyntaxKind.ExternKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithAliasKeyword(SyntaxFactory.Token(SyntaxKind.AliasKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithTrailingTrivia(endOfLine);
+                if (root.Externs.Count == 0)
+                {
+                    // The file header and file-wide directives stay above the new first directive.
+                    var prelude = MovedDeclarationFileWriter.GetFilePrelude(root);
+                    var first = root.GetFirstToken();
+                    root = root.ReplaceToken(first, first.WithLeadingTrivia(first.LeadingTrivia.Skip(prelude.Count)));
+                    directive = directive.WithLeadingTrivia(prelude);
+                }
+                root = root.AddExterns(directive);
+            }
+            return root;
         }
 
         private static bool IsExternAliasInScope(SyntaxNode node, string alias) =>

@@ -340,7 +340,7 @@ internal static class MovedDeclarationFileWriter
             : StripEmptyConditionalDirectivePairs(root.ReplaceTrivia(removals, static (_, _) => default));
     }
 
-    private static SyntaxTriviaList GetFilePrelude(CompilationUnitSyntax root) =>
+    internal static SyntaxTriviaList GetFilePrelude(CompilationUnitSyntax root) =>
         SyntaxFactory.TriviaList(root.GetLeadingTrivia().TakeWhile(t =>
             !t.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) &&
             !t.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia) &&

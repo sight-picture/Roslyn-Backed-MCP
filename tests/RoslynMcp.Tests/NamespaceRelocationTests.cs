@@ -1589,6 +1589,94 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         return (PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution, sourcePath, destinationPath);
     }
 
+    public static IEnumerable<object[]> GlobalAliasCases()
+    {
+        const string header = "// Consumer header\n#nullable enable\n\n";
+        (string Import, string Prefix, string Alias)[] shapes =
+        [
+            ("extern alias Dep;\nglobal using A = Dep::Old;\n", "", "A"),
+            ("global using A = Old;\n", "", "A"),
+            ("extern alias Dep;\nglobal using A = Dep::Old;\n", "namespace Consumers;\nusing B = A;\n", "B"),
+            ("extern alias Dep;\nglobal using A = Dep::Old;\n", "namespace Consumers;\nusing B = A;\n", "A"),
+            ("extern alias Dep;\nglobal using A = Dep::Old;\n", header, "A"),
+        ];
+        foreach (var shape in shapes)
+            foreach (var keepSibling in new[] { false, true })
+                yield return [shape.Import, shape.Prefix, shape.Alias, keepSibling];
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(GlobalAliasCases))]
+    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasQualifiedFromAnotherFile(
+        string imports, string prefix, string alias, bool keepSibling)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        if (imports.StartsWith("extern", StringComparison.Ordinal))
+        {
+            var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+            var app = XDocument.Load(appProjectPath);
+            app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+            app.Save(appProjectPath);
+            await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        }
+        await WriteFixtureFileAsync(workspace, "SampleApp", "Imports.cs", imports);
+        var consumer = prefix + "public class Consumer\n{\n    public " + alias + ".Selected? Value;\n" +
+            (keepSibling ? "    public " + alias + ".Keep? Control;\n" : "") + "}\n";
+        var (modified, _, _, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { }" + (keepSibling ? " public class Keep { }" : ""),
+            consumer, consumerProject: "SampleApp", relocate: false);
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs", "SampleApp");
+        var text = (await model.SyntaxTree.GetTextAsync()).ToString();
+        var originalErrors = await CompileErrorsInAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), model.SyntaxTree.FilePath);
+        Assert.IsEmpty(originalErrors, string.Join("\n", originalErrors));
+        var owner = model.Compilation.GetTypeByMetadataName(prefix.StartsWith("namespace", StringComparison.Ordinal) ? "Consumers.Consumer" : "Consumer")!;
+        var selected = ((IFieldSymbol)owner.GetMembers("Value").Single()).Type;
+        Assert.AreEqual("New", selected.ContainingNamespace.Name, text);
+        Assert.AreEqual("SampleLib", selected.ContainingAssembly.Name, text);
+        if (keepSibling)
+            Assert.AreEqual("Old", ((IFieldSymbol)owner.GetMembers("Control").Single()).Type.ContainingNamespace?.Name, text);
+        if (prefix.StartsWith("//", StringComparison.Ordinal))
+            StringAssert.StartsWith(text, "// Consumer header\n#nullable enable\n");
+        var shared = await RelocationModelAsync(modified, "Imports.cs", "SampleApp");
+        var errors = await CompileErrorsInAsync(modified, model.SyntaxTree.FilePath, shared.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors) + "\n" + text);
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "a using alias already takes the name")]
+    [DataRow(true, DisplayName = "the consumer is linked into a project without the alias")]
+    public async Task Preview_Refuses_When_A_Consumer_Cannot_Declare_The_Extern_Alias(bool linked)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var app = XDocument.Load(appProjectPath);
+        app.Descendants("ProjectReference").Single().SetAttributeValue("Aliases", "Dep");
+        app.Save(appProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "Program.cs"), "System.Console.WriteLine();\n");
+        await WriteFixtureFileAsync(workspace, "SampleApp", "Imports.cs", "extern alias Dep;\nglobal using A = Dep::Old;\n");
+        var consumer = (linked ? "" : "using Dep = System.Text.StringBuilder;\n") +
+            "public class Consumer\n{\n    public A.Selected? Value;\n    public A.Keep? Control;\n}\n";
+        var consumerPath = workspace.GetPath("SampleApp", RelocationFixtureDirectory, "Consumer.cs");
+        if (linked)
+        {
+            const string alternate = "SampleAlternate";
+            AddProjectToCopiedSolution(workspace.RootPath, alternate, "net10.0");
+            var alternatePath = workspace.GetPath(alternate, alternate + ".csproj");
+            var project = XDocument.Load(alternatePath);
+            project.Root!.Add(new XElement("ItemGroup",
+                new XElement("Compile", new XAttribute("Include", "../SampleApp/" + RelocationFixtureDirectory + "/Consumer.cs"),
+                    new XAttribute("Link", "Consumer.cs")),
+                new XElement("ProjectReference", new XAttribute("Include", "../SampleLib/SampleLib.csproj"))));
+            project.Save(alternatePath);
+            await File.WriteAllTextAsync(workspace.GetPath(alternate, "Imports.cs"), "global using A = Old;\n");
+        }
+
+        await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { } public class Keep { }", consumer, consumerProject: "SampleApp", relocate: false));
+        Assert.AreEqual(consumer, await File.ReadAllTextAsync(consumerPath));
+    }
+
     private static void AssertProjectGraph(Solution original, Solution modified)
     {
         foreach (var project in original.Projects)
