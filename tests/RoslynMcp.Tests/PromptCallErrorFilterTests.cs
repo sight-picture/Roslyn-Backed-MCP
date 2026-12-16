@@ -293,6 +293,81 @@ public sealed class PromptCallErrorFilterTests
     }
 
     [TestMethod]
+    public async Task UnknownWorkspaceId_PromptsReportWorkspaceNotFoundAsInvalidParams()
+    {
+        const string unknownId = "no-such-workspace-SENTINEL";
+        // One real prompt from each RoslynPrompts partial-class file that looks the workspace up.
+        (string Prompt, Dictionary<string, object?> Arguments)[] cases =
+        [
+            ("analyze_dependencies", []),
+            ("dead_code_audit", []),
+            ("guided_extract_method", new()
+            {
+                ["filePath"] = "Sample.cs",
+                ["startLine"] = "1",
+                ["startColumn"] = "1",
+                ["endLine"] = "1",
+                ["endColumn"] = "2",
+                ["methodName"] = "Extracted",
+            }),
+            ("fix_all_diagnostics", []),
+        ];
+
+        foreach (var (requestedVersion, expectedVersion) in _protocolEras)
+        {
+            await using var harness = await ProductionParityMcpHarness.CreateAsync(
+                $"prompt-unknown-workspace-wire-{expectedVersion}", requestedVersion);
+            Assert.AreEqual(expectedVersion, harness.Client.NegotiatedProtocolVersion);
+
+            foreach (var (prompt, arguments) in cases)
+            {
+                arguments["workspaceId"] = unknownId;
+                var priorMessageCount = harness.RawServerMessages.Count;
+                await Assert.ThrowsAsync<McpException>(async () => await harness.Client.GetPromptAsync(
+                    prompt, arguments, cancellationToken: CancellationToken.None));
+
+                AssertWorkspaceLookupError(harness, priorMessageCount, "WorkspaceNotFound", unknownId);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task EvictedWorkspaceId_PromptReportsWorkspaceEvictedAsInvalidParamsWithoutReporting()
+    {
+        foreach (var (requestedVersion, expectedVersion) in _protocolEras)
+        {
+            var sink = new CapturingSink();
+            await using var harness = await CreateHarnessAsync(
+                $"prompt-evicted-workspace-wire-{expectedVersion}", sink, requestedVersion);
+            Assert.AreEqual(expectedVersion, harness.Client.NegotiatedProtocolVersion);
+
+            var priorMessageCount = harness.RawServerMessages.Count;
+            await Assert.ThrowsAsync<McpException>(async () => await harness.Client.GetPromptAsync(
+                "evicted_workspace_prompt",
+                cancellationToken: CancellationToken.None));
+
+            AssertWorkspaceLookupError(harness, priorMessageCount, "WorkspaceEvicted", _secretSentinel);
+            Assert.IsEmpty(sink.Events, "A caller error is not an unexpected failure.");
+        }
+    }
+
+    private static void AssertWorkspaceLookupError(
+        InMemoryMcpClientServerHarness harness,
+        int priorMessageCount,
+        string expectedCategory,
+        string mustNotLeak)
+    {
+        var (error, rawMessages) = FindSingleNewError(harness.RawServerMessages, priorMessageCount);
+        Assert.AreEqual(_invalidParamsCode, error.GetProperty("code").GetInt32());
+        var message = error.GetProperty("message").GetString()!;
+        Assert.IsTrue(message.StartsWith(expectedCategory + ": ", StringComparison.Ordinal), message);
+        StringAssert.Contains(message, "correlationId: ", StringComparison.Ordinal);
+        var serialized = string.Join('\n', rawMessages);
+        Assert.IsFalse(serialized.Contains(mustNotLeak, StringComparison.Ordinal), serialized);
+        Assert.IsFalse(serialized.Contains("Exception", StringComparison.Ordinal), serialized);
+    }
+
+    [TestMethod]
     public async Task UnknownPromptName_KeepsSdkProtocolErrorUntouched()
     {
         var sink = new CapturingSink();
@@ -468,6 +543,16 @@ public sealed class PromptCallErrorFilterTests
         public static IEnumerable<PromptMessage> JsonThrowingPrompt(
             [Description("Required parameter used to reach the handler.")] string target) =>
             throw new JsonException(_secretSentinel);
+
+        [McpServerPrompt(Name = "evicted_workspace_prompt")]
+        [Description("Test prompt whose workspace lookup reports an evicted session.")]
+        public static IEnumerable<PromptMessage> EvictedWorkspacePrompt() =>
+            throw new WorkspaceEvictedException(
+                _secretSentinel,
+                DateTimeOffset.UnixEpoch,
+                DateTimeOffset.UnixEpoch,
+                _secretSentinel,
+                _secretSentinel);
 
         [McpServerPrompt(Name = "cancelling_prompt")]
         [Description("Test prompt whose handler surfaces a cooperative cancellation signal.")]

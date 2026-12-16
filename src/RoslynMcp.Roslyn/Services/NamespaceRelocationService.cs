@@ -381,7 +381,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         Solution newSolution;
         if (!NamespaceMemberClassifier.HasRemainingContent(removedTypeRoot))
         {
-            // Nothing but namespace shells, usings and trivia is left; delete the file.
+            // Nothing but namespace shells, file-local directives and trivia is left; delete the file.
             newSolution = solution.RemoveDocument(sourceDocument.Id);
         }
         else
@@ -390,7 +390,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         }
 
         // Build the new compilation unit for the moved type, wrapped in the destination namespace.
-        var newFileRoot = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace, newSolution.GetDocument(sourceDocument.Id) is null,
+        var newFileRoot = BuildMovedTypeCompilationUnit(sourceRoot, typeDecl, toNamespace,
             ReceivingNamespaceFactory.RequireCSharpOptions(sourceDocument.Project.ParseOptions), semanticModel, ct);
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)!;
         var targetFileName = Path.GetFileName(destinationFilePath);
@@ -525,7 +525,6 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         CompilationUnitSyntax sourceRoot,
         MemberDeclarationSyntax typeDecl,
         string toNamespace,
-        bool transferGlobalUsings,
         CSharpParseOptions receivingOptions,
         SemanticModel semanticModel,
         CancellationToken ct)
@@ -535,11 +534,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed, SyntaxFactory.CarriageReturnLineFeed));
         var (root, _) = MovedDeclarationFileWriter.CreateCompilationUnit(
             sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, new HashSet<string>(), ct);
-        if (transferGlobalUsings)
-            return root;
-
-        // Keep the complete directive pairs together through the writer's projection before
-        // removing duplicate globals. An adjacent ordinary using can own the closing trivia.
+        // A file with global usings is always retained, so the new file must not repeat them. Keep
+        // the complete directive pairs together through the writer's projection before removing
+        // the duplicates. An adjacent ordinary using can own the closing trivia.
         return root.RemoveNodes(root.Usings.Where(import => import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)),
             SyntaxRemoveOptions.KeepExteriorTrivia | SyntaxRemoveOptions.KeepDirectives)
             ?? throw InvalidOperationErrors.Internal("The projected destination syntax is unavailable.");

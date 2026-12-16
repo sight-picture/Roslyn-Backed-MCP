@@ -1300,24 +1300,28 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         Assert.IsEmpty(errors, string.Join("\n", errors));
     }
 
+    /// <summary>
+    /// The global alias keeps its source file, so the file stays its single owner whether or not
+    /// another declaration remains there, and the relocated file never repeats it.
+    /// </summary>
     [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, false)]
     [DataRow(false, true)]
     [DataRow(true, true)]
-    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasHasOneOwner(bool keepSource, bool conditional)
+    public async Task Preview_Preserves_Original_Consumer_Bindings_GlobalAliasHasOneOwner(bool keepSibling, bool conditional)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         const string alias = "global using W = global::Old.Selected;\n";
         var aliasSource = conditional
-            ? "#if NET\n" + alias + (keepSource ? "#else\n// inactive global alias\n" : "") + "#endif\n"
+            ? "#if NET\n" + alias + (keepSibling ? "#else\n// inactive global alias\n" : "") + "#endif\n"
             : alias;
         var source = aliasSource +
             "using System.Text;\nnamespace Old;\npublic class Selected { public StringBuilder Builder = new(); }\n" +
-            (keepSource ? "public class Retained { public W? Value; }\n" : "");
+            (keepSibling ? "public class Retained { public W? Value; }\n" : "");
         var (modified, retained, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
             workspace, source, "public class Consumer { public W? Value; }");
-        Assert.AreEqual(keepSource, retained is not null);
+        Assert.IsNotNull(retained, "the global alias applies to the whole project, so its file must survive");
         var project = modified.Projects.Single(item => item.Name == "SampleLib");
         var globalAliasPaths = new List<string>();
         foreach (var document in project.Documents)
@@ -1327,7 +1331,7 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
                 .Where(directive => directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword) && directive.Alias?.Name.Identifier.ValueText == "W")
                 .Select(_ => document.FilePath!));
         }
-        CollectionAssert.AreEqual(new[] { keepSource ? sourcePath : destinationPath }, globalAliasPaths);
+        CollectionAssert.AreEqual(new[] { sourcePath }, globalAliasPaths);
         var destination = project.Documents.Single(document => document.FilePath == destinationPath);
         var destinationRoot = (CompilationUnitSyntax)(await destination.GetSyntaxRootAsync())!;
         Assert.IsTrue(destinationRoot.Usings.Any(directive => directive.Name?.ToString() == "System.Text"));
@@ -1338,13 +1342,13 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
             var directives = destinationRoot.DescendantTrivia().Select(trivia => trivia.GetStructure()).OfType<DirectiveTriviaSyntax>().ToArray();
             var start = directives.OfType<IfDirectiveTriviaSyntax>().Single();
             Assert.IsInstanceOfType<EndIfDirectiveTriviaSyntax>(start.GetRelatedDirectives().Last());
-            if (keepSource)
+            if (keepSibling)
                 StringAssert.Contains(destinationRoot.ToFullString(), "// inactive global alias");
         }
         var model = await RelocationModelAsync(modified, "Consumer.cs");
         var consumer = model.Compilation.GetTypeByMetadataName("Consumer")!;
         AssertTypeBinding(((IFieldSymbol)consumer.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
-        if (keepSource)
+        if (keepSibling)
         {
             var sibling = model.Compilation.GetTypeByMetadataName("Old.Retained")!;
             AssertTypeBinding(((IFieldSymbol)sibling.GetMembers("Value").Single()).Type, model.Compilation, "New.Selected");
@@ -1841,6 +1845,31 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         Assert.IsNull(compilation.GetTypeByMetadataName("Old.Selected"), "Selected must leave Old.");
         if (expectedMetadataName is not null)
             Assert.IsNotNull(compilation.GetTypeByMetadataName(expectedMetadataName), $"'{expectedMetadataName}' must still exist:\n{text}");
+    }
+
+    /// <summary>
+    /// A global using applies to the whole project, so it keeps its file when the only type leaves,
+    /// and the relocated file does not repeat it.
+    /// </summary>
+    [TestMethod]
+    public async Task Preview_Relocation_Keeps_Source_File_That_Declares_A_Global_Using()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+
+        var (modified, sourceDocument, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            "global using System.Text;\n\nnamespace Old;\n\npublic class Selected { }\n",
+            "public class Consumer { public StringBuilder? Builder; }\n");
+
+        Assert.IsNotNull(sourceDocument, "the global using still applies to other files, so the source file must survive");
+        var retained = (await sourceDocument.GetTextAsync(CancellationToken.None)).ToString();
+        StringAssert.Contains(retained, "global using System.Text;");
+        var moved = (await modified.Projects.SelectMany(p => p.Documents)
+            .Single(d => string.Equals(d.FilePath, destinationPath, StringComparison.OrdinalIgnoreCase))
+            .GetTextAsync(CancellationToken.None)).ToString();
+        Assert.IsFalse(moved.Contains("global using", StringComparison.Ordinal), $"The directive must not be duplicated:\n{moved}");
+        var consumerPath = Path.Combine(workspace.GetPath("SampleLib"), RelocationFixtureDirectory, "Consumer.cs");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath, consumerPath);
+        Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{moved}");
     }
 
     /// <summary>

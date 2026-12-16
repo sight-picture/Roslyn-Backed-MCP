@@ -84,14 +84,16 @@ internal static class NamespaceMemberClassifier
 
     /// <summary>
     /// True when a source file whose declaration was just removed must still be kept, i.e. it holds
-    /// anything beyond namespace shells, <c>using</c> directives and ordinary trivia: any
-    /// non-namespace member (type, enum, delegate, global statement, ...), an assembly or module
-    /// attribute list, or text disabled by conditional compilation, which parses as trivia and is
-    /// therefore invisible to a member walk.
+    /// anything beyond namespace shells, file-local <c>using</c> and <c>extern alias</c> directives
+    /// and ordinary trivia: any non-namespace member (type, enum, delegate, global statement, ...),
+    /// an assembly or module attribute list, a <c>global using</c> directive (it applies to every
+    /// file of the project), or text disabled by conditional compilation, which parses as trivia and
+    /// is therefore invisible to a member walk.
     /// </summary>
     internal static bool HasRemainingContent(SyntaxNode root)
     {
-        if (root is CompilationUnitSyntax { AttributeLists.Count: > 0 })
+        if (root is CompilationUnitSyntax unit && (unit.AttributeLists.Count > 0 ||
+                unit.Usings.Any(import => import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))))
             return true;
         if (root.DescendantNodes().OfType<MemberDeclarationSyntax>().Any(m => m is not BaseNamespaceDeclarationSyntax))
             return true;
