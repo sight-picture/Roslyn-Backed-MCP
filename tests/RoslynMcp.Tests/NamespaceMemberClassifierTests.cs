@@ -135,6 +135,11 @@ public sealed class NamespaceMemberClassifierTests
     [DataRow("[module: System.CLSCompliant(true)]\n", true, DisplayName = "module attribute")]
     [DataRow("namespace Old\n{\n#if NEVER\n    enum Keep { A }\n#endif\n}\n", true, DisplayName = "disabled declaration")]
     [DataRow("namespace Old { class Outer { } }\n", true, DisplayName = "class with members")]
+    [DataRow("global using System;\n", true, DisplayName = "global using")]
+    [DataRow("global using static System.Math;\n", true, DisplayName = "global using static")]
+    [DataRow("global using Text = System.Text.StringBuilder;\n", true, DisplayName = "global using alias")]
+    [DataRow("extern alias Dep;\nusing static System.Math;\nusing Text = System.Text.StringBuilder;\n", false,
+        DisplayName = "extern alias and file-local static and alias usings")]
     public void HasRemainingContent_Is_True_Only_When_Something_Besides_Shells_Usings_And_Trivia_Remains(
         string source, bool expected) =>
         Assert.AreEqual(expected, NamespaceMemberClassifier.HasRemainingContent(Parse(source)));
