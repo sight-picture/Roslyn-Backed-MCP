@@ -24,7 +24,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// ops, which is documented in the operation kind table on <see cref="ISymbolRefactorService"/>.
 /// </para>
 /// </summary>
-public sealed partial class SymbolRefactorService : ISymbolRefactorService
+public sealed class SymbolRefactorService : ISymbolRefactorService
 {
     private const int MaxOperations = 25;
     private const int MaxFilesAffected = 500;
@@ -531,11 +531,13 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         changes[changeIndex] = change;
     }
 
-    // 3) Rewrite the host DI registration file if provided. When hostRegistrationFile is
-    //    null we fall back to scanning the workspace for any registration of sourceType.
+    // 3) DI registrations. The source file is always processed (over its facade text); with
+    //    hostRegistrationFile the only other target is that file, without it every workspace
+    //    document holding a registration of the source type is. Partition registrations are inserted
+    //    before each rewritable statement, which itself stays unchanged. Every registration that is
+    //    found and not rewritten gets a warning.
     // Returns true only when a registration rewrite was actually staged (it annotates the preview
-    // description). When the registration lives in the source file itself, the rewrite runs over
-    // the staged facade text and merges into the facade's single mutation and diff.
+    // description).
     private async Task<bool> EmitDiRegistrationDeltaAsync(
         string workspaceId,
         SplitServiceContext context,
@@ -549,54 +551,145 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         List<string> warnings,
         CancellationToken ct)
     {
+        var semanticModel = await context.Document.GetSemanticModelAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The split-service source document has no semantic model.");
+        var sourceSymbol = semanticModel.GetDeclaredSymbol(context.TypeDeclaration, ct)
+            ?? throw InvalidOperationErrors.Internal("The split-service source type has no symbol.");
+        var sourceIdentity = TypeIdentity(sourceSymbol.ToDisplayString());
+        var solution = context.Document.Project.Solution;
+
+        // Match the named files by the spelling their workspace documents carry.
+        var sourceFullPath = Path.GetFullPath(context.Document.FilePath ?? sourceFilePath);
+        string? hostFullPath = null;
         string? hostReadPath = null;
         if (!string.IsNullOrWhiteSpace(hostRegistrationFile))
         {
             hostReadPath = await _validatePath.TryResolveAllowedAsync(workspaceId, hostRegistrationFile, ct).ConfigureAwait(false);
             if (hostReadPath is null)
             {
-                warnings.Add("hostRegistrationFile is outside the configured roots and was not read; the preview omits DI-registration deltas.");
-                return false;
+                warnings.Add("hostRegistrationFile is outside the configured roots and was not read; it has no DI-registration delta in this preview.");
+            }
+            else
+            {
+                hostFullPath = Path.GetFullPath(SymbolResolver.FindDocument(solution, hostRegistrationFile)?.FilePath ?? hostRegistrationFile);
             }
         }
 
-        var registrationInfo = await TryResolveRegistrationAsync(
-            workspaceId, sourceType, hostRegistrationFile, hostReadPath, ct).ConfigureAwait(false);
-        if (registrationInfo is null)
+        var semanticRegistrations = await CountSemanticRegistrationsAsync(workspaceId, solution, sourceIdentity, ct).ConfigureAwait(false);
+        var documentsByPath = solution.Projects
+            .SelectMany(project => project.Documents)
+            .Where(document => document.FilePath is not null &&
+                string.Equals(Path.GetExtension(document.FilePath), ".cs", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(document => Path.GetFullPath(document.FilePath!), FileSystemPath.Comparer)
+            .ToDictionary(group => group.Key, group => group.ToArray(), FileSystemPath.Comparer);
+
+        // The source file first, then the supplied host or every document, then files only the
+        // semantic scan knows (they can only be warned about).
+        var paths = new[] { sourceFullPath }
+            .Concat(hostFullPath is not null ? [hostFullPath] : [])
+            .Concat(string.IsNullOrWhiteSpace(hostRegistrationFile) ? documentsByPath.Keys : [])
+            .Concat(semanticRegistrations.Keys)
+            .Distinct(FileSystemPath.Comparer)
+            .ToArray();
+
+        var staged = false;
+        var anyRegistration = false;
+        var hostHasRegistration = false;
+        var rootRefusedDocument = false;
+        var rewritten = new List<RegistrationStatement>();
+        foreach (var path in paths)
+        {
+            ct.ThrowIfCancellationRequested();
+            var isSource = FileSystemPath.Comparer.Equals(path, sourceFullPath);
+            var isHost = hostFullPath is not null && FileSystemPath.Comparer.Equals(path, hostFullPath);
+            var isTarget = isSource || isHost || (string.IsNullOrWhiteSpace(hostRegistrationFile) && documentsByPath.ContainsKey(path));
+            var lineCounts = semanticRegistrations.GetValueOrDefault(path);
+            var documents = documentsByPath.GetValueOrDefault(path) ?? [];
+            string? originalContent = null;
+            IReadOnlyList<RegistrationStatement> matches = [];
+            if (isTarget && documents.Length > 0)
+            {
+                originalContent = isSource
+                    ? sourceOriginalContent
+                    : (await documents[0].GetTextAsync(ct).ConfigureAwait(false)).ToString();
+                matches = await FindRegistrationStatementsAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
+            }
+            else if (isHost)
+            {
+                // A host file the workspace does not load: read it, and bind nothing.
+                var readPath = hostReadPath!;
+                if (File.Exists(readPath))
+                {
+                    originalContent = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
+                    var tree = CSharpSyntaxTree.ParseText(
+                        originalContent, (CSharpParseOptions?)context.Document.Project.ParseOptions, cancellationToken: ct);
+                    matches = FindRegistrationStatements(await tree.GetRootAsync(ct).ConfigureAwait(false), null, sourceIdentity, ct);
+                }
+            }
+
+            if ((matches.Count == 0 && lineCounts is null) || PathFilter.IsPackageFile(path))
+                continue;
+
+            if (!isSource && await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is null)
+            {
+                rootRefusedDocument = true;
+                continue;
+            }
+
+            anyRegistration = true;
+            hostHasRegistration |= isHost;
+
+            // The path spelling the diff and mutation carry: the caller's for the named files.
+            var displayPath = isSource ? sourceFilePath : isHost ? hostRegistrationFile! : path;
+            WarnAboutRegistrationsNotRewritten(sourceType, displayPath, matches, lineCounts, warnings);
+            if (originalContent is null)
+                continue;
+
+            var baseContent = originalContent;
+            var baseMatches = matches;
+            if (isSource)
+            {
+                baseContent = mutations.FirstOrDefault(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath)))?.UpdatedContent
+                    ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.");
+                var facadeText = SourceText.From(baseContent);
+                baseMatches = await FindRegistrationStatementsAsync(
+                    documents.Select(document => document.WithText(facadeText)).ToArray(), sourceIdentity, ct).ConfigureAwait(false);
+                WarnAboutRegistrationsDroppedFromFacade(context, sourceType, displayPath, matches, baseMatches.Count, warnings);
+            }
+
+            var rewritable = baseMatches.Where(match => match.IsRewritable).ToArray();
+            if (rewritable.Length == 0)
+                continue;
+
+            rewritten.AddRange(rewritable);
+            var updatedContent = InsertPartitionRegistrations(baseContent, rewritable, context.NamespaceName, partitions, ct);
+            StageEdit(mutations, changes, displayPath, originalContent, updatedContent);
+            staged = true;
+        }
+
+        if (rootRefusedDocument)
+        {
+            warnings.Add($"A workspace file holding a '{sourceType}' registration is outside the configured roots; it has no DI-registration delta in this preview.");
+        }
+
+        if (hostFullPath is not null && !hostHasRegistration)
+        {
+            var omitted = staged ? "it has no DI-registration delta in this preview." : "the preview omits DI-registration deltas.";
+            warnings.Add($"No DI registration for '{sourceType}' was found in '{hostRegistrationFile}'; {omitted}");
+        }
+        else if (string.IsNullOrWhiteSpace(hostRegistrationFile) && !anyRegistration && !rootRefusedDocument)
+        {
+            warnings.Add($"No DI registration for '{sourceType}' was discovered in the workspace; the preview omits DI-registration deltas.");
+        }
+
+        if (rewritten.Select(match => match.Lifetime).Distinct(StringComparer.Ordinal).Count() > 1)
         {
             warnings.Add(
-                hostRegistrationFile is null
-                    ? $"No DI registration for '{sourceType}' was discovered in the workspace; the preview omits DI-registration deltas."
-                    : $"No DI registration for '{sourceType}' was found in '{hostRegistrationFile}'; the preview omits DI-registration deltas.");
-            return false;
+                $"'{sourceType}' is registered with more than one lifetime; each rewritten statement registers the partitions with its own " +
+                "lifetime, so the last registration decides the partition lifetime. Review before applying.");
         }
 
-        var (registrationFilePath, lifetime) = registrationInfo.Value;
-        var inSourceFile = FileSystemPath.Comparer.Equals(Path.GetFullPath(registrationFilePath), Path.GetFullPath(sourceFilePath));
-        var originalContent = inSourceFile
-            ? sourceOriginalContent
-            : await File.ReadAllTextAsync(hostReadPath ?? registrationFilePath, ct).ConfigureAwait(false);
-        var baseContent = inSourceFile
-            ? mutations.Single(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath))).UpdatedContent
-                ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.")
-            : originalContent;
-
-        var rewrittenRegistration = RewriteDiRegistrations(baseContent, sourceType, lifetime, partitions);
-        var droppedWarned = inSourceFile &&
-            WarnAboutRegistrationsDroppedFromFacade(context, sourceType, registrationFilePath, originalContent, baseContent, warnings);
-        if (string.Equals(baseContent, rewrittenRegistration, StringComparison.Ordinal))
-        {
-            if (!droppedWarned)
-            {
-                warnings.Add(
-                    $"A '{sourceType}' DI registration was discovered in '{registrationFilePath}' but no textual rewrite matched. Inspect the file manually.");
-            }
-
-            return false;
-        }
-
-        StageEdit(mutations, changes, registrationFilePath, originalContent, rewrittenRegistration);
-        return true;
+        return staged;
     }
 
     /// <summary>
@@ -604,37 +697,26 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
     /// member the facade drops (a method that moved to a partition, a migrated field's initializer)
     /// is absent from the facade text and is never rewritten. Counts the source-type registrations
     /// in the original text against the facade's and warns for every excess one: a registration in
-    /// a partitioned method names its partition, any other gets the generic warning. Returns true
-    /// when a warning was added.
+    /// a partitioned method names its partition, any other gets the generic warning.
     /// </summary>
-    private static bool WarnAboutRegistrationsDroppedFromFacade(
+    private static void WarnAboutRegistrationsDroppedFromFacade(
         SplitServiceContext context,
         string sourceType,
         string filePath,
-        string originalContent,
-        string facadeContent,
+        IReadOnlyList<RegistrationStatement> originalMatches,
+        int facadeMatchCount,
         List<string> warnings)
     {
-        var originalMatches = FindSourceTypeRegistrations(originalContent, sourceType);
-        var dropped = originalMatches.Count - FindSourceTypeRegistrations(facadeContent, sourceType).Count;
+        var dropped = originalMatches.Count - facadeMatchCount;
         if (dropped <= 0)
         {
-            return false;
+            return;
         }
 
-        // context.Root is the document snapshot that originalContent was read from, parsed with the
-        // project's parse options. A default-option reparse would disable #if-guarded live code.
         var movedTo = new List<string>();
         foreach (var match in originalMatches)
         {
-            var statementStart = match.Index + match.Groups["indent"].Length;
-            var enclosingMember = context.Root.FindToken(statementStart).Parent?.AncestorsAndSelf()
-                .OfType<MemberDeclarationSyntax>().FirstOrDefault();
-            // Span, not FullSpan: disabled code between members sits in the leading trivia of the next
-            // member, outside that member's span, so it is not attributed to it. Disabled text or
-            // comments inside a method body are within the span and still match.
-            if (enclosingMember is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
-                method.Span.Contains(statementStart) &&
+            if (match.Statement.FirstAncestorOrSelf<MemberDeclarationSyntax>() is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
                 string.Equals(owner.Identifier.ValueText, sourceType, StringComparison.Ordinal) &&
                 context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition))
             {
@@ -657,190 +739,236 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
                 $"{unplaced} '{sourceType}' DI registration statement(s) in '{filePath}' were not carried onto the facade (they sat in a member the facade drops) " +
                 "and were not rewritten. Inspect the file manually.");
         }
-
-        return true;
     }
 
-    private static IReadOnlyList<Match> FindSourceTypeRegistrations(string content, string sourceType) =>
-        ServiceRegistrationStatementRegex().Matches(content)
-            .Where(match => GenericsReferenceSourceType(match.Groups["generics"].Value, sourceType))
-            .ToArray();
-
-    private async Task<(string FilePath, string Lifetime)?> TryResolveRegistrationAsync(
-        string workspaceId, string sourceType, string? hostRegistrationFile, string? hostReadPath, CancellationToken ct)
-    {
-        // Primary lookup: semantic scan via DiRegistrationService. Requires the workspace to
-        // reference Microsoft.Extensions.DependencyInjection so that symbols resolve.
-        var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, null, ct).ConfigureAwait(false);
-        foreach (var registration in registrations)
-        {
-            if (!IsServiceTypeMatch(registration, sourceType))
-            {
-                continue;
-            }
-            if (hostRegistrationFile is not null &&
-                !string.Equals(Path.GetFullPath(registration.FilePath), Path.GetFullPath(hostRegistrationFile), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            return (registration.FilePath, NormalizeLifetime(registration.Lifetime));
-        }
-
-        // Fallback: textual scan. Skipping the semantic match (because the source doesn't
-        // reference `Microsoft.Extensions.DependencyInjection`, or the symbol otherwise fails
-        // to resolve) shouldn't blind us to a registration that exists literally as
-        // `services.AddTransient<Foo>()` in the file.
-        var candidateFiles = new List<string>();
-        if (hostRegistrationFile is not null)
-        {
-            candidateFiles.Add(hostRegistrationFile);
-        }
-        else
-        {
-            var solution = _workspace.GetCurrentSolution(workspaceId);
-            foreach (var project in solution.Projects)
-            {
-                foreach (var document in project.Documents)
-                {
-                    if (!string.IsNullOrWhiteSpace(document.FilePath) &&
-                        string.Equals(Path.GetExtension(document.FilePath), ".cs", StringComparison.OrdinalIgnoreCase))
-                    {
-                        candidateFiles.Add(document.FilePath!);
-                    }
-                }
-            }
-        }
-
-        var textualPattern = ServiceRegistrationCallRegex();
-
-        foreach (var candidate in candidateFiles)
-        {
-            // A caller-supplied candidate keeps its spelling for identity and is read canonically.
-            var readPath = hostRegistrationFile is not null ? hostReadPath ?? candidate : candidate;
-            if (!File.Exists(readPath))
-            {
-                continue;
-            }
-
-            var content = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
-            foreach (Match match in textualPattern.Matches(content))
-            {
-                if (GenericsReferenceSourceType(match.Groups["generics"].Value, sourceType))
-                {
-                    return (candidate, NormalizeLifetime(match.Groups["lifetime"].Value));
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static bool IsServiceTypeMatch(DiRegistrationDto registration, string sourceType)
-    {
-        return ShortTypeName(registration.ImplementationType).Equals(sourceType, StringComparison.Ordinal) ||
-               ShortTypeName(registration.ServiceType).Equals(sourceType, StringComparison.Ordinal);
-    }
-
-    private static string NormalizeLifetime(string lifetime)
-    {
-        // DiRegistrationService reports lifetimes as words ("Transient" / "Scoped" / "Singleton")
-        // or as verbatim method suffixes ("AddTransient" / "AddScoped" / "AddSingleton"). Map
-        // both shapes to the canonical method stem so callers can build AddX<IFoo, Foo>().
-        var trimmed = lifetime?.Trim() ?? "Transient";
-        if (trimmed.StartsWith("Add", StringComparison.OrdinalIgnoreCase))
-        {
-            trimmed = trimmed[3..];
-        }
-        return trimmed switch
-        {
-            var value when value.Equals("Singleton", StringComparison.OrdinalIgnoreCase) => "Singleton",
-            var value when value.Equals("Scoped", StringComparison.OrdinalIgnoreCase) => "Scoped",
-            _ => "Transient"
-        };
-    }
-
-    private static string ShortTypeName(string typeName)
-    {
-        var tickIndex = typeName.IndexOf('<');
-        var trimmed = tickIndex >= 0 ? typeName[..tickIndex] : typeName;
-        var lastDot = trimmed.LastIndexOf('.');
-        return lastDot >= 0 ? trimmed[(lastDot + 1)..] : trimmed;
-    }
-
-    private static string RewriteDiRegistrations(
-        string content,
+    /// <summary>
+    /// One warning per statement that cannot be rewritten or is rewritten with something left for the
+    /// caller, and one per semantic registration (by line) that no found statement covers.
+    /// </summary>
+    private static void WarnAboutRegistrationsNotRewritten(
         string sourceType,
-        string lifetime,
-        IReadOnlyList<SplitServicePartition> partitions)
+        string filePath,
+        IReadOnlyList<RegistrationStatement> matches,
+        IReadOnlyDictionary<int, int>? semanticLineCounts,
+        List<string> warnings)
     {
-        // Build the replacement block: one Add<Lifetime> call per partition, plus the facade
-        // (sourceType preserved so existing consumers resolving `sourceType` keep working).
-        // The facade registration retains the original generic/concrete shape of the source
-        // registration.
-        var replacement = new StringBuilder();
-        foreach (var partition in partitions)
+        foreach (var match in matches)
         {
-            replacement.Append("services.Add").Append(lifetime)
-                       .Append('<').Append(partition.TypeName).Append(">();\n");
+            var location = $"'{sourceType}' registration at '{filePath}':{match.Line}";
+            if (match.IsTryAdd)
+                warnings.Add($"{location}: TryAdd registrations are not rewritten. Wire the partition registrations manually.");
+            else if (!match.HasStatementListParent)
+                warnings.Add($"{location} was not rewritten: it is the body of a statement without braces. Add braces or wire the partitions manually.");
+            else if (match.Invocation.ArgumentList.Arguments.Count > 0)
+                warnings.Add($"{location} passes arguments (a factory or instance) and was left unchanged; update it for the facade constructor, which now takes the partitions.");
         }
-        replacement.Append("services.Add").Append(lifetime)
-                   .Append('<').Append(sourceType).Append(">();");
 
-        var replacementText = replacement.ToString();
-
-        // Match the original registration in several common shapes:
-        //   services.AddTransient<IFoo, Foo>();
-        //   services.AddTransient<Foo>();
-        //   services.AddTransient<IFoo>(sp => new Foo(sp));
-        // Each match is rewritten to the partition+facade block, preserving the original
-        // statement's indentation so the diff stays local.
-        var pattern = ServiceRegistrationStatementRegex();
-
-        var rewritten = pattern.Replace(content, match =>
+        foreach (var (line, count) in (semanticLineCounts ?? ImmutableDictionary<int, int>.Empty).OrderBy(entry => entry.Key))
         {
-            var generics = match.Groups["generics"].Value;
-            if (!GenericsReferenceSourceType(generics, sourceType))
+            var found = matches.Count(match => !match.IsTryAdd && match.Line == line);
+            for (var i = found; i < count; i++)
             {
-                return match.Value;
+                warnings.Add($"'{sourceType}' registration at '{filePath}':{line}: no textual rewrite matched it. Inspect the file manually.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Semantic registrations of the source type as path -> line -> number of calls. A linked or
+    /// multi-targeted file is scanned once per project, so a line counts the most any one project saw.
+    /// </summary>
+    private async Task<Dictionary<string, Dictionary<int, int>>> CountSemanticRegistrationsAsync(
+        string workspaceId, Solution solution, string sourceIdentity, CancellationToken ct)
+    {
+        var counts = new Dictionary<string, Dictionary<int, int>>(FileSystemPath.Comparer);
+        foreach (var projectName in solution.Projects.Select(project => project.Name).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, projectName, ct).ConfigureAwait(false);
+            var projectCounts = registrations
+                .Where(registration => TypeIdentity(registration.ServiceType) == sourceIdentity ||
+                    TypeIdentity(registration.ImplementationType) == sourceIdentity)
+                .GroupBy(registration => (Path: Path.GetFullPath(registration.FilePath), registration.Line));
+            foreach (var group in projectCounts)
+            {
+                if (!counts.TryGetValue(group.Key.Path, out var lines))
+                    counts[group.Key.Path] = lines = [];
+                lines[group.Key.Line] = Math.Max(lines.GetValueOrDefault(group.Key.Line), group.Count());
+            }
+        }
+
+        return counts;
+    }
+
+    /// <summary>One active <c>services.[Try]Add{Lifetime}&lt;...&gt;(...)</c> statement naming the source type.</summary>
+    private sealed record RegistrationStatement(
+        ExpressionStatementSyntax Statement,
+        InvocationExpressionSyntax Invocation,
+        SemanticModel? Model,
+        string Lifetime,
+        bool IsTryAdd)
+    {
+        public int Line => Invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+
+        // Without a statement list around it (a braceless `if`), inserted statements would escape.
+        public bool HasStatementListParent => Statement.Parent is BlockSyntax or SwitchSectionSyntax or GlobalStatementSyntax;
+
+        public bool IsRewritable => !IsTryAdd && HasStatementListParent;
+    }
+
+    // A linked file yields one document per project, each with its own parse options; a statement
+    // counts when any of them sees it.
+    private static async Task<IReadOnlyList<RegistrationStatement>> FindRegistrationStatementsAsync(
+        IReadOnlyList<Document> documents, string sourceIdentity, CancellationToken ct)
+    {
+        var bySpanStart = new SortedDictionary<int, RegistrationStatement>();
+        foreach (var document in documents)
+        {
+            var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+            if (root is null || FindRegistrationStatements(root, null, sourceIdentity: null, ct).Count == 0)
+                continue;
+
+            var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
+            foreach (var match in FindRegistrationStatements(root, model, sourceIdentity, ct))
+                bySpanStart.TryAdd(match.Statement.SpanStart, match);
+        }
+
+        return bySpanStart.Values.ToArray();
+    }
+
+    // Syntax over the parsed tree, so comments, string literals and #if-disabled text cannot match.
+    // A null sourceIdentity returns every registration-shaped statement.
+    private static IReadOnlyList<RegistrationStatement> FindRegistrationStatements(
+        SyntaxNode root, SemanticModel? model, string? sourceIdentity, CancellationToken ct)
+    {
+        var matches = new List<RegistrationStatement>();
+        foreach (var statement in root.DescendantNodes().OfType<ExpressionStatementSyntax>())
+        {
+            var invocation = statement.Expression as InvocationExpressionSyntax;
+            while (invocation?.Expression is MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax inner })
+                invocation = inner;
+
+            if (invocation?.Expression is not MemberAccessExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.ValueText: "services" },
+                    Name: GenericNameSyntax name,
+                })
+            {
+                continue;
             }
 
-            var indent = match.Groups["indent"].Value;
-            return IndentBlock(replacementText, indent);
+            var method = name.Identifier.ValueText;
+            var isTryAdd = method.StartsWith("Try", StringComparison.Ordinal);
+            var add = isTryAdd ? method[3..] : method;
+            if (add is not ("AddTransient" or "AddScoped" or "AddSingleton"))
+                continue;
+
+            if (sourceIdentity is not null &&
+                !name.TypeArgumentList.Arguments.Any(argument => NamesSourceType(argument, model, sourceIdentity, ct)))
+            {
+                continue;
+            }
+
+            matches.Add(new RegistrationStatement(statement, invocation, model, add[3..], isTryAdd));
+        }
+
+        return matches;
+    }
+
+    private static bool NamesSourceType(TypeSyntax argument, SemanticModel? model, string sourceIdentity, CancellationToken ct)
+    {
+        if (model?.GetTypeInfo(argument, ct).Type is { } type and not IErrorTypeSymbol)
+            return TypeIdentity(type.ToDisplayString()) == sourceIdentity;
+
+        // Unbound (no workspace document, or an unresolved name): compare the last segment and its arity.
+        var simpleName = argument switch
+        {
+            QualifiedNameSyntax qualified => qualified.Right,
+            AliasQualifiedNameSyntax aliased => aliased.Name,
+            SimpleNameSyntax simple => simple,
+            _ => null,
+        };
+        if (simpleName is null)
+            return false;
+
+        var identity = simpleName is GenericNameSyntax generic
+            ? $"{generic.Identifier.ValueText}`{generic.TypeArgumentList.Arguments.Count}"
+            : simpleName.Identifier.ValueText;
+        return identity == sourceIdentity[(sourceIdentity.LastIndexOf('.') + 1)..];
+    }
+
+    // A type's full name with each segment's arity and without its type arguments:
+    // "N.Outer<T>.Foo<int, string>" -> "N.Outer`1.Foo`2".
+    private static string TypeIdentity(string typeName)
+    {
+        var identity = new StringBuilder();
+        var depth = 0;
+        var nested = 0;
+        var arity = 0;
+        foreach (var character in typeName)
+        {
+            if (character == '<' && depth++ == 0)
+                arity = 1;
+            else if (character == '>' && --depth == 0)
+                identity.Append('`').Append(arity);
+            else if (depth == 0)
+                identity.Append(character);
+            else if (character is '(' or '[')
+                nested++;
+            else if (character is ')' or ']')
+                nested--;
+            else if (character == ',' && depth == 1 && nested == 0)
+                arity++;
+        }
+
+        return identity.ToString();
+    }
+
+    private static string InsertPartitionRegistrations(
+        string content,
+        IReadOnlyList<RegistrationStatement> matches,
+        string namespaceName,
+        IReadOnlyList<SplitServicePartition> partitions,
+        CancellationToken ct)
+    {
+        var text = SourceText.From(content);
+        var lineBreak = LineBreakFor(text);
+        var insertions = matches.Select(match =>
+        {
+            var position = match.Statement.SpanStart;
+            var indent = ExtractIndent(text, text.Lines.GetLineFromPosition(position).LineNumber + 1);
+            var qualifier = PartitionQualifier(namespaceName, match.Model, position, ct);
+            var registrations = string.Concat(partitions.Select(partition =>
+                $"services.Add{match.Lifetime}<{qualifier}{partition.TypeName}>();{lineBreak}{indent}"));
+            return new TextChange(new TextSpan(position, 0), registrations);
         });
-
-        return rewritten;
+        return text.WithChanges(insertions).ToString();
     }
 
-    private static bool GenericsReferenceSourceType(string generics, string sourceType)
+    // Partitions are emitted at namespace level in namespaceName, whatever the registration's type
+    // argument spells; qualify them unless that namespace is in scope at the statement.
+    private static string PartitionQualifier(string namespaceName, SemanticModel? model, int position, CancellationToken ct)
     {
-        foreach (var part in generics.Split(','))
+        if (model is not null)
         {
-            if (ShortTypeName(part.Trim()).Equals(sourceType, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+            if (namespaceName.Length == 0)
+                return string.Empty;
 
-    private static string IndentBlock(string block, string indent)
-    {
-        var builder = new StringBuilder();
-        var lines = block.Split('\n');
-        for (var i = 0; i < lines.Length; i++)
-        {
-            if (i > 0)
+            for (var enclosing = model.GetEnclosingSymbol(position, ct)?.ContainingNamespace;
+                 enclosing is { IsGlobalNamespace: false };
+                 enclosing = enclosing.ContainingNamespace)
             {
-                builder.Append('\n');
+                if (enclosing.ToDisplayString() == namespaceName)
+                    return string.Empty;
             }
-            var line = lines[i];
-            if (line.Length > 0)
+
+            if (model.GetImportScopes(position, ct).SelectMany(scope => scope.Imports)
+                .Any(import => import.NamespaceOrType is INamespaceSymbol imported && imported.ToDisplayString() == namespaceName))
             {
-                builder.Append(indent).Append(line);
+                return string.Empty;
             }
         }
-        return builder.ToString();
+
+        return namespaceName.Length == 0 ? "global::" : $"global::{namespaceName}.";
     }
 
     /// <summary>
@@ -2455,10 +2583,4 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
         string ContainingTypeName,
         string FieldName,
         SyntaxNode Node);
-
-    [GeneratedRegex(@"services\s*\.\s*Add(?<lifetime>Transient|Scoped|Singleton)\s*<\s*(?<generics>[^>]*?)\s*>\s*\(", RegexOptions.CultureInvariant)]
-    private static partial Regex ServiceRegistrationCallRegex();
-
-    [GeneratedRegex(@"^(?<indent>[ \t]*)services\s*\.\s*Add(?<lifetime>Transient|Scoped|Singleton)\s*<\s*(?<generics>[^>]*?)\s*>\s*\([^;]*\)\s*;", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
-    private static partial Regex ServiceRegistrationStatementRegex();
 }

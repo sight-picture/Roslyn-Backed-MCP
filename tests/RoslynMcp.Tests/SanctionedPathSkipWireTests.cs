@@ -216,6 +216,48 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task SplitService_OutsideHostRegistrationFile_StillRewritesTheSourceFileRegistration()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+        await File.AppendAllTextAsync(source,
+            "\npublic static class SourceRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<SplitTarget>();\n    }\n}\n");
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        var reply = await session.SplitAsync(source, "SplitTargetPart", Path.Combine(outside, "Missing.cs"));
+
+        Assert.IsFalse(reply.IsError, reply.Raw);
+        Assert.HasCount(1, reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray(), reply.Raw);
+        Assert.IsTrue(reply.Raw.Contains("AddTransient\\u003CSplitTargetPart", StringComparison.Ordinal)
+            || reply.Raw.Contains("AddTransient<SplitTargetPart", StringComparison.Ordinal), reply.Raw);
+    }
+
+    [TestMethod]
+    public async Task SplitService_LinkedRegistrationFileOutsideRoots_IsNotRewritten()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        var linked = Path.Combine(outside, "LinkedRegistrations.cs");
+        await File.WriteAllTextAsync(linked,
+            "namespace SampleLib;\n\npublic sealed class Shim { public void AddTransient<T>() { } }\n\n" +
+            "public static class OutsideRegistrations\n{\n    public static void Add(Shim services)\n    {\n        services.AddTransient<SplitTarget>(); // OUTSIDE-MARKER-LINE\n    }\n}\n");
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var project = XDocument.Load(projectPath);
+        project.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
+            new XAttribute("Include", linked), new XAttribute("Link", "LinkedRegistrations.cs"))));
+        project.Save(projectPath);
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        var reply = await session.SplitAsync(source, "SplitTargetPart", hostRegistrationFile: null);
+
+        Assert.IsFalse(reply.IsError, reply.Raw);
+        Assert.HasCount(1, reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray(), reply.Raw);
+        Assert.IsFalse(reply.Raw.Contains("OUTSIDE-MARKER-LINE", StringComparison.Ordinal), reply.Raw);
+    }
+
+    [TestMethod]
     public Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists() =>
         AssertOutsideWriteDestinationRefusesIdenticallyAsync(
             (session, source, destination) => session.SplitAsync(source, destination, hostRegistrationFile: null));
