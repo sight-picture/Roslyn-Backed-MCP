@@ -3,6 +3,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.Logging;
 using System.Collections.Immutable;
 
@@ -96,11 +97,11 @@ public sealed class SnippetAnalysisService : ISnippetAnalysisService
         var model = compilation.GetSemanticModel(tree);
         var root = tree.GetRoot(ct);
 
+        // Field and event-field symbols belong to each variable, not the declaration container.
         foreach (var decl in root.DescendantNodes().Where(n =>
-            n is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax or
-                 Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax or
-                 Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax or
-                 Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax))
+            n is BaseTypeDeclarationSyntax or EnumMemberDeclarationSyntax or DelegateDeclarationSyntax or
+                BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or
+                VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax } }))
         {
             var symbol = model.GetDeclaredSymbol(decl, ct);
             if (symbol is not null)

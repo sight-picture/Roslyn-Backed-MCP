@@ -178,6 +178,7 @@ public sealed class DeadFieldDetectorTests
             public sealed class Counter
             {
                 public int PublicField = 1;
+                private const int UnusedConstant = 1;
                 private int _neverRead = 1;
                 private int _neverWritten;
 
