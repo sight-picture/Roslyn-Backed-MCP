@@ -698,6 +698,83 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Removes_The_Targets_Link_To_A_Deleted_Source_File()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "ZLinked", "net10.0"); // sorts after SampleLib, the source project
+        AddItem(workspace, "ZLinked", Linked($"../SampleLib/{MoveKindFixtureDirectory}/Source.cs"));
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { }\n", UnrelatedConsumer, addTarget: false);
+
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(workspace.WorkspaceId, sourcePath,
+            "Selected", workspace.GetPath("ZLinked", "ZLinked.csproj"), null, CancellationToken.None,
+            preserveNamespace: false);
+
+        var applyResult = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+        Assert.IsFalse(File.Exists(sourcePath));
+        Assert.IsFalse(XDocument.Load(workspace.GetPath("ZLinked", "ZLinked.csproj")).Descendants("Compile").Any());
+        await workspace.ReloadAsync();
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_References_The_Compatible_Head_Of_A_Multi_Targeted_Target()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        MultiTarget(workspace, "AnimalsShared", "net10.0-windows;net10.0"); // the incompatible head loads first
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected\n{\n#if !WINDOWS\n    public int Age;\n#endif\n}\n",
+            "namespace Consumers;\n\npublic static class Uses { public static int Read() => new Old.Selected().Age; }\n",
+            addTarget: false);
+
+        var preview = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(workspace.WorkspaceId, sourcePath,
+            "Selected", workspace.GetPath("AnimalsShared", "AnimalsShared.csproj"), null, CancellationToken.None,
+            preserveNamespace: true);
+
+        var pending = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+        var source = pending.Projects.Single(p => p.Name == "SampleLib");
+        CollectionAssert.AreEqual(new[] { "AnimalsShared(net10.0)" },
+            source.ProjectReferences.Select(r => pending.GetProject(r.ProjectId)!.Name)
+                .Where(name => name.StartsWith("AnimalsShared", StringComparison.Ordinal)).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Multi_Targeted_Target_With_No_Compatible_Head()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        MultiTarget(workspace, "AnimalsShared");
+        SetTargetFramework(workspace, "SampleLib", "net8.0");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n",
+            "namespace Consumers;\n\npublic static class Uses { public static object Make() => new Old.Selected(); }\n",
+            addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", workspace.GetPath("AnimalsShared", "AnimalsShared.csproj"), null,
+            CancellationToken.None, preserveNamespace: true));
+
+        StringAssert.Contains(ex.Message, "none of its target frameworks is known to be compatible");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_References_The_Compatible_Head_Of_A_Multi_Targeted_Dependency()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwnerProject(workspace, "Common", "#if WINDOWS\nnamespace Common;\n\npublic class Thing { }\n#endif\n");
+        MultiTarget(workspace, "Common", "net10.0-windows;net10.0");
+        SetTargetFramework(workspace, "SampleLib", "net10.0-windows");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "AnimalsShared (Source.cs:");
+    }
+
+    [TestMethod]
     public async Task Move_Type_To_Project_Preview_Refuses_Linked_Copies_That_Hold_Different_Text()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
@@ -838,12 +915,26 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
 
     private static XElement Linked(string include) => new("Compile", new XAttribute("Include", include));
 
-    private static void MultiTarget(IsolatedWorkspaceScope workspace, string project)
+    private static void MultiTarget(IsolatedWorkspaceScope workspace, string project,
+        string frameworks = "net10.0;net10.0-windows")
     {
         var path = workspace.GetPath(project, project + ".csproj");
         var xml = XDocument.Load(path);
         // The copied Directory.Build.props sets TargetFramework, which would win over TargetFrameworks.
-        xml.Descendants("TargetFramework").Single().ReplaceWith(new XElement("TargetFramework"), new XElement("TargetFrameworks", "net10.0;net10.0-windows"));
+        var framework = xml.Descendants("TargetFramework").SingleOrDefault();
+        var replacement = new[] { new XElement("TargetFramework"), new XElement("TargetFrameworks", frameworks) };
+        if (framework is null)
+            xml.Root!.Add(new XElement("PropertyGroup", replacement));
+        else
+            framework.ReplaceWith(replacement);
+        xml.Save(path);
+    }
+
+    private static void SetTargetFramework(IsolatedWorkspaceScope workspace, string project, string framework)
+    {
+        var path = workspace.GetPath(project, project + ".csproj");
+        var xml = XDocument.Load(path);
+        xml.Root!.Add(new XElement("PropertyGroup", new XElement("TargetFramework", framework)));
         xml.Save(path);
     }
 

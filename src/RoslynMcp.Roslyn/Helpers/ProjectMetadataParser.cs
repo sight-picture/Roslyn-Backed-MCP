@@ -191,6 +191,11 @@ internal static class ProjectMetadataParser
         }
     }
 
+    /// <summary>Whether a project targeting <paramref name="framework"/> can reference a <paramref name="candidate"/> build, as MSBuild decides it.</summary>
+    internal static bool IsTargetFrameworkCompatible(string framework, string candidate) =>
+        MsBuildMetadataHelper.EvaluateExpression(
+            $"$([MSBuild]::IsTargetFrameworkCompatible('{framework}', '{candidate}'))") == bool.TrueString;
+
     private static IReadOnlyList<string> ParseTargetFrameworkValues(string? targetFramework, string? targetFrameworks)
     {
         var singleFrameworks = string.IsNullOrWhiteSpace(targetFramework)

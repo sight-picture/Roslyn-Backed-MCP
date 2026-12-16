@@ -151,9 +151,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             sourceDocument, copies, typeSymbol, typeDeclaration, targetProject, ct).ConfigureAwait(false);
         foreach (var referencing in referencingProjects)
         {
-            var targetHead = MovedTypeProjectionGate.ReferencedHead(referencing, targetProject)
-                ?? targetHeads.FirstOrDefault(head => TargetFrameworkSuffix(head) == TargetFrameworkSuffix(referencing))?.Id
-                ?? targetProject.Id;
+            var targetHead = CompatibleHead(referencing, targetProject);
             updatedSolution = EnsureProjectReference(updatedSolution, referencing.Id, targetHead);
         }
 
@@ -421,6 +419,46 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     private static bool SameProjectFile(Project left, Project right) =>
         left.Id == right.Id || left.FilePath is not null && FileSystemPath.Comparer.Equals(left.FilePath, right.FilePath);
 
+    /// <summary>
+    /// The compilation head of <paramref name="dependency"/>'s project file that <paramref name="referencing"/> builds
+    /// against: the one it already references, else the nearest framework-compatible one.
+    /// </summary>
+    private static ProjectId CompatibleHead(Project referencing, Project dependency)
+    {
+        var heads = Heads(dependency);
+        if (heads.Length == 1)
+            return dependency.Id;
+        if (MovedTypeProjectionGate.ReferencedHead(referencing, dependency) is { } referenced)
+            return referenced;
+
+        var framework = TargetFrameworkOf(referencing);
+        var compatible = heads
+            .Select(head => (head.Id, Framework: TargetFrameworkOf(head)))
+            .Where(candidate => framework is not null && candidate.Framework is not null &&
+                ProjectMetadataParser.IsTargetFrameworkCompatible(framework, candidate.Framework))
+            .ToArray();
+        if (compatible.Length == 0)
+        {
+            throw new PublicInvalidOperationException(
+                $"Project '{referencing.Name}' cannot reference project '{dependency.Name}': " +
+                $"none of its target frameworks is known to be compatible with that of '{referencing.Name}'.");
+        }
+
+        return compatible.FirstOrDefault(best => compatible.All(other =>
+            ProjectMetadataParser.IsTargetFrameworkCompatible(best.Framework!, other.Framework!)), compatible[0]).Id;
+    }
+
+    /// <summary>The framework one compilation head builds for, or null when it cannot be determined.</summary>
+    private static string? TargetFrameworkOf(Project head)
+    {
+        if (TargetFrameworkSuffix(head) is { Length: > 2 } suffix)
+            return suffix[1..^1];
+
+        var evaluated = ProjectMetadataParser.GetEvaluatedTargetFrameworks(head.FilePath,
+            MsBuildMetadataHelper.GetWorkspaceGlobalProperties(head.Solution.Workspace), logger: null, evaluation: null);
+        return evaluated is [var framework] && framework != "unknown" ? framework : null;
+    }
+
     /// <summary>The <c>(net10.0)</c> part MSBuildWorkspace appends to a multi-targeted head's name, else empty.</summary>
     private static string TargetFrameworkSuffix(Project project) =>
         project.Name.LastIndexOf('(') is var start and >= 0 ? project.Name[start..] : string.Empty;
@@ -580,7 +618,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
     /// <summary>
     /// Removes the moved declaration from every project that compiles the source file, so none keeps a second
-    /// declaration (in memory, or as a stale linked Compile item on disk).
+    /// declaration. A deleted file's literal Compile items are dropped by <see cref="ProjectReferenceMutationRenderer"/>.
     /// </summary>
     private static async Task<Solution> RemoveFromSourceCopiesAsync(
         Solution updated, Document sourceDocument, IReadOnlyCollection<Document> copies,
@@ -861,6 +899,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             var receivingProject = solution.GetProject(receivingProjectId)
                 ?? throw InvalidOperationErrors.Internal("Interface receiving project is unavailable.");
             var ownerProject = solution.GetProject(declaringDocument.Project.Id)!;
+            ownerProject = solution.GetProject(CompatibleHead(receivingProject, ownerProject))!;
             if (ProjectGraphHelpers.WouldCreateProjectReferenceCycle(receivingProject, ownerProject))
             {
                 throw new PublicInvalidOperationException(
@@ -868,7 +907,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
                     $"project '{receivingProject.Name}' cannot reference it without a circular dependency.");
             }
 
-            var sourceReference = sourceProject.ProjectReferences.FirstOrDefault(reference => reference.ProjectId == ownerProject.Id);
+            var sourceReference = sourceProject.ProjectReferences.FirstOrDefault(reference => reference.ProjectId == declaringDocument.Project.Id);
             var required = sourceReference is null
                 ? new ProjectReference(ownerProject.Id)
                 : new ProjectReference(ownerProject.Id, sourceReference.Aliases, sourceReference.EmbedInteropTypes);
