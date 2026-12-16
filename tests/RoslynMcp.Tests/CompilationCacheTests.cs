@@ -100,7 +100,11 @@ public sealed class CompilationCacheTests
         var v1Project = adhoc.CurrentSolution.GetProject(projectId)!;
 
         var version = 1;
-        var ws = new FailClosedWorkspaceManagerStub { GetCurrentVersionHandler = _ => version };
+        var ws = new FailClosedWorkspaceManagerStub
+        {
+            GetCurrentVersionHandler = _ => version,
+            ContainsWorkspaceHandler = _ => true,
+        };
         var cache = new CompilationCache(ws);
         _resources.Add(cache);
 
@@ -180,7 +184,11 @@ public sealed class CompilationCacheTests
     [TestMethod]
     public void Invalidate_IsSafeToCall_OnEmptyCache()
     {
-        var ws = new FailClosedWorkspaceManagerStub { GetCurrentVersionHandler = _ => 1 };
+        var ws = new FailClosedWorkspaceManagerStub
+        {
+            GetCurrentVersionHandler = _ => 1,
+            ContainsWorkspaceHandler = _ => true,
+        };
         var cache = new CompilationCache(ws);
         _resources.Add(cache);
 
@@ -205,7 +213,11 @@ public sealed class CompilationCacheTests
         adhoc.AddProject(projectInfo);
         var project = adhoc.CurrentSolution.GetProject(projectId)!;
 
-        var ws = new FailClosedWorkspaceManagerStub { GetCurrentVersionHandler = _ => initialVersion };
+        var ws = new FailClosedWorkspaceManagerStub
+        {
+            GetCurrentVersionHandler = _ => initialVersion,
+            ContainsWorkspaceHandler = _ => true,
+        };
         var cache = new CompilationCache(ws);
         _resources.Add(cache);
         return (cache, project, ws);

@@ -33,6 +33,7 @@ internal sealed class UnusedCodeAnalyzerTestHarness : IDisposable
                     ? workspace.CurrentSolution
                     : throw new InvalidOperationException($"Unknown workspace {id}"),
                 GetCurrentVersionHandler = _ => 1,
+                ContainsWorkspaceHandler = _ => true,
             };
             cache = new CompilationCache(WorkspaceManager);
             _cache = cache;

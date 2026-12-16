@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
-using MsBuildProject = Microsoft.Build.Evaluation.Project;
 using RoslynProject = Microsoft.CodeAnalysis.Project;
 
 namespace RoslynMcp.Roslyn.Services;
@@ -16,26 +15,28 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     private readonly ILogger<MsBuildEvaluationService>? _logger;
 
     /// <summary>
-    /// msbuild-evaluation-uncached-perf: caches the loaded MSBuild <see cref="MsBuildProject"/>
-    /// (and its owning <see cref="ProjectCollection"/>) keyed by workspace id → (workspace version,
-    /// project file path). Without this, every <c>EvaluatePropertyAsync</c>/<c>EvaluateItemsAsync</c>/
-    /// <c>GetEvaluatedPropertiesAsync</c> call re-parsed the full MSBuild import graph (SDK targets,
-    /// Directory.Build.props, …) from disk even when the project was unchanged — and
-    /// <c>get_nuget_dependencies</c> + <c>get_security_status</c> each loop over every project and
-    /// duplicated that work. Mirrors the version-keyed, per-workspace invalidation pattern of
-    /// <see cref="NuGetDependencyService"/>'s <c>_vulnCache</c>. Invalidated wholesale on
+    /// msbuild-evaluation-uncached-perf: caches each project's evaluated properties and items, keyed by
+    /// workspace id → (workspace version, project file path). Without this, every
+    /// <c>EvaluatePropertyAsync</c>/<c>EvaluateItemsAsync</c>/<c>GetEvaluatedPropertiesAsync</c> call
+    /// re-parsed the full MSBuild import graph (SDK targets, Directory.Build.props, …) from disk even when
+    /// the project was unchanged — and <c>get_nuget_dependencies</c> + <c>get_security_status</c> each loop
+    /// over every project and duplicated that work. An entry is an immutable snapshot that owns no
+    /// <see cref="ProjectCollection"/>, so dropping it needs no disposal. Invalidated wholesale on
     /// <see cref="IWorkspaceManager.WorkspaceReloaded"/>/<see cref="IWorkspaceManager.WorkspaceClosed"/>.
     /// </summary>
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<(int Version, string FilePath), Lazy<CachedMsBuildProject>>> _cache
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>> _cache
         = new(StringComparer.Ordinal);
+
+    /// <summary>Number of workspaces with a live evaluation bucket. Test observation seam.</summary>
+    internal int CachedWorkspaceCount => _cache.Count;
 
     public MsBuildEvaluationService(IWorkspaceManager workspace, ILogger<MsBuildEvaluationService>? logger = null)
     {
         _workspace = workspace;
         _logger = logger;
-        // Drop the cached ProjectCollection(s) for a workspace as soon as it reloads (version bump,
+        // Drop the cached evaluations for a workspace as soon as it reloads (version bump,
         // typically after an on-disk change / restore) or closes, so a subsequent evaluation re-parses
-        // the fresh project XML. Mirrors NuGetDependencyService.cs:57-60.
+        // the fresh project XML.
         _workspace.WorkspaceReloaded += InvalidateWorkspace;
         _workspace.WorkspaceClosed += InvalidateWorkspace;
     }
@@ -46,10 +47,10 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
         MsBuildInitializer.EnsureInitialized();
         var roslynProj = ResolveRoslynProject(workspaceId, projectName);
         // Keep the cancellation observation OUTSIDE GetOrLoadProject so a cancel on one caller cannot
-        // fault/poison the shared Lazy<CachedMsBuildProject> that other concurrent callers await.
+        // fault/poison the shared Lazy<EvaluatedProject> that other concurrent callers await.
         ct.ThrowIfCancellationRequested();
-        var msbuildProj = GetOrLoadProject(workspaceId, roslynProj);
-        var value = msbuildProj.GetPropertyValue(propertyName);
+        var evaluated = GetOrLoadProject(workspaceId, roslynProj);
+        var value = evaluated.PropertiesByName.GetValueOrDefault(propertyName);
         return Task.FromResult(new MsBuildPropertyEvaluationDto(
             roslynProj.Name,
             roslynProj.FilePath!,
@@ -63,14 +64,7 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
         MsBuildInitializer.EnsureInitialized();
         var roslynProj = ResolveRoslynProject(workspaceId, projectName);
         ct.ThrowIfCancellationRequested();
-        var msbuildProj = GetOrLoadProject(workspaceId, roslynProj);
-        var items = new List<MsBuildItemInstanceDto>();
-        foreach (var item in msbuildProj.GetItems(itemType))
-        {
-            ct.ThrowIfCancellationRequested();
-            var meta = item.Metadata.ToDictionary(m => m.Name, m => m.EvaluatedValue, StringComparer.OrdinalIgnoreCase);
-            items.Add(new MsBuildItemInstanceDto(item.EvaluatedInclude, meta));
-        }
+        var items = GetOrLoadProject(workspaceId, roslynProj).Items[itemType].ToList();
 
         return Task.FromResult(new MsBuildItemEvaluationDto(
             roslynProj.Name,
@@ -89,9 +83,9 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
         MsBuildInitializer.EnsureInitialized();
         var roslynProj = ResolveRoslynProject(workspaceId, projectName);
         ct.ThrowIfCancellationRequested();
-        var msbuildProj = GetOrLoadProject(workspaceId, roslynProj);
+        var evaluated = GetOrLoadProject(workspaceId, roslynProj);
 
-        // Filter at evaluation time so we never serialize 60KB+ of internal MSBuild
+        // Filter before building the response so we never serialize 60KB+ of internal MSBuild
         // properties when the caller only needs a handful. The explicit allowlist takes
         // precedence; falling back to a substring filter mirrors get_diagnostics behavior.
         HashSet<string>? allowlist = null;
@@ -103,22 +97,22 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
         var hasSubstringFilter = !string.IsNullOrWhiteSpace(propertyNameFilter);
         var totalCount = 0;
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var prop in msbuildProj.Properties)
+        foreach (var (name, value) in evaluated.Properties)
         {
             ct.ThrowIfCancellationRequested();
             totalCount++;
 
             if (allowlist is not null)
             {
-                if (!allowlist.Contains(prop.Name)) continue;
+                if (!allowlist.Contains(name)) continue;
             }
             else if (hasSubstringFilter &&
-                     !prop.Name.Contains(propertyNameFilter!, StringComparison.OrdinalIgnoreCase))
+                     !name.Contains(propertyNameFilter!, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            dict[prop.Name] = prop.EvaluatedValue;
+            dict[name] = value;
         }
 
         var appliedFilter = allowlist is not null
@@ -137,81 +131,67 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     }
 
     /// <summary>
-    /// Returns a loaded MSBuild <see cref="MsBuildProject"/> for the given project, reusing a cached
-    /// instance when the workspace version and project file path are unchanged. The
-    /// <see cref="Lazy{T}"/> with <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> guarantees
-    /// <c>LoadProject</c> runs exactly once per key even under concurrent callers. Ownership of the
-    /// created <see cref="ProjectCollection"/> transfers to the cache; callers must NOT unload it.
+    /// Returns the evaluated snapshot for the given project, reusing the cached one while the workspace
+    /// version and project file path are unchanged. The <see cref="Lazy{T}"/> with
+    /// <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> evaluates once per key even under
+    /// concurrent callers.
     /// </summary>
-    private MsBuildProject GetOrLoadProject(string workspaceId, RoslynProject roslynProj)
+    private EvaluatedProject GetOrLoadProject(string workspaceId, RoslynProject roslynProj)
     {
         var version = _workspace.GetCurrentVersion(workspaceId);
         var bucket = _cache.GetOrAdd(
             workspaceId,
-            static _ => new ConcurrentDictionary<(int Version, string FilePath), Lazy<CachedMsBuildProject>>());
+            static _ => new ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>());
 
-        var filePath = roslynProj.FilePath!;
+        // A close can land after the version read. The manager stops containing the id before it raises
+        // WorkspaceClosed, so checking after the publish leaves no interleaving that keeps the bucket.
+        if (!_workspace.ContainsWorkspace(workspaceId))
+        {
+            _cache.TryRemove(new KeyValuePair<string, ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>>(
+                workspaceId, bucket));
+        }
+
         var entry = bucket.GetOrAdd(
-            (version, filePath),
-            static key => new Lazy<CachedMsBuildProject>(
-                () =>
-                {
-                    var collection = new ProjectCollection();
-                    try
-                    {
-                        return new CachedMsBuildProject(collection, collection.LoadProject(key.FilePath));
-                    }
-                    catch
-                    {
-                        // A failed Lazy has no value to dispose during cache invalidation.
-                        collection.Dispose();
-                        throw;
-                    }
-                },
+            (version, roslynProj.FilePath!),
+            static key => new Lazy<EvaluatedProject>(
+                () => Evaluate(key.FilePath),
                 LazyThreadSafetyMode.ExecutionAndPublication));
 
-        return entry.Value.Project;
+        return entry.Value;
     }
 
-    private void InvalidateWorkspace(string workspaceId)
+    private static EvaluatedProject Evaluate(string filePath)
     {
-        if (!_cache.TryRemove(workspaceId, out var bucket))
+        using var collection = new ProjectCollection();
+        try
         {
-            return;
+            var project = collection.LoadProject(filePath);
+            var properties = project.Properties
+                .Select(p => new KeyValuePair<string, string>(p.Name, p.EvaluatedValue))
+                .ToArray();
+            return new EvaluatedProject(
+                properties,
+                properties.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase),
+                project.Items.ToLookup(
+                    item => item.ItemType,
+                    item => new MsBuildItemInstanceDto(
+                        item.EvaluatedInclude,
+                        item.Metadata.ToDictionary(m => m.Name, m => m.EvaluatedValue, StringComparer.OrdinalIgnoreCase)),
+                    StringComparer.OrdinalIgnoreCase));
         }
-
-        foreach (var lazy in bucket.Values)
+        finally
         {
-            // Only dispose entries whose factory actually ran — touching an uncreated Lazy would
-            // force a needless LoadProject just to dispose it.
-            if (lazy.IsValueCreated)
-            {
-                lazy.Value.Dispose();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Holds a loaded MSBuild <see cref="MsBuildProject"/> together with its owning
-    /// <see cref="ProjectCollection"/>. Disposal unloads and disposes the collection so the cached
-    /// import graph is released on workspace reload/close.
-    /// </summary>
-    private sealed class CachedMsBuildProject(ProjectCollection collection, MsBuildProject project) : IDisposable
-    {
-        public MsBuildProject Project { get; } = project;
-
-        public void Dispose()
-        {
-            try
-            {
-                collection.UnloadAllProjects();
-            }
-            finally
-            {
-                collection.Dispose();
-            }
+            collection.UnloadAllProjects();
         }
     }
+
+    private void InvalidateWorkspace(string workspaceId) => _cache.TryRemove(workspaceId, out _);
+
+    /// <summary>Evaluated state of one project: properties in evaluation order and by name, items by type.</summary>
+    private sealed record EvaluatedProject(
+        IReadOnlyList<KeyValuePair<string, string>> Properties,
+        IReadOnlyDictionary<string, string> PropertiesByName,
+        ILookup<string, MsBuildItemInstanceDto> Items);
 
     private RoslynProject ResolveRoslynProject(string workspaceId, string projectName)
     {

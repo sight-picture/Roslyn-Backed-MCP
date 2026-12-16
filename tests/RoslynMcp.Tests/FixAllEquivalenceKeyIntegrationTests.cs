@@ -107,6 +107,7 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
         {
             GetCurrentSolutionHandler = _ => fixture.Solution,
             GetCurrentVersionHandler = _ => 1,
+            ContainsWorkspaceHandler = _ => true,
         };
         using var cache = new CompilationCache(manager, _ => Task.FromResult<Compilation?>(null), null);
         var service = new FixAllService(manager, fixture.Store, cache, null!,
@@ -416,6 +417,7 @@ public sealed class FixAllEquivalenceKeyIntegrationTests
             {
                 GetCurrentSolutionHandler = _ => Solution,
                 GetCurrentVersionHandler = _ => 1,
+                ContainsWorkspaceHandler = _ => true,
             };
             Cache = new CompilationCache(_manager);
         }

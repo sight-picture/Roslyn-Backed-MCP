@@ -23,6 +23,9 @@ internal sealed class AsyncReaderWriterLockRegistry
 {
     private readonly ConcurrentDictionary<string, AsyncReaderWriterLock> _locks = new(StringComparer.Ordinal);
 
+    /// <summary>Number of workspace ids with a registered lock. Test observation seam.</summary>
+    internal int Count => _locks.Count;
+
     /// <summary>
     /// Get or create the lock for the given workspace id.
     /// </summary>

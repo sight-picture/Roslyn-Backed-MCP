@@ -14,3 +14,7 @@
 ## Evidence
 
 - Writer probe during relocation planning. P2, reach L2, origin pre-existing, I5.
+
+## Notes
+
+2026-12-16, by reading only, reproduce before fixing: (1) a global-namespace type moved into a namespace with a file-level #if group can get the namespace line inside the branch; (2) an extern directive that is not emitted but shares an #if block with the following using can leave an unbalanced directive boundary in the moved file.
