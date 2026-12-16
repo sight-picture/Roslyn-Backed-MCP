@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -27,13 +28,14 @@ public static class TestCoverageTools
         IWorkspaceManager workspace,
         IGatedCommandExecutor commandExecutor,
         ValidationServiceOptions options,
+        IUnexpectedExceptionReporter exceptionReporter,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Optional: specific test project name")] string? projectName = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken ct = default)
     {
         return RunTestCoverageCore(
-            gate, workspace, commandExecutor, options, workspaceId, projectName,
+            gate, workspace, commandExecutor, options, exceptionReporter, workspaceId, projectName,
             progress, ct);
     }
 
@@ -52,6 +54,7 @@ public static class TestCoverageTools
         IWorkspaceManager workspace,
         IGatedCommandExecutor commandExecutor,
         ValidationServiceOptions options,
+        IUnexpectedExceptionReporter exceptionReporter,
         string workspaceId,
         string? projectName,
         IProgress<ProgressNotificationValue>? progress = null,
@@ -100,7 +103,7 @@ public static class TestCoverageTools
             }
             finally
             {
-                TryDeleteCoverageDir(plan.CoverageDir);
+                TryDeleteCoverageDir(plan.CoverageDir, exceptionReporter);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -270,20 +273,17 @@ public static class TestCoverageTools
         JsonSerializer.Serialize(result, JsonDefaults.Indented);
 
     // test-coverage-temp-dir-leak (workspace-fork-apply-security-hardening): best-effort deletion
-    // of the per-run temp coverage results dir. Internal for direct assertion in tests. Swallows
-    // IO/access failures — the dir is under %TEMP% and a leftover on a locked file is non-fatal.
-    internal static void TryDeleteCoverageDir(string coverageDir)
+    // of the per-run temp coverage results dir. An IO/access failure is reported but not thrown:
+    // the dir is under %TEMP% and a leftover on a locked file must not fail the run.
+    private static void TryDeleteCoverageDir(string coverageDir, IUnexpectedExceptionReporter exceptionReporter)
     {
         try
         {
-            if (Directory.Exists(coverageDir))
-            {
-                Directory.Delete(coverageDir, recursive: true);
-            }
+            NoFollowDirectoryDeleter.Delete(coverageDir, CancellationToken.None);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best-effort — a locked coverage file must not fail an otherwise-successful run.
+            UnexpectedExceptionReporting.Report(exceptionReporter, ex, UnexpectedExceptionCategory.TestRun);
         }
     }
 }

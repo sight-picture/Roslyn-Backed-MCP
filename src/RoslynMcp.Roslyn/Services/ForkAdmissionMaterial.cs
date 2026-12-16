@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 
@@ -197,6 +198,7 @@ internal sealed class ForkAdmissionExecution : IWorkspaceAdmissionLifetime
         ForkAdmissionMaterial.Configuration configuration,
         DateTimeOffset? deadline,
         TimeProvider timeProvider,
+        ILogger logger,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -237,14 +239,27 @@ internal sealed class ForkAdmissionExecution : IWorkspaceAdmissionLifetime
             ct.ThrowIfCancellationRequested();
             return execution;
         }
-        catch (Exception primary)
+        catch
         {
             execution?._registration.Dispose();
-            try { if (root is not null && Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
-            { primary.Data["ForkAdmissionCleanupWarning"] = "Unstarted native admission material could not be removed: " + cleanup.GetType().Name; }
+            if (root is not null && TryRemoveExecutionRoot(root) is { } failure)
+                logger.LogWarning("Unstarted native admission material could not be removed: {FailureType}", failure);
             WorkspaceForkApplyService.ReleaseForkApplyLocks(ownership);
             throw;
+        }
+    }
+
+    /// <returns>The failure type name, or null once the execution root is gone.</returns>
+    private static string? TryRemoveExecutionRoot(string root)
+    {
+        try
+        {
+            NoFollowDirectoryDeleter.Delete(root, CancellationToken.None);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex.GetType().Name;
         }
     }
 
@@ -300,9 +315,8 @@ internal sealed class ForkAdmissionExecution : IWorkspaceAdmissionLifetime
                 CleanupWarning = "Fork admission execution material was retained because native completion is uncertain.";
                 return;
             }
-            try { Directory.Delete(Root, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { CleanupWarning = "Fork admission execution material could not be removed: " + ex.GetType().Name; }
+            if (TryRemoveExecutionRoot(Root) is { } failure)
+                CleanupWarning = "Fork admission execution material could not be removed: " + failure;
             if (_cancellationWriteFailure is not null)
                 CleanupWarning = "Fork admission cancellation marker could not be written: " + _cancellationWriteFailure.GetType().Name;
         }
