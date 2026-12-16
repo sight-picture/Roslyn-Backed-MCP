@@ -56,11 +56,19 @@ public sealed class ExtractMethodService : IExtractMethodService
                 semanticModel, statementsInSelection, enclosingMember,
                 _exceptionReporter, startLine, endLine);
 
+        var isAsync = ContainsAwait(statementsInSelection);
+        if (isAsync && flowsOut.Count == 1 && flowsOut[0].Type?.IsRefLikeType == true)
+        {
+            throw new PublicInvalidOperationException(
+                $"Cannot extract an async method returning ref struct type '{flowsOut[0].Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}'.");
+        }
+
         var returnValueAnnotation = new SyntaxAnnotation();
         var extractedMethodAnnotation = new SyntaxAnnotation();
         var callSiteAnnotation = new SyntaxAnnotation();
         var (newMethod, callStatement) =
             BuildMethodAndCallSite(methodName, parameters, flowsOut, variablesDeclaredInRegion, isStatic,
+                isAsync, semanticModel, enclosingMember.SpanStart,
                 statementsInSelection, returnValueAnnotation, extractedMethodAnnotation, callSiteAnnotation);
 
         var newRoot = ReplaceStatementsAndInsertMethod(
@@ -92,9 +100,11 @@ public sealed class ExtractMethodService : IExtractMethodService
                 var candidateMethod = newRoot.GetAnnotatedNodes(extractedMethodAnnotation)
                     .OfType<MethodDeclarationSyntax>()
                     .Single();
-                var returnType = SyntaxFactory.ParseTypeName(
-                    declaredType.WithNullableAnnotation(returnAnnotation)
-                        .ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+                var returnType = BuildExtractedReturnType(
+                    declaredType.WithNullableAnnotation(returnAnnotation),
+                    isAsync,
+                    semanticModel,
+                    enclosingMember.SpanStart);
                 newRoot = newRoot.ReplaceNode(candidateMethod,
                     candidateMethod.WithReturnType(returnType.WithTriviaFrom(candidateMethod.ReturnType)));
 
@@ -305,17 +315,24 @@ public sealed class ExtractMethodService : IExtractMethodService
         {
             var outName = flowsOut[0].Name;
             var declaredInside = variablesDeclaredInRegion.Contains(outName);
+            var inParameters = parameters.Any(p => p.Name == outName);
             var alwaysAssigned = dataFlow.AlwaysAssigned.Any(s => s.Name == outName);
 
-            // For an existing local that flows out, we must be sure the region writes a complete
-            // value rather than mutating part of one (e.g., `x +=`). DataFlowsOut + AlwaysAssigned
-            // tells us whether the region unconditionally produces a definite assignment for x.
-            // Without AlwaysAssigned, generating `x = M(...)` could mask compound updates.
-            if (!declaredInside && !alwaysAssigned)
+            if (!declaredInside && !inParameters && !alwaysAssigned)
             {
-                throw new InvalidOperationException(
-                    $"Cannot extract: variable '{outName}' flows out of the selection but is not always assigned. " +
-                    "This typically indicates a compound write (e.g. `x +=`) that cannot be safely replaced with a plain assignment from the extracted method.");
+                if (flowsOut[0].Type is { IsValueType: true, SpecialType: SpecialType.None })
+                {
+                    // A struct local mutated via field/property writes (e.g. `s.X = 1;`) is in
+                    // DataFlowsOut without being in DataFlowsIn or AlwaysAssigned. Pass it as a
+                    // parameter so other fields are preserved and `return s;` is definitely assigned.
+                    parameters.Add(flowsOut[0]);
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot extract: variable '{outName}' flows out of the selection but is not always assigned. " +
+                        "This typically indicates a compound write (e.g. `x +=`) that cannot be safely replaced with a plain assignment from the extracted method.");
+                }
             }
         }
 
@@ -331,14 +348,19 @@ public sealed class ExtractMethodService : IExtractMethodService
             List<(string Name, ITypeSymbol? Type)> flowsOut,
             HashSet<string> variablesDeclaredInRegion,
             bool isStatic,
+            bool isAsync,
+            SemanticModel semanticModel,
+            int returnTypePosition,
             List<StatementSyntax> statementsInSelection,
             SyntaxAnnotation returnValueAnnotation,
             SyntaxAnnotation extractedMethodAnnotation,
             SyntaxAnnotation callSiteAnnotation)
     {
-        var returnType = flowsOut.Count == 1
-            ? SyntaxFactory.ParseTypeName(flowsOut[0].Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))
-            : SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword));
+        var returnType = BuildExtractedReturnType(
+            flowsOut.Count == 1 ? flowsOut[0].Type : null,
+            isAsync,
+            semanticModel,
+            returnTypePosition);
 
         var accessModifier = SyntaxFactory.Token(SyntaxKind.PrivateKeyword);
 
@@ -393,11 +415,14 @@ public sealed class ExtractMethodService : IExtractMethodService
         // (in PreviewExtractMethodAsync) re-flows whitespace inside this method —
         // including class-scope indentation on the declaration line and a clean
         // newline before the next sibling member's closing brace.
+        var modifiers = new List<SyntaxToken> { accessModifier };
+        if (isStatic)
+            modifiers.Add(SyntaxFactory.Token(SyntaxKind.StaticKeyword));
+        if (isAsync)
+            modifiers.Add(SyntaxFactory.Token(SyntaxKind.AsyncKeyword));
+
         var newMethod = SyntaxFactory.MethodDeclaration(returnType, IdentifierValidation.CreateMemberIdentifierToken(methodName))
-            .WithModifiers(SyntaxFactory.TokenList(
-                isStatic
-                    ? [accessModifier, SyntaxFactory.Token(SyntaxKind.StaticKeyword)]
-                    : [accessModifier]))
+            .WithModifiers(SyntaxFactory.TokenList(modifiers))
             .WithParameterList(parameterList)
             .WithBody(body)
             .WithLeadingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed)
@@ -410,8 +435,10 @@ public sealed class ExtractMethodService : IExtractMethodService
                 parameters.Select(p =>
                     SyntaxFactory.Argument(SyntaxFactory.IdentifierName(p.Name)))));
 
-        var callExpression = SyntaxFactory.InvocationExpression(
+        ExpressionSyntax callExpression = SyntaxFactory.InvocationExpression(
             SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(methodName)), arguments);
+        if (isAsync)
+            callExpression = SyntaxFactory.AwaitExpression(callExpression);
 
         StatementSyntax callStatement;
         if (flowsOut.Count == 1)
@@ -496,30 +523,92 @@ public sealed class ExtractMethodService : IExtractMethodService
         var typeDecl = topLevelMember.Parent as TypeDeclarationSyntax
             ?? throw new InvalidOperationException("Could not find the enclosing type declaration.");
 
-        // Apply block replacement
-        var newRoot = root.ReplaceNode(parentBlock, newBlock);
+        // Apply block replacement and track the enclosing type and top-level member by annotation
+        // so same-named types (different namespaces, generic arity, or nested) are never confused.
+        // Annotate `rewritten` (not `original`) so the inner block replacement is preserved.
+        var typeAnnotation = new SyntaxAnnotation();
+        var topMemberAnnotation = new SyntaxAnnotation();
+        var newRoot = root.ReplaceNodes(
+            new SyntaxNode[] { parentBlock, topLevelMember, typeDecl },
+            (original, rewritten) =>
+            {
+                if (original == parentBlock)
+                    return newBlock;
+                if (original == topLevelMember)
+                    return rewritten.WithAdditionalAnnotations(topMemberAnnotation);
+                if (original == typeDecl)
+                    return rewritten.WithAdditionalAnnotations(typeAnnotation);
+                return rewritten;
+            });
 
-        // Re-find type in modified tree and insert new method
-        var newTypeDecl = newRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .First(t => t.Identifier.Text == typeDecl.Identifier.Text);
+        var newTypeDecl = newRoot.GetAnnotatedNodes(typeAnnotation)
+            .OfType<TypeDeclarationSyntax>()
+            .Single();
+        var newTopLevelMember = newTypeDecl.GetAnnotatedNodes(topMemberAnnotation)
+            .OfType<MemberDeclarationSyntax>()
+            .Single();
 
-        var topMemberIndex = typeDecl.Members.IndexOf(topLevelMember);
-        if (topMemberIndex >= 0 && topMemberIndex < newTypeDecl.Members.Count)
-        {
-            var insertionPoint = newTypeDecl.Members[topMemberIndex];
-            var memberIndex = newTypeDecl.Members.IndexOf(insertionPoint);
-            var updatedMembers = newTypeDecl.Members.Insert(memberIndex + 1, newMethod);
-            newRoot = newRoot.ReplaceNode(newTypeDecl, newTypeDecl.WithMembers(updatedMembers));
-        }
-        else
-        {
-            var updatedMembers = newTypeDecl.Members.Add(newMethod);
-            newRoot = newRoot.ReplaceNode(newTypeDecl, newTypeDecl.WithMembers(updatedMembers));
-        }
+        var memberIndex = newTypeDecl.Members.IndexOf(newTopLevelMember);
+        var updatedMembers = memberIndex >= 0
+            ? newTypeDecl.Members.Insert(memberIndex + 1, newMethod)
+            : newTypeDecl.Members.Add(newMethod);
+        newRoot = newRoot.ReplaceNode(newTypeDecl, newTypeDecl.WithMembers(updatedMembers));
 
         // dependency-inversion-noisy-diff: avoid reformatting the entire compilation unit;
         // only the extracted method node was normalized earlier in the pipeline.
         return newRoot;
+    }
+
+    private static bool ContainsAwait(IEnumerable<StatementSyntax> statements)
+    {
+        foreach (var statement in statements)
+        {
+            foreach (var node in statement.DescendantNodesAndSelf(
+                         n => n is not (LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax)))
+            {
+                if (node is AwaitExpressionSyntax
+                    || (node is CommonForEachStatementSyntax fe && fe.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
+                    || (node is UsingStatementSyntax us && us.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
+                    || (node is LocalDeclarationStatementSyntax ld && ld.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static TypeSyntax BuildExtractedReturnType(
+        ITypeSymbol? flowOutType,
+        bool isAsync,
+        SemanticModel semanticModel,
+        int position)
+    {
+        if (!isAsync)
+        {
+            return flowOutType is not null
+                ? SyntaxFactory.ParseTypeName(flowOutType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))
+                : SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword));
+        }
+
+        if (flowOutType is not null)
+        {
+            var taskOfT = semanticModel.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
+            if (taskOfT is not null)
+            {
+                var constructed = taskOfT.Construct(flowOutType);
+                return SyntaxFactory.ParseTypeName(constructed.ToMinimalDisplayString(semanticModel, position));
+            }
+
+            var innerTypeName = flowOutType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            return SyntaxFactory.ParseTypeName($"global::System.Threading.Tasks.Task<{innerTypeName}>");
+        }
+
+        var taskType = semanticModel.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
+        return taskType is not null
+            ? SyntaxFactory.ParseTypeName(taskType.ToMinimalDisplayString(semanticModel, position))
+            : SyntaxFactory.ParseTypeName("global::System.Threading.Tasks.Task");
     }
 
     private static List<StatementSyntax> FindStatementsInSelection(
