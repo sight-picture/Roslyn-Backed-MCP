@@ -44,8 +44,8 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
             workspaceId, currentSolution, filePath, typeName, resolvedInterfaceName, targetProjectName,
             "extract_and_wire_interface_preview", ct).ConfigureAwait(false);
         var generatedInterface = await ResolveGeneratedInterfaceAsync(currentSolution, modifiedSolution, resolvedInterfaceName, ct).ConfigureAwait(false);
-        modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, modifiedSolution,
-            InterfaceLinkedDocumentReconciler.DocumentsChangedSince(afterRepin, modifiedSolution), generatedInterface.DocumentId.ProjectId,
+        modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, afterRepin, modifiedSolution,
+            generatedInterface.DocumentId.ProjectId,
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
 
         if (updateDiRegistrations)
@@ -96,8 +96,8 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
             }
         }
 
-        modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, modifiedSolution,
-            InterfaceLinkedDocumentReconciler.DocumentsChangedSince(afterRepin, modifiedSolution), generatedInterface.DocumentId.ProjectId,
+        modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, afterRepin, modifiedSolution,
+            generatedInterface.DocumentId.ProjectId,
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
         await InterfacePreviewCompilationGate.ValidateAsync(currentSolution, modifiedSolution, InterfacePreviewCompilationGate.ReceivingProjectRemedy, ct).ConfigureAwait(false);
         var edits = await BuildEditsFromSolutionAsync(currentSolution, modifiedSolution, generatedInterface.DocumentId, ct).ConfigureAwait(false);
