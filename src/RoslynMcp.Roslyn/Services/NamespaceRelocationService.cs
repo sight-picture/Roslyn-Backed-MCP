@@ -446,9 +446,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
 
         // The moved copy keeps the type's own trivia (doc comments included), so none is left
         // behind in the retained file; the end-of-file trivia stays in the retained file.
-        var (movedMember, namespaceUsings) = MovedDeclarationFileWriter.PrepareMovedMember(
+        var (movedMember, namespaceExterns, namespaceUsings) = MovedDeclarationFileWriter.PrepareMovedMember(
             root, typeDecl, SyntaxFactory.List<UsingDirectiveSyntax>(), SyntaxFactory.TriviaList(),
-            endOfFileTravelsWithMember: false, semanticModel, ct);
+            endOfFileTravelsWithMember: false, semanticModel, new HashSet<string>(), ct);
 
         var containingNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().First();
         var outermostNs = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Last();
@@ -508,6 +508,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var appended = SyntaxFactory.NamespaceDeclaration(ReceivingNamespaceFactory.CreateName(toNamespace))
             // The enclosing namespace scopes' imports stay with the retained declarations; the
             // moved copy gets its own so it keeps the bindings it was written against.
+            .WithExterns(namespaceExterns)
             .WithUsings(namespaceUsings)
             .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(relocatedType))
             .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken).WithTrailingTrivia(endOfLine))
@@ -533,7 +534,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             ReceivingNamespaceFactory.Create(toNamespace, receivingOptions),
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed, SyntaxFactory.CarriageReturnLineFeed));
         var (root, _) = MovedDeclarationFileWriter.CreateCompilationUnit(
-            sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, ct);
+            sourceRoot, typeDecl, sourceRoot.Usings, destinationNs, semanticModel, new HashSet<string>(), ct);
         if (transferGlobalUsings)
             return root;
 

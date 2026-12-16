@@ -37,12 +37,15 @@ internal static class MovedDeclarationFileWriter
         SyntaxList<UsingDirectiveSyntax> copiedUsings,
         BaseNamespaceDeclarationSyntax? destinationNamespace,
         SemanticModel semanticModel,
+        IReadOnlySet<string> globalizedExternAliases,
         CancellationToken ct)
     {
         var prelude = GetFilePrelude(sourceRoot);
-        var usings = SyntaxFactory.List(copiedUsings.Select(u => StripPrelude(sourceRoot, u, prelude)));
-        var (movedMember, localUsings) = PrepareMovedMember(
-            sourceRoot, member, copiedUsings, prelude, endOfFileTravelsWithMember: true, semanticModel, ct);
+        var (movedMember, externs, localUsings) = PrepareMovedMember(
+            sourceRoot, member, copiedUsings, prelude, endOfFileTravelsWithMember: true, semanticModel,
+            globalizedExternAliases, ct);
+        var usings = SyntaxFactory.List(copiedUsings.Select(u =>
+            GlobalizeImport(StripPrelude(sourceRoot, u, prelude), globalizedExternAliases)));
 
         MemberDeclarationSyntax outputMember;
         if (destinationNamespace is null)
@@ -61,7 +64,7 @@ internal static class MovedDeclarationFileWriter
                 .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(movedMember));
         }
 
-        var root = SyntaxFactory.CompilationUnit().WithUsings(usings)
+        var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(usings)
             .WithMembers(SyntaxFactory.SingletonList(outputMember))
             .WithEndOfFileToken(sourceRoot.EndOfFileToken);
         // Set the prefix after the first real token exists; a prefix set on an empty factory
@@ -88,26 +91,150 @@ internal static class MovedDeclarationFileWriter
     /// and the same-file projection (where it stays in the retained file, so a directive pair that
     /// closes there must be duplicated around the moved copy).
     /// </summary>
-    internal static (MemberDeclarationSyntax Member, SyntaxList<UsingDirectiveSyntax> NamespaceUsings) PrepareMovedMember(
+    internal static (MemberDeclarationSyntax Member, SyntaxList<ExternAliasDirectiveSyntax> Externs,
+        SyntaxList<UsingDirectiveSyntax> NamespaceUsings) PrepareMovedMember(
         CompilationUnitSyntax sourceRoot,
         MemberDeclarationSyntax member,
         SyntaxList<UsingDirectiveSyntax> copiedUsings,
         SyntaxTriviaList prelude,
         bool endOfFileTravelsWithMember,
         SemanticModel semanticModel,
+        IReadOnlySet<string> globalizedExternAliases,
         CancellationToken ct)
     {
-        var movedMember = StripPrelude(sourceRoot, member, prelude);
-        var localUsings = GetNamespaceUsings(member, semanticModel, ct);
+        var externQualifiers = GetExternQualifiers(member, semanticModel, ct).ToArray();
+        var movedMember = Globalize(member, externQualifiers
+            .Where(name => globalizedExternAliases.Contains(name.Identifier.ValueText)));
+        if (member.GetFirstToken() == sourceRoot.GetFirstToken())
+            movedMember = movedMember.WithLeadingTrivia(movedMember.GetLeadingTrivia().Skip(prelude.Count));
+        var localUsings = SyntaxFactory.List(GetNamespaceUsings(member, semanticModel, ct)
+            .Select(u => GlobalizeImport(u, globalizedExternAliases)));
+
+        // Imports are projected, so their aliases are read from the text that is actually emitted.
+        var importAliases = copiedUsings.Select(u => GlobalizeImport(u, globalizedExternAliases)).Concat(localUsings)
+            .SelectMany(GetImportQualifiers).Select(name => name.Identifier.ValueText);
+        var externs = UsingDirectiveSynthesizer.SelectVisibleExternAliases(sourceRoot, member,
+                externQualifiers.Select(name => name.Identifier.ValueText).Concat(importAliases)
+                    .Where(name => !globalizedExternAliases.Contains(name)))
+            // A same-file copy still shares the file-level directives; only scoped ones are repeated.
+            .Where(directive => endOfFileTravelsWithMember || directive.Parent is BaseNamespaceDeclarationSyntax)
+            .OrderBy(directive => directive.SpanStart).ToArray();
+
         var retained = copiedUsings.Select(u => u.FullSpan)
             .Concat(member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().SelectMany(n => n.Usings).Select(u => u.FullSpan))
+            .Concat(externs.Select(e => e.FullSpan))
             .Append(member.FullSpan);
         if (endOfFileTravelsWithMember)
             retained = retained.Append(sourceRoot.EndOfFileToken.FullSpan);
         var (before, after) = GetSurroundingDirectives(sourceRoot, member, retained.ToArray(), prelude);
         movedMember = movedMember.WithLeadingTrivia(before.AddRange(movedMember.GetLeadingTrivia()));
         movedMember = movedMember.WithTrailingTrivia(movedMember.GetTrailingTrivia().AddRange(after));
-        return (movedMember, localUsings);
+        var emittedExterns = SyntaxFactory.List(externs.Select(directive =>
+            directive.Parent is BaseNamespaceDeclarationSyntax
+                ? directive.WithLeadingTrivia(directive.GetLeadingTrivia().SkipWhile(trivia =>
+                    trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia)))
+                : StripPrelude(sourceRoot, directive, prelude)));
+        return (movedMember, emittedExterns, localUsings);
+    }
+
+    /// <summary>
+    /// The extern aliases that the previewed declaration cannot resolve, in its receiving project,
+    /// to the symbols it was written against: a directive with no matching reference, or an
+    /// extern-qualified name or import that binds differently there.
+    /// </summary>
+    internal static async Task<IReadOnlySet<string>> FindUnresolvedExternAliasesAsync(
+        CompilationUnitSyntax sourceRoot, MemberDeclarationSyntax member, SemanticModel sourceModel,
+        Document moved, CancellationToken ct)
+    {
+        var unresolved = new HashSet<string>(StringComparer.Ordinal);
+        var model = await moved.GetSemanticModelAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The moved document has no semantic model.");
+        var root = (CompilationUnitSyntax)await model.SyntaxTree.GetRootAsync(ct).ConfigureAwait(false);
+        var referenceAliases = model.Compilation.References.SelectMany(reference => reference.Properties.Aliases)
+            .ToHashSet(StringComparer.Ordinal);
+        unresolved.UnionWith(root.Externs.Select(directive => directive.Identifier.ValueText)
+            .Where(name => !referenceAliases.Contains(name)));
+
+        static string? Key(ISymbol? symbol) => symbol switch
+        {
+            null => null,
+            // A namespace seen through an alias belongs to one assembly; through global:: it is merged.
+            INamespaceSymbol => symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+            _ => symbol.ContainingAssembly?.Name + "|" + symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+        };
+
+        var movedMember = root.Members.Single() is BaseNamespaceDeclarationSyntax scope
+            ? scope.Members.Single()
+            : root.Members.Single();
+        var sourceNames = member.DescendantNodes().OfType<SimpleNameSyntax>().ToList();
+        var movedNames = movedMember.DescendantNodes().OfType<SimpleNameSyntax>().ToArray();
+        foreach (var qualifier in GetExternQualifiers(member, sourceModel, ct))
+        {
+            // Every step of the qualified chain must still bind to the same symbol.
+            for (SyntaxNode node = qualifier; GetQualifiedName(node) is { } name; node = node.Parent!)
+            {
+                var index = sourceNames.IndexOf(name);
+                if (index >= 0 && Key(sourceModel.GetSymbolInfo(name, ct).Symbol) !=
+                    Key(model.GetSymbolInfo(movedNames[index], ct).Symbol))
+                    unresolved.Add(qualifier.Identifier.ValueText);
+            }
+        }
+
+        var movedImports = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Select(import => Key(model.GetSymbolInfo(import.NamespaceOrType, ct).Symbol))
+            .ToHashSet(StringComparer.Ordinal);
+        var sourceImports = sourceRoot.Usings.Concat(member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Reverse().SelectMany(n => n.Usings));
+        // A nearer alias declaration replaces an outer one of the same name in the projection.
+        foreach (var import in sourceImports.GroupBy(u => u.Alias?.Name.Identifier.ValueText ?? u.ToString()).Select(g => g.Last()))
+        {
+            var aliases = import.NamespaceOrType.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Where(name => IsExternQualifier(name, sourceModel, ct)).ToArray();
+            if (aliases.Length > 0 && !movedImports.Contains(Key(sourceModel.GetSymbolInfo(import.NamespaceOrType, ct).Symbol)))
+                unresolved.UnionWith(aliases.Select(name => name.Identifier.ValueText));
+        }
+
+        return unresolved;
+    }
+
+    private static SimpleNameSyntax? GetQualifiedName(SyntaxNode qualifier) => qualifier.Parent switch
+    {
+        AliasQualifiedNameSyntax alias when alias.Alias == qualifier => alias.Name,
+        QualifiedNameSyntax qualified when qualified.Left == qualifier => qualified.Right,
+        MemberAccessExpressionSyntax access when access.Expression == qualifier => access.Name,
+        _ => null
+    };
+
+    private static bool IsExternQualifier(IdentifierNameSyntax name, SemanticModel model, CancellationToken ct) =>
+        GetQualifiedName(name) is not null && model.GetAliasInfo(name, ct) is { } alias &&
+        alias.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(ct) is ExternAliasDirectiveSyntax);
+
+    private static IEnumerable<IdentifierNameSyntax> GetExternQualifiers(
+        MemberDeclarationSyntax member, SemanticModel model, CancellationToken ct) =>
+        member.DescendantNodes(descendIntoTrivia: true).OfType<IdentifierNameSyntax>()
+            .Where(name => IsExternQualifier(name, model, ct));
+
+    /// <summary>The names an import is rooted at. Projected imports have no semantic model.</summary>
+    private static IEnumerable<IdentifierNameSyntax> GetImportQualifiers(UsingDirectiveSyntax import) =>
+        import.NamespaceOrType.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .Where(name => GetQualifiedName(name) is not null);
+
+    private static UsingDirectiveSyntax GlobalizeImport(UsingDirectiveSyntax import, IReadOnlySet<string> aliases) =>
+        Globalize(import, GetImportQualifiers(import).Where(name => aliases.Contains(name.Identifier.ValueText)));
+
+    /// <summary>Re-roots each name qualified by one of the given aliases at <c>global::</c>.</summary>
+    private static T Globalize<T>(T node, IEnumerable<IdentifierNameSyntax> qualifiers) where T : SyntaxNode
+    {
+        static AliasQualifiedNameSyntax Global(SimpleNameSyntax name) => SyntaxFactory.AliasQualifiedName(
+            SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword)), name);
+
+        return node.ReplaceNodes(qualifiers.Select(name => name.Parent!).ToArray(), (_, parent) => (parent switch
+        {
+            AliasQualifiedNameSyntax alias => Global(alias.Name),
+            QualifiedNameSyntax qualified => Global(qualified.Right),
+            MemberAccessExpressionSyntax access => Global(access.Name),
+            _ => parent
+        }).WithTriviaFrom(parent));
     }
 
     internal static CompilationUnitSyntax RemoveDeclaration(CompilationUnitSyntax sourceRoot, MemberDeclarationSyntax member)
