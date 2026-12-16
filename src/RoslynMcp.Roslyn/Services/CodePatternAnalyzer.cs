@@ -285,11 +285,10 @@ public sealed partial class CodePatternAnalyzer : ICodePatternAnalyzer
                 var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
 
                 var declarations = root.DescendantNodes().OfType<MemberDeclarationSyntax>();
-                foreach (var decl in declarations)
+                foreach (var symbol in declarations.SelectMany(decl => GetDeclaredMemberSymbols(semanticModel, decl, ct)))
                 {
                     if (ct.IsCancellationRequested || results.Count >= limit) break;
 
-                    var symbol = semanticModel.GetDeclaredSymbol(decl, ct);
                     if (symbol is null || symbol is INamespaceSymbol) continue;
                     if (symbol.IsImplicitlyDeclared) continue;
 
@@ -316,6 +315,13 @@ public sealed partial class CodePatternAnalyzer : ICodePatternAnalyzer
             }
         }
     }
+
+    // A field or field-like event declaration declares no symbol itself; each variable does.
+    private static IEnumerable<ISymbol?> GetDeclaredMemberSymbols(
+        SemanticModel semanticModel, MemberDeclarationSyntax declaration, CancellationToken ct) =>
+        declaration is BaseFieldDeclarationSyntax field
+            ? field.Declaration.Variables.Select(variable => semanticModel.GetDeclaredSymbol(variable, ct))
+            : [semanticModel.GetDeclaredSymbol(declaration, ct)];
 
     private static string? GetContainingMethodName(SyntaxNode node, SemanticModel model, CancellationToken ct)
     {

@@ -7,7 +7,8 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// Field and field-like event declarations declare no symbol themselves: each symbol hangs off a
-/// variable declarator. Covers dead-code removal, which must work per declarator.
+/// variable declarator. Covers the two consumers that must work per declarator, semantic search
+/// and dead-code removal.
 /// </summary>
 // Apply records into the assembly-shared UndoService and ChangeTracker singletons.
 [DoNotParallelize]
@@ -39,6 +40,38 @@ public sealed class FieldDeclarationSymbolScanTests : IsolatedWorkspaceTestBase
 
     [ClassCleanup]
     public static void ClassCleanup() => DisposeServices();
+
+    [TestMethod]
+    public async Task SemanticSearch_PrivateFields_ReturnsOneEntryPerVariable()
+    {
+        await using var workspace = await LoadProbeWorkspaceAsync();
+
+        var response = await CodePatternAnalyzer.SemanticSearchAsync(
+            workspace.WorkspaceId, "private fields", "SampleLib", 1000, CancellationToken.None);
+
+        var names = response.Results
+            .Where(result => result.ContainingType == "DeclaratorProbe")
+            .Select(result => result.SymbolName)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+        CollectionAssert.AreEqual(new[] { "_unusedCounter", "_usedCounter" }, names);
+    }
+
+    [TestMethod]
+    public async Task SemanticSearch_FieldLikeEvents_AreMatchedByName()
+    {
+        await using var workspace = await LoadProbeWorkspaceAsync();
+
+        var response = await CodePatternAnalyzer.SemanticSearchAsync(
+            workspace.WorkspaceId, "Signal", "SampleLib", 1000, CancellationToken.None);
+
+        var names = response.Results
+            .Where(result => result.SymbolKind == nameof(SymbolKind.Event))
+            .Select(result => result.SymbolName)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+        CollectionAssert.AreEqual(new[] { "UnusedSignal", "UsedSignal" }, names);
+    }
 
     [TestMethod]
     public async Task RemoveDeadCode_DeadFieldHandle_KeepsTheOtherVariables()
