@@ -199,17 +199,20 @@ public sealed class DeadLocalDetectorTests
     }
 
     [TestMethod]
-    public async Task FindDeadLocals_PatternDesignation_IsNotFlagged()
+    [DataRow("o is int x")]
+    [DataRow("o is var x")]
+    [DataRow("o is { } x")]
+    public async Task FindDeadLocals_PatternDesignation_IsNotFlagged(string condition)
     {
-        // `is T x` — the designated local is required by the pattern shape; the
+        // `is T x`, `is var x`, `is { } x` — the designated local is required by the pattern shape; the
         // value isn't necessarily read (callers frequently just want the type test).
-        const string source = """
+        var source = $$"""
             namespace Sample;
             internal static class Service
             {
                 public static bool IsInt(object o)
                 {
-                    if (o is int x)
+                    if ({{condition}})
                     {
                         return true;
                     }
