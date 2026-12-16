@@ -5,7 +5,7 @@
 ## Anchors
 
 - `src/RoslynMcp.Roslyn/Services/InterfaceExtractionService.cs:133`
-- `src/RoslynMcp.Roslyn/Services/DeadCodeService.cs:129`
+- `src/RoslynMcp.Roslyn/Services/DeadCodeService.cs:125`
 
 ## Acceptance
 
