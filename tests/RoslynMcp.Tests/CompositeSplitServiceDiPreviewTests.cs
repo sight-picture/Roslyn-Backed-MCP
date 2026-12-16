@@ -892,7 +892,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     }
 
     [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Counts_Only_Live_Dropped_Registrations_When_Define_Is_Absent()
+    public async Task Split_Service_With_Di_Preview_Ignores_Disabled_Registration_Between_Members_When_Define_Is_Absent()
     {
         // SPLIT_FEATURE is not defined. The enabled registration in Alpha is the only live statement
         // dropped from the facade. The disabled registration in the #if block before Beta is not code

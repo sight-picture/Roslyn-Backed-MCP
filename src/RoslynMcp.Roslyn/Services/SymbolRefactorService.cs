@@ -612,8 +612,9 @@ public sealed partial class SymbolRefactorService : ISymbolRefactorService
             var statementStart = match.Index + match.Groups["indent"].Length;
             var enclosingMember = context.Root.FindToken(statementStart).Parent?.AncestorsAndSelf()
                 .OfType<MemberDeclarationSyntax>().FirstOrDefault();
-            // Span, not FullSpan: a statement in disabled text sits in the leading trivia of the next
-            // member, which is not inside that member's span and so is not a statement it owns.
+            // Span, not FullSpan: disabled code between members sits in the leading trivia of the next
+            // member, outside that member's span, so it is not attributed to it. Disabled text or
+            // comments inside a method body are within the span and still match.
             if (enclosingMember is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
                 method.Span.Contains(statementStart) &&
                 string.Equals(owner.Identifier.ValueText, sourceType, StringComparison.Ordinal) &&
