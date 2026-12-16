@@ -80,7 +80,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         {
             throw new PublicArgumentException("Destination namespace must be provided.", nameof(toNamespace));
         }
-        if (NamespaceNameIdentity.AreSame(fromNamespace, toNamespace))
+        var destinationNamespace = ReceivingNamespaceFactory.TryNormalizeName(toNamespace)
+            ?? throw new PublicArgumentException("Destination namespace must be a dot-separated list of C# identifiers.", nameof(toNamespace));
+        if (NamespaceNameIdentity.AreSame(fromNamespace, destinationNamespace))
         {
             throw new PublicArgumentException("Source and destination namespaces must differ.", nameof(toNamespace));
         }
@@ -124,7 +126,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         //       top-level namespace declaration in the same file;
         //   (c) with file relocation, write the selected type to the destination file and
         //       remove its declaration from the source file.
-        var tracking = await ConsumerBindings.CaptureAsync(solution, sourceDocument, typeDecl, selectedType, toNamespace, ct)
+        var tracking = await ConsumerBindings.CaptureAsync(solution, sourceDocument, typeDecl, selectedType, destinationNamespace, ct)
             .ConfigureAwait(false);
         var annotatedSource = tracking.Solution.GetDocument(sourceDocument.Id)
             ?? throw InvalidOperationErrors.Internal("The annotated source document is unavailable.");
@@ -136,7 +138,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             annotatedSource,
             annotatedRoot,
             annotatedType,
-            toNamespace,
+            destinationNamespace,
             resolvedDestinationPath,
             isRelocating,
             ct).ConfigureAwait(false);

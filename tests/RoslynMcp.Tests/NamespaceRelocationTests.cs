@@ -1432,6 +1432,58 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         return root.ToFullString();
     }
 
+    [TestMethod]
+    [DataRow(false, DisplayName = "in place")]
+    [DataRow(true, DisplayName = "new file")]
+    public async Task Preview_Refuses_Malformed_Destination_Namespace(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = workspace.GetPath("SampleLib", "MalformedDestination.cs");
+        await File.WriteAllTextAsync(sourcePath, "namespace Old; public class Selected { }\n");
+        var id = await workspace.LoadAsync();
+        var destinationPath = relocate ? workspace.GetPath("SampleLib", "MalformedDestinationMoved.cs") : null;
+
+        var failures = new List<string>();
+        foreach (var input in new[] { "New.", "New..B", "New<T>", "global::New", "1New", "a b", "New//c", "New{", "New;class Z{}" })
+        {
+            try
+            {
+                await CreateService().PreviewChangeTypeNamespaceAsync(id, "Selected", "Old", input, destinationPath, CancellationToken.None);
+                failures.Add($"'{input}': accepted");
+            }
+            catch (PublicArgumentException error)
+            {
+                if (error.ParamName != "toNamespace" || error.Message.Contains(input, StringComparison.Ordinal))
+                    failures.Add($"'{input}': {error.ParamName}: {error.Message}");
+            }
+            catch (PublicInvalidOperationException error)
+            {
+                failures.Add($"'{input}': unrelated refusal: {error.Message}");
+            }
+        }
+
+        Assert.IsEmpty(failures, string.Join("\n", failures));
+    }
+
+    [TestMethod]
+    [DataRow("class", "class")]
+    [DataRow("N\\u0065w", "New")]
+    [DataRow(" New . @class ", "New.class")]
+    public async Task Preview_Normalizes_Escaped_Destination_Namespace(string input, string metadataNamespace)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var (modified, _, sourcePath, _, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old; public class Selected { }",
+            "using Old;\npublic class Consumer { public Selected? Value; }\n",
+            relocate: false, toNamespace: input);
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        var consumer = model.Compilation.GetTypeByMetadataName("Consumer")!;
+        AssertTypeBinding(((IFieldSymbol)consumer.GetMembers("Value").Single()).Type, model.Compilation, metadataNamespace + ".Selected");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, model.SyntaxTree.FilePath);
+        Assert.IsEmpty(errors, string.Join("\n", errors));
+    }
+
     private static void AssertProjectGraph(Solution original, Solution modified)
     {
         foreach (var project in original.Projects)

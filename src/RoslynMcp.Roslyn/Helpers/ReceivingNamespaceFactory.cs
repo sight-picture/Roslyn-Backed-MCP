@@ -24,6 +24,26 @@ internal static class ReceivingNamespaceFactory
     }
 
     /// <summary>
+    /// Validates caller-supplied dotted namespace text, which <see cref="CreateName"/> would silently
+    /// truncate or splice into the file. Returns the canonical spelling (segments trimmed, escapes
+    /// decoded, keywords escaped), or null when a segment is not exactly one C# identifier.
+    /// </summary>
+    internal static string? TryNormalizeName(string namespaceName)
+    {
+        var segments = namespaceName.Split('.');
+        for (var index = 0; index < segments.Length; index++)
+        {
+            var text = EscapeKeywordSegment(segments[index].Trim());
+            var token = SyntaxFactory.ParseToken(text);
+            if (!token.IsKind(SyntaxKind.IdentifierToken) || token.ContainsDiagnostics || token.Text.Length != text.Length)
+                return null;
+            segments[index] = EscapeKeywordSegment(token.ValueText);
+        }
+
+        return string.Join('.', segments);
+    }
+
+    /// <summary>
     /// Parses a dotted namespace name, escaping each keyword segment with <c>@</c>. The single
     /// definition every namespace-declaration builder shares, so a keyword segment never parses
     /// into a missing identifier.
