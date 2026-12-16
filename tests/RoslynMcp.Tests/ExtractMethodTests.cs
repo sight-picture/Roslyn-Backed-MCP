@@ -385,4 +385,124 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         Assert.IsNotNull(preview.PreviewToken);
     }
 
+    /// <summary>
+    /// extract-method-input-null-flow: an extracted parameter's emitted nullability follows the
+    /// entry flow state of the moved code (R1 narrows proven non-null inputs, R2 keeps nullable inputs
+    /// nullable, widening a non-null declaration that is null-tested on entry). Each row proves one
+    /// mechanism; <c>assertWarningFree</c> also compiles the applied result and requires zero CS86xx.
+    /// Body lines are split on '\n' and indented under <c>Run</c>; the region is body lines
+    /// <c>firstBodyLine..lastBodyLine</c>.
+    /// </summary>
+    [TestMethod]
+    // Acceptance: `var x = F() ?? throw` leaves x non-null; base emits `string? x` (CS8602).
+    [DataRow("#nullable enable", "public class NullFlowProbe", "",
+        "var x = F() ?? throw new System.InvalidOperationException();\nSystem.Console.WriteLine(x.Length);",
+        2, 2, "string x", true)]
+    // R2 guard: an unguarded nullable input stays nullable.
+    [DataRow("#nullable enable", "public class NullFlowProbe", "string? s",
+        "System.Console.WriteLine(s?.Length);", 1, 1, "string? s", true)]
+    // Widening: non-null declaration, null-tested on entry; base emits `string s` (CS8604 at the call site).
+    [DataRow("#nullable enable", "public class NullFlowProbe", "string s",
+        "if (s is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(s?.Length);",
+        2, 2, "string? s", true)]
+    // Written exclusion: a guarded nullable local that the region assigns null stays `string?`
+    // (without the exclusion it becomes `string` and `s = null` raises CS8600).
+    [DataRow("#nullable enable", "public class NullFlowProbe", "string? s",
+        "if (s is null) return;\nSystem.Console.WriteLine(s);\ns = null;", 2, 3, "string? s", true)]
+    // Entry state, not first-reference state: the loop re-test reads MaybeNull; entry is NotNull.
+    // Signature only: the original already warns on the loop re-test.
+    [DataRow("#nullable enable", "public class NullFlowProbe", "string? s",
+        "if (s is null) return;\nfor (var i = 0; i < 2; i++)\n{\n    if (s == null) System.Console.WriteLine(\"n\");\n}",
+        2, 5, "string s", false)]
+    // Type-parameter narrowing: `T? v` guarded, `l.Add(v)`; base emits `T? v` (CS8604).
+    [DataRow("#nullable enable", "public class NullFlowProbe<T>", "System.Collections.Generic.List<T> l, T? v",
+        "if (v is null) return;\nl.Add(v);", 2, 2, "T v", true)]
+    // No widening: unconstrained `T` is MaybeNull after a null test and must stay `T`.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T>", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    // Constraint gate: `class?` does not license widening; `T v` stays.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T> where T : class?", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    // Constraint chain: `T : U` with unconstrained or `class?` `U` is not proven non-null.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U where U : class?", "System.Collections.Generic.List<T> l, T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nl.Add(v);", 2, 2, "T v", true)]
+    // A chain ending in a non-null constraint still widens.
+    [DataRow("#nullable enable", "public class NullFlowProbe<T, U> where T : U where U : class", "T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(v?.ToString());",
+        2, 2, "T? v", true)]
+    // Constraint-type widening: `where T : Stream` (non-null constraint type) null-tested, `v?.ToString()`; base emits `T v` (CS8604).
+    [DataRow("#nullable enable", "public class NullFlowProbe<T> where T : System.IO.Stream", "T v",
+        "if (v is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(v?.ToString());",
+        2, 2, "T? v", true)]
+    // Oblivious (None) annotation is untouched even when null-tested.
+    [DataRow("#nullable disable", "public class NullFlowProbe", "string s",
+        "if (s is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(s?.Length);", 2, 2, "string s", true)]
+    public async Task ExtractMethod_InputNullFlow_EmitsEntryStateParameterType(
+        string nullableDirective, string classHeader, string parameters, string body,
+        int firstBodyLine, int lastBodyLine, string expectedParameter, bool assertWarningFree)
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", "NullFlowProbe.cs");
+        var bodyLines = body.Split('\n').Select(line => "        " + line).ToList();
+        var lines = new List<string>
+        {
+            nullableDirective,
+            "namespace SampleLib;",
+            "",
+            classHeader,
+            "{",
+            $"    private static {(nullableDirective.Contains("disable") ? "string" : "string?")} F() => \"v\";",
+            $"    public void Run({parameters})",
+            "    {",
+        };
+        lines.AddRange(bodyLines);
+        lines.Add("    }");
+        lines.Add("}");
+        lines.Add("");
+        await File.WriteAllTextAsync(fixturePath, string.Join('\n', lines));
+
+        var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
+        try
+        {
+            if (assertWarningFree)
+            {
+                var original = await CompileCheckService.CheckAsync(
+                    loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+                Assert.IsFalse(original.Diagnostics?.Any(d => d.Id.StartsWith("CS86", StringComparison.Ordinal)) ?? false,
+                    "Fixture must be warning-free before extraction.");
+            }
+
+            var preview = await ExtractMethodService.PreviewExtractMethodAsync(
+                loadResult.WorkspaceId, fixturePath,
+                startLine: 8 + firstBodyLine, startColumn: 9,
+                endLine: 8 + lastBodyLine, endColumn: bodyLines[lastBodyLine - 1].Length + 1,
+                "Extracted", CancellationToken.None);
+            var diff = preview.Changes.Single().UnifiedDiff;
+            var header = diff.Split('\n').Single(line => line.StartsWith('+') && line.Contains("void Extracted("));
+            StringAssert.Contains(header, expectedParameter,
+                $"Extracted parameter must be '{expectedParameter}'. Diff:\n{diff}");
+
+            if (!assertWarningFree) return;
+
+            var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                preview.PreviewToken, "test_apply", CancellationToken.None);
+            Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+
+            var compileResult = await CompileCheckService.CheckAsync(
+                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+            var nullDiagnostics = compileResult.Diagnostics?
+                .Where(d => d.Id.StartsWith("CS86", StringComparison.Ordinal))
+                .Select(d => $"{d.Id}: {d.Message}")
+                .ToList() ?? [];
+            Assert.AreEqual(0, nullDiagnostics.Count,
+                $"Extracted result must compile without nullable warnings. {string.Join("; ", nullDiagnostics)}\n{diff}");
+            Assert.IsTrue(compileResult.Success, "Extracted result must compile.");
+        }
+        finally
+        {
+            WorkspaceManager.Close(loadResult.WorkspaceId);
+        }
+    }
 }

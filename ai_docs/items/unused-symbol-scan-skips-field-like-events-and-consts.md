@@ -1,6 +1,6 @@
 # unused-symbol-scan-skips-field-like-events-and-consts — Unused field-like events and consts are never reported
 
-**row:** `unused-symbol-scan-skips-field-like-events-and-consts` · **pri:** `Low` · **size:** `S` · **verified:** `b838be239bfe6b20f382811f5deb70bdd7af888b` · **deps:** `document-symbols-member-kinds-omitted`
+**row:** `unused-symbol-scan-skips-field-like-events-and-consts` · **pri:** `Low` · **size:** `S` · **verified:** `b838be239bfe6b20f382811f5deb70bdd7af888b`
 
 ## Anchors
 

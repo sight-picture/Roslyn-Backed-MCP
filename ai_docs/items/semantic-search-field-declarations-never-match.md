@@ -1,6 +1,6 @@
 # semantic-search-field-declarations-never-match — semantic_search cannot match ordinary fields or field-like events
 
-**row:** `semantic-search-field-declarations-never-match` · **pri:** `Medium` · **size:** `S` · **verified:** `b838be239bfe6b20f382811f5deb70bdd7af888b` · **deps:** `document-symbols-member-kinds-omitted`
+**row:** `semantic-search-field-declarations-never-match` · **pri:** `Medium` · **size:** `S` · **verified:** `b838be239bfe6b20f382811f5deb70bdd7af888b`
 
 ## Anchors
 

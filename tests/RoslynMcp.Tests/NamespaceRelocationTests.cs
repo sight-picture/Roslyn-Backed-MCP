@@ -437,6 +437,235 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         StringAssert.Contains(ex.Message, "matched multiple files");
     }
 
+    private const string SiblingClassDeclaration = "public class Selected { public Keep Field; }";
+    private const string SiblingDelegateDeclaration = "public delegate Keep Selected();";
+    private const string SiblingEnumDeclaration = "[Keep] public enum Selected { A }";
+    private const string SiblingClass = "public class Keep { }";
+    private const string SiblingAttribute = "public sealed class KeepAttribute : System.Attribute { }";
+
+    /// <summary>
+    /// Regression (relocation-moved-declaration-sibling-import): a moved declaration that uses a type
+    /// left in the old namespace lost its implicit scope. The new file (or the same-file block) had no
+    /// <c>using Old;</c>, so the previewed solution did not compile (CS0246). Every row must end with the
+    /// sibling bound to <c>Old</c> and zero compile errors. Rename in place needs the sibling in another file.
+    /// </summary>
+    [TestMethod]
+    [DataRow(SiblingClassDeclaration, SiblingClass, "Old.Keep", true, false, DisplayName = "class, new file")]
+    [DataRow(SiblingDelegateDeclaration, SiblingClass, "Old.Keep", true, false, DisplayName = "delegate, new file")]
+    [DataRow(SiblingEnumDeclaration, SiblingAttribute, "Old.KeepAttribute", true, false, DisplayName = "enum attribute, new file")]
+    [DataRow(SiblingClassDeclaration, SiblingClass, "Old.Keep", false, false, DisplayName = "class, same-file extraction")]
+    [DataRow(SiblingClassDeclaration, SiblingClass, "Old.Keep", false, true, DisplayName = "class, rename in place (sibling in another file)")]
+    [DataRow(SiblingDelegateDeclaration, SiblingClass, "Old.Keep", false, true, DisplayName = "delegate, rename in place (sibling in another file)")]
+    public async Task Preview_Imports_The_Old_Namespace_For_A_Sibling_Left_Behind(
+        string declaration, string sibling, string expectedBinding, bool relocate, bool siblingInOtherFile)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var source = siblingInOtherFile
+            ? "namespace Old\n{\n    " + declaration + "\n}\n"
+            : "namespace Old\n{\n    " + sibling + "\n\n    " + declaration + "\n}\n";
+        (string Project, string Source)? other = siblingInOtherFile
+            ? ("SampleLib", "namespace Old\n{\n    " + sibling + "\n}\n")
+            : null;
+
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
+            workspace, source, otherFile: other, relocate: relocate);
+
+        var movedPath = relocate ? destinationPath : sourcePath;
+        var text = await ReadDocumentTextAsync(modified, movedPath);
+        // A same-file import sits inside the appended block, so it is indented with the block's members.
+        var indent = relocate ? string.Empty : "    ";
+        StringAssert.Matches(text, new System.Text.RegularExpressions.Regex($@"(?m)^{indent}using Old;\r?$"),
+            $"The moved declaration needs a formatted `using Old;`:\n{text}");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
+
+        var compilation = await modified.Projects.Single(p => p.Name == "SampleLib").GetCompilationAsync(CancellationToken.None);
+        Assert.IsNotNull(compilation);
+        var moved = compilation.GetTypeByMetadataName("New.Selected");
+        Assert.IsNotNull(moved, "Selected must arrive in New.");
+        AssertTypeBinding(ReferencedTypeOf(moved), compilation, expectedBinding);
+    }
+
+    private static ITypeSymbol? ReferencedTypeOf(INamedTypeSymbol moved) => moved.TypeKind switch
+    {
+        TypeKind.Delegate => moved.DelegateInvokeMethod!.ReturnType,
+        TypeKind.Enum => moved.GetAttributes().Single().AttributeClass,
+        _ => moved.GetMembers().OfType<IFieldSymbol>().Single().Type,
+    };
+
+    private static async Task<string> ReadDocumentTextAsync(Microsoft.CodeAnalysis.Solution solution, string path) =>
+        (await solution.Projects.SelectMany(p => p.Documents)
+            .Single(d => string.Equals(d.FilePath, path, StringComparison.OrdinalIgnoreCase))
+            .GetTextAsync(CancellationToken.None)).ToString();
+
+    /// <summary>
+    /// Regression (relocation-moved-declaration-sibling-import): an enclosing namespace of the old
+    /// declaration (<c>A</c> for <c>A.B</c>) is in scope for the moved type only before the move. The
+    /// receiving namespace needs <c>using A;</c> to keep binding <c>A.Keep</c>. A second sibling in
+    /// <c>A.B</c> makes one declaration need both imports.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "new file")]
+    [DataRow(false, DisplayName = "same-file extraction")]
+    public async Task Preview_Imports_Every_Enclosing_Namespace_The_Moved_Declaration_Uses(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source =
+            "namespace A\n{\n    public class Keep { }\n\n    namespace B\n    {\n        public class Near { }\n\n        public class Selected { public Keep Field; public Near Other; }\n    }\n}\n";
+
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(
+            workspace, source, relocate: relocate, fromNamespace: "A.B", toNamespace: "C");
+
+        var text = await ReadDocumentTextAsync(modified, relocate ? destinationPath : sourcePath);
+        StringAssert.Contains(text, "using A;", $"The moved declaration needs `using A;`:\n{text}");
+        StringAssert.Contains(text, "using A.B;", $"The moved declaration needs `using A.B;`:\n{text}");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
+        var compilation = await modified.Projects.Single(p => p.Name == "SampleLib").GetCompilationAsync(CancellationToken.None);
+        Assert.IsNotNull(compilation);
+        var moved = compilation.GetTypeByMetadataName("C.Selected");
+        Assert.IsNotNull(moved, "Selected must arrive in C.");
+        var fields = moved.GetMembers().OfType<IFieldSymbol>().ToDictionary(field => field.Name);
+        AssertTypeBinding(fields["Field"].Type, compilation, "A.Keep");
+        AssertTypeBinding(fields["Other"].Type, compilation, "A.B.Near");
+    }
+
+    /// <summary>
+    /// Regression (relocation-moved-declaration-sibling-import): extension members reached through an
+    /// explicit call and through an implicit <c>foreach</c> binding lose their binding when the type
+    /// moves unless the old namespace is imported. The explicit call is a recorded lookup; the
+    /// foreach is not. Before the fix the preview refused with "could not preserve every consumer
+    /// binding".
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "new file")]
+    [DataRow(false, DisplayName = "same-file extraction")]
+    public async Task Preview_Imports_The_Old_Namespace_For_Extensions_Used_Explicitly_And_Through_Foreach(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = """
+            using System.Collections.Generic;
+
+            namespace Old
+            {
+                public static class Ext
+                {
+                    public static IEnumerable<int> Doubled(this Selected s) => new[] { 2 };
+
+                    public static IEnumerator<int> GetEnumerator(this Selected s) =>
+                        ((IEnumerable<int>)new[] { 1, 2 }).GetEnumerator();
+                }
+
+                public class Selected
+                {
+                    public IEnumerable<int> Explicit() => this.Doubled();
+
+                    public int Total()
+                    {
+                        var sum = 0;
+                        foreach (var n in this) sum += n;
+                        return sum;
+                    }
+                }
+            }
+            """;
+
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace, source, relocate: relocate);
+
+        var movedPath = relocate ? destinationPath : sourcePath;
+        var text = await ReadDocumentTextAsync(modified, movedPath);
+        StringAssert.Contains(text, "using Old;", $"The moved declaration needs `using Old;`:\n{text}");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
+    }
+
+    /// <summary>
+    /// Regression (relocation-moved-declaration-sibling-import): a destination type named like the
+    /// sibling (<c>New.Keep</c> beside <c>Old.Keep</c>) silently captured the moved reference. The
+    /// preview succeeded and bound <c>New.Keep</c>. It must refuse with the binding-preservation message.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "new file")]
+    [DataRow(false, DisplayName = "same-file extraction")]
+    public async Task Preview_Refuses_A_Destination_Decoy_That_Would_Rebind_A_Sibling(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source =
+            "namespace Old\n{\n    public class Keep { }\n\n    public class Other { }\n\n    public class Selected { public Keep Field; }\n}\n";
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewRelocationAsync(workspace, source,
+                otherFile: ("SampleLib", "namespace New\n{\n    public class Keep { }\n}\n"), relocate: relocate));
+
+        StringAssert.Contains(ex.Message, "could not preserve every binding in the moved declaration");
+    }
+
+    /// <summary>
+    /// Regression (relocation-moved-declaration-sibling-import): <c>Sub.Thing</c> resolves through
+    /// <c>Old.Sub</c>, a nested namespace that a <c>using</c> cannot import. The previewed solution
+    /// cannot bind it, so the preview must refuse with the binding-preservation message.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "new file")]
+    [DataRow(false, DisplayName = "same-file extraction")]
+    public async Task Preview_Refuses_A_Partially_Qualified_Reference_That_A_Using_Cannot_Restore(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source =
+            "namespace Old\n{\n    public class Selected { public Sub.Thing Field; }\n\n    namespace Sub\n    {\n        public class Thing { }\n    }\n}\n";
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewRelocationAsync(workspace, source, relocate: relocate));
+
+        StringAssert.Contains(ex.Message, "could not preserve every binding in the moved declaration");
+    }
+
+    /// <summary>
+    /// Control (green before and after the fix): a moved declaration that uses no sibling must keep
+    /// previewing with no added <c>using Old;</c>. Covers an anonymous type with a LINQ projection,
+    /// a tuple, a nested type, a local function and a type parameter. A false refusal here means the
+    /// binding check is too strict.
+    /// </summary>
+    [TestMethod]
+    public async Task Preview_Adds_No_Import_When_The_Moved_Declaration_Uses_No_Sibling()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = """
+            using System.Collections.Generic;
+            using System.Linq;
+
+            namespace Old
+            {
+                public class Selected<T>
+                {
+                    public (int Count, string Label) Pair() => (1, "x");
+
+                    public class Nested { public int Value; }
+
+                    public T Identity(T value)
+                    {
+                        T Local(T x) => x;
+                        return Local(value);
+                    }
+
+                    public int Projected()
+                    {
+                        var items = new List<int> { 1, 2 };
+                        var projected = items.Select(i => new { Value = i, Doubled = i * 2 }).ToList();
+                        return projected[0].Doubled + projected[0].Value;
+                    }
+                }
+            }
+            """;
+
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace, source);
+
+        var text = await ReadDocumentTextAsync(modified, destinationPath);
+        Assert.IsFalse(text.Contains("using Old;", StringComparison.Ordinal), $"No `using Old;` expected:\n{text}");
+        var errors = await CompileErrorsInAsync(modified, sourcePath, destinationPath);
+        Assert.AreEqual(0, errors.Count, $"The previewed solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
+    }
+
     /// <summary>
     /// A genuine miss still reads "not found": an enum in a DIFFERENT namespace must not turn the
     /// refusal into an unsupported-kind error.

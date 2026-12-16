@@ -25,3 +25,5 @@
 
 - 2026-12-10, PR #2318 (head 6cdb9a13), run 48577227612 attempt 1, job `validate-leg (windows-hosted-6-of-6)` 149261474860: the same failure on **hosted Windows**, so it is not Linux-only. 1 of 1315 failed — `Extraction_Preserves_Header_Boundaries_Through_Serialized_Preview_And_Apply ("cross-project",False,"block",False,"struct")`, `[BuildHost PID 4680] The BuildHost process is not responding` after loading four fixture projects (`BuildHost Runtime Version: .NET 11.0.1`, MSBuild 11.0.101), then `RPC channel closed; process exiting`.
 - Attempt 2 on the same head (operator-approved single rerun): `validate` passed. The attempt 1 result stands as the red record.
+
+2026-12-15, PR #2340 (head a0368a47, composite-apply message only), run 49698901935, job `validate-leg (windows-hosted-4-of-6)` 153091135300: 1 of 1205 failed, `("extract-and-wire",True,"multiline",False,"class")`, `[BuildHost PID 1228] The BuildHost process is not responding` after loading four fixture projects (BuildHost Runtime 11.0.1, MSBuild 11.0.101). Third occurrence on an unrelated diff. This red result stands as the record.

@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -268,9 +269,13 @@ public sealed class ExtractMethodService : IExtractMethodService
             => s is ILocalSymbol
                || (s is IParameterSymbol parameter && !parameter.IsThis);
 
+        // extract-method-input-null-flow: the parameter type follows the flow state where the moved
+        // code is entered, not only the declared annotation. Written inputs keep the declared type.
+        var entryPosition = firstStatement.SpanStart;
         var parameters = dataFlow.DataFlowsIn
             .Where(IsCapturableVariable)
-            .Select(s => (s.Name, Type: GetSymbolType(s)))
+            .Select(s => (s.Name, Type: AdjustExtractedParameterType(
+                s, GetSymbolType(s), dataFlow.WrittenInside, semanticModel, entryPosition)))
             .Where(p => p.Type is not null)
             .ToList();
 
@@ -578,6 +583,70 @@ public sealed class ExtractMethodService : IExtractMethodService
         _ => null
     };
 
+    /// <summary>
+    /// extract_method input parameter type: the declared type, adjusted to the entry flow state of the
+    /// symbol at the first statement of the region. A symbol the region writes keeps its declared type.
+    /// </summary>
+    private static ITypeSymbol? AdjustExtractedParameterType(
+        ISymbol symbol,
+        ITypeSymbol? declared,
+        IEnumerable<ISymbol> writtenInside,
+        SemanticModel model,
+        int entryPosition)
+    {
+        if (declared is null) return null;
+        if (writtenInside.Any(written => SymbolEqualityComparer.Default.Equals(written, symbol)))
+            return declared;
+
+        var entry = model.GetSpeculativeTypeInfo(
+            entryPosition, VariableReference(symbol.Name), SpeculativeBindingOption.BindAsExpression)
+            .Nullability.FlowState;
+        return ApplyEntryFlowState(declared, entry);
+    }
+
+    /// <summary>
+    /// The shared rule for synthesized parameter types: (declared type, entry flow state) -> emitted type.
+    /// Only the top-level annotation changes. A non-null entry narrows a nullable declaration; a MaybeNull
+    /// entry widens a non-null declaration, unless the type parameter is not proven non-null. Value types,
+    /// oblivious declarations and oblivious flow stay as declared.
+    /// </summary>
+    private static ITypeSymbol ApplyEntryFlowState(ITypeSymbol declared, NullableFlowState entry)
+    {
+        if (declared.IsValueType) return declared;
+        return (declared.NullableAnnotation, entry) switch
+        {
+            (NullableAnnotation.Annotated, NullableFlowState.NotNull)
+                => declared.WithNullableAnnotation(NullableAnnotation.NotAnnotated),
+            (NullableAnnotation.NotAnnotated, NullableFlowState.MaybeNull) when CanBeNullableWhenWidened(declared)
+                => declared.WithNullableAnnotation(NullableAnnotation.Annotated),
+            _ => declared,
+        };
+    }
+
+    /// <summary>
+    /// Widening to nullable is only safe when the type is not a type parameter that admits null (unconstrained,
+    /// <c>class?</c>, or chained to such a parameter): its normal flow state is MaybeNull, so <c>T?</c> would make
+    /// a later <c>List&lt;T&gt;.Add(v)</c> warn. A constraint naming another type parameter (<c>where T : U</c>)
+    /// is annotated non-null even when <c>U</c> is unconstrained, so it proves only what <c>U</c> proves.
+    /// </summary>
+    private static bool CanBeNullableWhenWidened(ITypeSymbol declared)
+    {
+        if (declared is not ITypeParameterSymbol typeParameter) return true;
+        return typeParameter.HasNotNullConstraint
+            || (typeParameter.HasReferenceTypeConstraint
+                && typeParameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.NotAnnotated)
+            || typeParameter.ConstraintTypes.Any(constraint =>
+                constraint.NullableAnnotation == NullableAnnotation.NotAnnotated && CanBeNullableWhenWidened(constraint));
+    }
+
+    /// <summary>
+    /// A reference to a variable by name that binds as a plain identifier even when the name is a keyword
+    /// (for example a parameter declared as <c>@class</c>).
+    /// </summary>
+    private static IdentifierNameSyntax VariableReference(string name) =>
+        SyntaxFactory.IdentifierName(SyntaxFactory.Identifier(
+            SyntaxFactory.TriviaList(), SyntaxKind.IdentifierToken, "@" + name, name, SyntaxFactory.TriviaList()));
+
     // ============================================================================
     // extract_shared_expression_to_helper_preview
     // ----------------------------------------------------------------------------
@@ -669,7 +738,8 @@ public sealed class ExtractMethodService : IExtractMethodService
                 "`extract_shared_expression_to_helper_preview` is intended for 2+ call sites.");
 
         var helperMethod = BuildHelperMethod(
-            helperName, accessibilityToken, returnType, exampleFreeVars, exampleExpression);
+            helperName, accessibilityToken, returnType,
+            AdjustSharedHelperParameters(exampleFreeVars, hits), exampleExpression);
         var ownerExpression = SyntaxFactory.ParseExpression(qualifiedOwner);
 
         // Rewrite hits grouped by document and insert the helper (phase 3), emitting per-file change records.
@@ -813,7 +883,9 @@ public sealed class ExtractMethodService : IExtractMethodService
                         "Select a different example or narrow the extraction scope.");
                 }
 
-                hits.Add(new ExpressionHit(doc, candidate, candidateFreeVars, needsQualifiedOwner, hits.Count));
+                hits.Add(new ExpressionHit(
+                    doc, candidate, candidateFreeVars, needsQualifiedOwner, hits.Count,
+                    CollectEntryFlows(candidate, candidateFreeVars, docModel)));
             }
         }
         return (hits, expressionTreeOccurrences);
@@ -1002,6 +1074,68 @@ public sealed class ExtractMethodService : IExtractMethodService
         return list;
     }
 
+    /// <summary>
+    /// Per free variable of one hit: the flow state at its first evaluated reference in that hit's model,
+    /// and whether the expression writes it (unknown analysis counts as written, the conservative choice).
+    /// </summary>
+    private static IReadOnlyList<VariableEntryFlow> CollectEntryFlows(
+        ExpressionSyntax expression, IReadOnlyList<FreeVariable> freeVariables, SemanticModel model)
+    {
+        if (freeVariables.Count == 0) return [];
+
+        var analysis = model.AnalyzeDataFlow(expression);
+        return freeVariables
+            .Select(variable => new VariableEntryFlow(
+                FirstEvaluatedReferenceFlowState(expression, variable.Symbol, model),
+                analysis is not { Succeeded: true }
+                    || analysis.WrittenInside.Any(written => SymbolEqualityComparer.Default.Equals(written, variable.Symbol))))
+            .ToList();
+    }
+
+    /// <summary>
+    /// A <c>nameof</c> operand is never evaluated and reads NotNull whatever the flow, so it is skipped.
+    /// A variable with no evaluated reference has no entry state (<see cref="NullableFlowState.None"/>).
+    /// </summary>
+    private static NullableFlowState FirstEvaluatedReferenceFlowState(
+        ExpressionSyntax expression, ISymbol symbol, SemanticModel model)
+    {
+        var reference = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .FirstOrDefault(identifier =>
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, symbol)
+                && !identifier.Ancestors().OfType<InvocationExpressionSyntax>()
+                    .Any(invocation => model.GetOperation(invocation) is INameOfOperation));
+        return reference is null ? NullableFlowState.None : model.GetTypeInfo(reference).Nullability.FlowState;
+    }
+
+    /// <summary>
+    /// Helper parameter types: the example's declared type adjusted by the flow of every hit, never the first hit
+    /// alone. Any None (oblivious) or write keeps the declared type; otherwise any MaybeNull entry widens, and
+    /// only all-NotNull entries narrow.
+    /// </summary>
+    private static List<FreeVariable> AdjustSharedHelperParameters(
+        IReadOnlyList<FreeVariable> exampleFreeVars, IReadOnlyList<ExpressionHit> hits)
+    {
+        var adjusted = new List<FreeVariable>(exampleFreeVars.Count);
+        for (var position = 0; position < exampleFreeVars.Count; position++)
+        {
+            var variable = exampleFreeVars[position];
+            var flows = hits.Select(hit => hit.EntryFlows[position]).ToList();
+            adjusted.Add(variable with { Type = ApplyAggregatedEntryFlow(variable.Type, flows) });
+        }
+        return adjusted;
+    }
+
+    private static ITypeSymbol ApplyAggregatedEntryFlow(ITypeSymbol declared, IReadOnlyList<VariableEntryFlow> flows)
+    {
+        if (flows.Any(flow => flow.Written || flow.EntryState == NullableFlowState.None))
+            return declared;
+
+        var aggregate = flows.Any(flow => flow.EntryState == NullableFlowState.MaybeNull)
+            ? NullableFlowState.MaybeNull
+            : NullableFlowState.NotNull;
+        return ApplyEntryFlowState(declared, aggregate);
+    }
+
     private static MethodDeclarationSyntax BuildHelperMethod(
         string helperName,
         SyntaxToken accessibility,
@@ -1068,10 +1202,14 @@ public sealed class ExtractMethodService : IExtractMethodService
 
     private sealed record FreeVariable(string Name, ITypeSymbol Type, ISymbol Symbol);
 
+    /// <summary>Entry flow state of one free variable at one hit, and whether the hit's expression writes it.</summary>
+    private sealed record VariableEntryFlow(NullableFlowState EntryState, bool Written);
+
     private sealed record ExpressionHit(
         Document Document,
         ExpressionSyntax Expression,
         IReadOnlyList<FreeVariable> FreeVariables,
         bool NeedsQualifiedOwner,
-        int Index);
+        int Index,
+        IReadOnlyList<VariableEntryFlow> EntryFlows);
 }
