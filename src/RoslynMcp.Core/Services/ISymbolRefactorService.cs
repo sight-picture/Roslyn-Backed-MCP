@@ -32,9 +32,13 @@ public interface ISymbolRefactorService
     /// </param>
     /// <param name="hostRegistrationFile">
     /// Absolute path to the file containing the existing <c>services.Add*</c> registration for
-    /// <paramref name="sourceType"/>. When null or the registration is not found the orchestration
-    /// falls back to a warning rather than crashing — the preview still includes the partition
-    /// file creations and facade rewrite.
+    /// <paramref name="sourceType"/>. The source file is always processed too; when null, every
+    /// workspace document is. Partition registrations are inserted before each matched statement,
+    /// which stays unchanged. A detected registration that is not rewritten, or none at all, yields a
+    /// warning rather than a failure — the preview still includes the partition file creations and
+    /// facade rewrite. <c>TryAdd*</c> calls are warned only in the generic form on a receiver named
+    /// <c>services</c>; the <c>typeof</c> form and other receivers are not detected. A file other than the
+    /// source that is neither valid UTF-8 nor marked by a byte-order mark is warned about, not rewritten.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     Task<RefactoringPreviewDto> PreviewSplitServiceWithDiAsync(
