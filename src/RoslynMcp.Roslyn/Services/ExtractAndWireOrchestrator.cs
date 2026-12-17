@@ -51,6 +51,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
 
         if (updateDiRegistrations)
         {
+            var implementationSymbol = await ResolveImplementationSymbolAsync(modifiedSolution, filePath, typeName, ct).ConfigureAwait(false);
             var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, null, ct).ConfigureAwait(false);
             var candidateFiles = new HashSet<string>(FileSystemPath.Comparer);
             foreach (var registration in registrations.Where(registration =>
@@ -77,7 +78,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                     if (File.Exists(candidateFile))
                     {
                         var diskContent = await File.ReadAllTextAsync(candidateFile, ct).ConfigureAwait(false);
-                        if (RewriteDiRegistration(diskContent, typeName, generatedInterface.QualifiedName) != diskContent)
+                        if (DiRegistrationBinding.ContainsUnmappedGenericRegistrationSyntax(diskContent, typeName))
                             throw new PublicInvalidOperationException(
                                 "A DI registration file is not mapped to a C# document in the workspace. Include the registration file in a loaded C# project and retry.");
                     }
@@ -90,10 +91,13 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                 if (texts.Skip(1).Any(text => text.ToString() != content))
                     throw new PublicInvalidOperationException(
                         "Linked C# documents have divergent content. Reload the workspace and reconcile the linked copies before previewing again.");
-                var updatedContent = RewriteDiRegistration(content, typeName, generatedInterface.QualifiedName);
-                if (updatedContent == content) continue;
+
+                var textChanges = await DiRegistrationBinding.CollectSingleTypeInterfaceWireChangesAsync(
+                    documents, implementationSymbol, generatedInterface.QualifiedName, ct).ConfigureAwait(false);
+                if (textChanges.Count == 0) continue;
+                var updatedText = texts[0].WithChanges(textChanges);
                 foreach (var document in documents)
-                    modifiedSolution = modifiedSolution.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(updatedContent, texts[0].Encoding));
+                    modifiedSolution = modifiedSolution.WithDocumentText(document.Id, updatedText);
             }
         }
 
@@ -176,12 +180,27 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
         }
     }
 
-    private static string RewriteDiRegistration(string originalContent, string typeName, string interfaceName)
+    private static async Task<INamedTypeSymbol> ResolveImplementationSymbolAsync(
+        Solution solution,
+        string filePath,
+        string typeName,
+        CancellationToken ct)
     {
-        return originalContent
-            .Replace($"AddSingleton<{typeName}>", $"AddSingleton<{interfaceName}, {typeName}>", StringComparison.Ordinal)
-            .Replace($"AddScoped<{typeName}>", $"AddScoped<{interfaceName}, {typeName}>", StringComparison.Ordinal)
-            .Replace($"AddTransient<{typeName}>", $"AddTransient<{interfaceName}, {typeName}>", StringComparison.Ordinal);
+        var sourceDocument = SymbolResolver.FindDocument(solution, filePath);
+        if (sourceDocument is not null)
+        {
+            var root = await sourceDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+            var declaration = root?.DescendantNodes().OfType<TypeDeclarationSyntax>()
+                .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, typeName, StringComparison.Ordinal));
+            if (declaration is not null)
+            {
+                var model = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false);
+                if (model?.GetDeclaredSymbol(declaration, ct) is INamedTypeSymbol symbol)
+                    return symbol;
+            }
+        }
+
+        throw InvalidOperationErrors.Internal($"Implementation type '{typeName}' could not be resolved for DI registration rewriting.");
     }
 
     private static async Task<(string QualifiedName, DocumentId DocumentId)> ResolveGeneratedInterfaceAsync(
