@@ -192,6 +192,7 @@ public sealed class WorkspaceBuildWarningTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    [DoNotParallelize] // snapshots process-shared %TEMP%/RoslynMcpBuildLogs while other parallel tests load workspaces
     public async Task Load_CleansUpTemporaryBuildLogDirectory_OnSuccessAndFailure()
     {
         var logRoot = Path.Combine(Path.GetTempPath(), _tempBuildLogRootName);
