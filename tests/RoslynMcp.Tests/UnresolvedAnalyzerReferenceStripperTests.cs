@@ -20,7 +20,7 @@ namespace RoslynMcp.Tests;
 // donotparallelize-audit-wave-32: [DoNotParallelize] removed. Each test opens its own
 // GUID-unique SampleSolution copy under TestTempRoot.Current through a private MSBuildWorkspace
 // (WorkspaceSessionLoader), never through WorkspaceManager, so no shared session, slot or cache
-// is touched. The csproj injection and StripAsync's TryApplyChanges write only that copy, the
+// is touched. The csproj injection writes only that copy, StripAsync mutates only in-memory Workspace state, the
 // analyzer shadow lease is rooted at a per-lease GUID directory, the diagnostics queue is
 // test-local, and MsBuildInitializer is a lock-guarded one-time registration. Validated by a
 // bounded repeated (3x) concurrent run alongside its wave-32 siblings and parallel-enabled
@@ -59,6 +59,11 @@ public sealed class UnresolvedAnalyzerReferenceStripperTests : IsolatedWorkspace
             sampleLibBefore.AnalyzerReferences.OfType<UnresolvedAnalyzerReference>().Any(),
             "Fixture setup must produce an UnresolvedAnalyzerReference before stripping.");
 
+        var backdatedWriteUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(csprojPath, backdatedWriteUtc);
+        var baselineWriteUtc = File.GetLastWriteTimeUtc(csprojPath);
+        var baselineBytes = await File.ReadAllBytesAsync(csprojPath);
+
         var diagnosticsQueue = new ConcurrentQueue<DiagnosticDto>();
         var stripper = new UnresolvedAnalyzerReferenceStripper();
 
@@ -69,6 +74,15 @@ public sealed class UnresolvedAnalyzerReferenceStripperTests : IsolatedWorkspace
             maxDiagnosticsPerWorkspace: 200,
             NullLogger.Instance,
             CancellationToken.None);
+
+        CollectionAssert.AreEqual(
+            baselineBytes,
+            await File.ReadAllBytesAsync(csprojPath),
+            "StripAsync must not rewrite project file bytes on disk.");
+        Assert.AreEqual(
+            baselineWriteUtc,
+            File.GetLastWriteTimeUtc(csprojPath),
+            "StripAsync must not update project file LastWriteTimeUtc on disk.");
 
         var sampleLibAfter = msbuildWorkspace.CurrentSolution.Projects.First(p => p.Name == "SampleLib");
         Assert.IsFalse(
@@ -118,12 +132,81 @@ public sealed class UnresolvedAnalyzerReferenceStripperTests : IsolatedWorkspace
         Assert.AreEqual(0, diagnosticsQueue.Count);
     }
 
-    private static void InjectUnresolvedAnalyzerReference(string csprojPath)
+    [TestMethod]
+    public async Task StripAsync_NullInMemoryRemovalDelegate_ThrowsFailClosedWithoutMutatingCsproj()
+    {
+        Assert.IsNotNull(
+            UnresolvedAnalyzerReferenceStripper.DefaultRemoveAnalyzerReferenceInMemory,
+            "Workspace.OnAnalyzerReferenceRemoved(ProjectId, AnalyzerReference) must resolve on the loaded Roslyn assembly.");
+
+        await using var cleanWorkspace = CreateIsolatedWorkspaceCopy();
+        MsBuildInitializer.EnsureInitialized();
+        var loader = new WorkspaceSessionLoader();
+        var cleanSink = new WorkspaceDiagnosticsSink(200);
+        var (cleanMsbuildWorkspace, cleanLease) = await loader.CreateAndOpenAsync(
+            "test-workspace-null-delegate-clean",
+            cleanWorkspace.SolutionPath,
+            globalProperties: null,
+            cleanSink,
+            NullLogger.Instance,
+            CancellationToken.None);
+        using (cleanMsbuildWorkspace)
+        using (cleanLease)
+        {
+            var stripper = new UnresolvedAnalyzerReferenceStripper(removeAnalyzerReferenceInMemory: null);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => stripper.StripAsync(
+                "test-workspace-null-delegate-clean",
+                cleanMsbuildWorkspace,
+                new ConcurrentQueue<DiagnosticDto>(),
+                maxDiagnosticsPerWorkspace: 200,
+                NullLogger.Instance,
+                CancellationToken.None));
+        }
+
+        await using var unresolvedWorkspace = CreateIsolatedWorkspaceCopy();
+        var csprojPath = unresolvedWorkspace.GetPath("SampleLib", "SampleLib.csproj");
+        InjectUnresolvedAnalyzerReference(csprojPath);
+        var unresolvedSink = new WorkspaceDiagnosticsSink(200);
+        var (unresolvedMsbuildWorkspace, unresolvedLease) = await loader.CreateAndOpenAsync(
+            "test-workspace-null-delegate-unresolved",
+            unresolvedWorkspace.SolutionPath,
+            globalProperties: null,
+            unresolvedSink,
+            NullLogger.Instance,
+            CancellationToken.None);
+        using (unresolvedMsbuildWorkspace)
+        using (unresolvedLease)
+        {
+            var backdatedWriteUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(csprojPath, backdatedWriteUtc);
+            var baselineWriteUtc = File.GetLastWriteTimeUtc(csprojPath);
+            var baselineBytes = await File.ReadAllBytesAsync(csprojPath);
+
+            var stripper = new UnresolvedAnalyzerReferenceStripper(removeAnalyzerReferenceInMemory: null);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => stripper.StripAsync(
+                "test-workspace-null-delegate-unresolved",
+                unresolvedMsbuildWorkspace,
+                new ConcurrentQueue<DiagnosticDto>(),
+                maxDiagnosticsPerWorkspace: 200,
+                NullLogger.Instance,
+                CancellationToken.None));
+
+            CollectionAssert.AreEqual(
+                baselineBytes,
+                await File.ReadAllBytesAsync(csprojPath),
+                "Fail-closed StripAsync must not mutate project file bytes on disk.");
+            Assert.AreEqual(
+                baselineWriteUtc,
+                File.GetLastWriteTimeUtc(csprojPath),
+                "Fail-closed StripAsync must not update project file LastWriteTimeUtc on disk.");
+        }
+    }
+
+    internal static void InjectUnresolvedAnalyzerReference(string csprojPath)
     {
         // MSBuildWorkspace turns <Analyzer Include="…"/> entries into UnresolvedAnalyzerReference
         // when the path does not resolve to an existing file. Inject one such entry into the
-        // project file so the load reproduces the original crash trigger — mirrors
-        // UnresolvedAnalyzerReferenceTests.InjectUnresolvedAnalyzerReference.
+        // project file so the load reproduces the original crash trigger.
         var content = File.ReadAllText(csprojPath);
         var unresolvedAnalyzerSnippet = """
               <ItemGroup>
