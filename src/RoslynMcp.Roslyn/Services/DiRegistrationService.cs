@@ -238,9 +238,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
             var compilation = await _compilationCache.GetCompilationAsync(workspaceId, project, ct).ConfigureAwait(false);
             if (compilation is null) continue;
 
-            var serviceCollectionType = compilation.SourceModule.ReferencedAssemblySymbols
-                .FirstOrDefault(assembly => assembly.Identity.Name == "Microsoft.Extensions.DependencyInjection.Abstractions")
-                ?.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IServiceCollection");
+            var serviceCollectionType = DiRegistrationBinding.ResolveServiceCollectionType(compilation);
 
             foreach (var tree in compilation.SyntaxTrees)
             {
@@ -364,13 +362,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
         if (serviceCollectionType is null)
             return false;
 
-        var explicitStaticCall = method.IsStatic && method.ReducedFrom is null;
-        var receiverType = explicitStaticCall
-            ? method.Parameters.FirstOrDefault()?.Type
-            : method.ReceiverType;
-        if (receiverType is null ||
-            !(SymbolEqualityComparer.Default.Equals(receiverType, serviceCollectionType) ||
-              receiverType.AllInterfaces.Any(type => SymbolEqualityComparer.Default.Equals(type, serviceCollectionType))))
+        if (!DiRegistrationBinding.IsServiceCollectionMethod(method, serviceCollectionType, out var explicitStaticCall))
             return false;
 
         if (semanticModel.GetOperation(invocation, ct) is not IInvocationOperation operation)

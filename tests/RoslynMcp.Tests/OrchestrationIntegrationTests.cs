@@ -591,6 +591,163 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task Extract_And_Wire_Interface_Preview_Rewrites_Qualified_Aliased_Spaced_Factory_Keyed_And_TryAdd_Registrations_And_Compiles()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        var appProjectFile = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        InjectProjectReference(appProjectFile, "..\\SampleLib\\SampleLib.csproj");
+        InjectProjectReference(appProjectFile, "..\\Contracts\\Contracts.csproj");
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        var registrationsFile = workspace.GetPath("SampleApp", "ServiceRegistration.cs");
+        File.WriteAllText(
+            registrationsFile,
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+            using AnimalAlias = SampleLib.AnimalService;
+            using static LocalDiExtensions;
+
+            public static class LocalDiExtensions
+            {
+                public static IServiceCollection AddTransient<T>(IServiceCollection services) => services;
+                public static IServiceCollection AddTransient<TService, TImplementation>(IServiceCollection services) => services;
+            }
+
+            public static class ServiceRegistration
+            {
+                public static void AddServices(IServiceCollection services)
+                {
+                    services.AddScoped<SampleLib.AnimalService>();
+                    services.AddTransient<global::SampleLib.AnimalService>();
+                    services.AddSingleton<AnimalAlias>();
+                    services.AddScoped< SampleLib.AnimalService >();
+                    services.AddTransient<
+                        SampleLib.AnimalService
+                    >();
+                    services.AddSingleton<SampleLib.AnimalService>(_ => new SampleLib.AnimalService());
+                    services.AddKeyedScoped<SampleLib.AnimalService>("primary");
+                    services.TryAddScoped<SampleLib.AnimalService>();
+                    services.TryAddTransient<SampleLib.AnimalService>(_ => new SampleLib.AnimalService());
+                    services.TryAddKeyedSingleton<SampleLib.AnimalService>("keyed");
+                    ServiceCollectionServiceExtensions.AddScoped<SampleLib.AnimalService>(services);
+                    AddTransient<SampleLib.AnimalService>(services);
+                }
+            }
+            """);
+
+        var sourceFilePath = workspace.GetPath("SampleLib", "AnimalService.cs");
+        InterfaceRouteTestBase.UseAcyclicAnimalServiceSignature(workspace);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
+            workspace.WorkspaceId,
+            sourceFilePath,
+            "AnimalService",
+            "IAnimalService",
+            "Contracts",
+            updateDiRegistrations: true,
+            CancellationToken.None);
+
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var updated = (await File.ReadAllTextAsync(registrationsFile, CancellationToken.None)).ReplaceLineEndings("\n");
+        StringAssert.Contains(updated, "services.AddScoped<global::Contracts.IAnimalService, SampleLib.AnimalService>();");
+        StringAssert.Contains(updated, "services.AddTransient<global::Contracts.IAnimalService, global::SampleLib.AnimalService>();");
+        StringAssert.Contains(updated, "services.AddSingleton<global::Contracts.IAnimalService, AnimalAlias>();");
+        StringAssert.Contains(updated, "services.AddScoped< global::Contracts.IAnimalService, SampleLib.AnimalService >();");
+        StringAssert.Contains(updated, "services.AddTransient<\n            global::Contracts.IAnimalService, SampleLib.AnimalService\n        >();");
+        StringAssert.Contains(updated, "services.AddSingleton<global::Contracts.IAnimalService, SampleLib.AnimalService>(_ => new SampleLib.AnimalService());");
+        StringAssert.Contains(updated, "services.AddKeyedScoped<global::Contracts.IAnimalService, SampleLib.AnimalService>(\"primary\");");
+        StringAssert.Contains(updated, "services.TryAddScoped<global::Contracts.IAnimalService, SampleLib.AnimalService>();");
+        StringAssert.Contains(updated, "services.TryAddTransient<SampleLib.AnimalService>(_ => new SampleLib.AnimalService());");
+        StringAssert.Contains(updated, "services.TryAddKeyedSingleton<global::Contracts.IAnimalService, SampleLib.AnimalService>(\"keyed\");");
+        StringAssert.Contains(updated, "ServiceCollectionServiceExtensions.AddScoped<global::Contracts.IAnimalService, SampleLib.AnimalService>(services);");
+        StringAssert.Contains(updated, "AddTransient<global::Contracts.IAnimalService, SampleLib.AnimalService>(services);");
+
+        await workspace.ReloadAsync(CancellationToken.None);
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(
+            WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    public async Task Extract_And_Wire_Interface_Preview_Preserves_Comments_Literals_Disabled_Blocks_Instance_Overload_And_Unrelated_Same_Name_Methods_And_Types()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        var appProjectFile = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        InjectProjectReference(appProjectFile, "..\\SampleLib\\SampleLib.csproj");
+        InjectProjectReference(appProjectFile, "..\\Contracts\\Contracts.csproj");
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        var registrationsFile = workspace.GetPath("SampleApp", "ServiceRegistration.cs");
+        File.WriteAllText(
+            registrationsFile,
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using SampleLib;
+
+            namespace OtherNs
+            {
+                public class AnimalService { }
+            }
+
+            public class CustomRegistry
+            {
+                public void AddScoped<T>() { }
+            }
+
+            public static class ServiceRegistration
+            {
+                public static void AddServices(IServiceCollection services, CustomRegistry other)
+                {
+                    // services.AddSingleton<AnimalService>();
+                    /* services.AddScoped<AnimalService>(); */
+                    var literal = "services.AddSingleton<AnimalService>();";
+            #if false
+                    services.AddSingleton<AnimalService>();
+            #endif
+                    services.AddSingleton<AnimalService>(new AnimalService());
+                    other.AddScoped<AnimalService>();
+                    services.AddScoped<OtherNs.AnimalService>();
+                    services.AddScoped<SampleLib.AnimalService>();
+                    _ = literal;
+                }
+            }
+            """);
+
+        var sourceFilePath = workspace.GetPath("SampleLib", "AnimalService.cs");
+        InterfaceRouteTestBase.UseAcyclicAnimalServiceSignature(workspace);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
+            workspace.WorkspaceId,
+            sourceFilePath,
+            "AnimalService",
+            "IAnimalService",
+            "Contracts",
+            updateDiRegistrations: true,
+            CancellationToken.None);
+
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var updated = (await File.ReadAllTextAsync(registrationsFile, CancellationToken.None)).ReplaceLineEndings("\n");
+        StringAssert.Contains(updated, "// services.AddSingleton<AnimalService>();");
+        StringAssert.Contains(updated, "/* services.AddScoped<AnimalService>(); */");
+        StringAssert.Contains(updated, "var literal = \"services.AddSingleton<AnimalService>();\";");
+        StringAssert.Contains(updated, "#if false\n        services.AddSingleton<AnimalService>();\n#endif");
+        StringAssert.Contains(updated, "services.AddSingleton<AnimalService>(new AnimalService());");
+        StringAssert.Contains(updated, "other.AddScoped<AnimalService>();");
+        StringAssert.Contains(updated, "services.AddScoped<OtherNs.AnimalService>();");
+        StringAssert.Contains(updated, "services.AddScoped<global::Contracts.IAnimalService, SampleLib.AnimalService>();");
+
+        await workspace.ReloadAsync(CancellationToken.None);
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(
+            WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
     public async Task Extract_And_Wire_Interface_Preview_Declines_When_Type_Already_Implements_Same_Named_Interface()
     {
         // extract-and-wire-interface-duplicate-cross-project regression:
