@@ -94,9 +94,20 @@ internal static class ProjectMetadataParser
             return null;
         }
 
+        return TryResolveExistingAssetsPath(projectFilePath, values[0], values[1]);
+    }
+
+    internal static string? TryResolveExistingAssetsPath(
+        string projectFilePath,
+        string? projectAssetsFile,
+        string? msbuildProjectExtensionsPath)
+    {
         try
         {
-            var activePath = ResolveAssetsPath(projectDirectory, values);
+            var projectDirectory = GetProjectDirectory(projectFilePath);
+            var activePath = ResolveAssetsPath(
+                projectDirectory,
+                [projectAssetsFile ?? string.Empty, msbuildProjectExtensionsPath ?? string.Empty]);
             return File.Exists(activePath) ? activePath : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
@@ -196,7 +207,7 @@ internal static class ProjectMetadataParser
         MsBuildMetadataHelper.EvaluateExpression(
             $"$([MSBuild]::IsTargetFrameworkCompatible('{framework}', '{candidate}'))") == bool.TrueString;
 
-    private static IReadOnlyList<string> ParseTargetFrameworkValues(string? targetFramework, string? targetFrameworks)
+    internal static IReadOnlyList<string> ParseTargetFrameworkValues(string? targetFramework, string? targetFrameworks)
     {
         // MSBuild builds only TargetFramework when it is set; TargetFrameworks applies when it is empty.
         if (!string.IsNullOrWhiteSpace(targetFramework))
