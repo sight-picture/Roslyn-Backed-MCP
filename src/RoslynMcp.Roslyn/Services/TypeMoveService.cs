@@ -213,13 +213,7 @@ public sealed class TypeMoveService : ITypeMoveService
 
         if (unusedUsings.Count > 0)
         {
-            root = root.RemoveNodes(unusedUsings, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
-            if (root is CompilationUnitSyntax cu)
-            {
-                cu = TriviaNormalizationHelper.NormalizeLeadingTrivia(cu);
-                cu = TriviaNormalizationHelper.CollapseBlankLinesInUsingBlock(cu);
-                root = cu;
-            }
+            root = TriviaNormalizationHelper.RemoveUnusedUsings(root, unusedUsings);
             solution = solution.WithDocumentSyntaxRoot(documentId, root);
         }
         // Fail before publishing a preview; cancellation and unexpected failures retain

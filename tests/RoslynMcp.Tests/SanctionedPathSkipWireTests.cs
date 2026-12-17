@@ -284,9 +284,49 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists() =>
-        AssertOutsideWriteDestinationRefusesIdenticallyAsync(
-            (session, source, destination) => session.SplitAsync(source, destination, hostRegistrationFile: null));
+    public async Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var outside = CreateOutsideDirectory();
+        await File.WriteAllTextAsync(Path.Combine(outside, "Existing.cs"), "class Existing { }\n");
+        var source = await WriteSplitSourceAsync(workspace.RootPath);
+
+        var link = CreateLink(workspace.GetPath("SampleLib", "LinkedOut"), outside);
+        await File.WriteAllTextAsync(
+            Path.Combine(outside, "SplitTarget.cs"),
+            "namespace SampleLib;\n\npublic sealed class SplitTarget\n{\n    public int Add(int a, int b) => a + b;\n}\n");
+        var linkedSource = Path.Combine(link, "SplitTarget.cs");
+
+        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
+
+        // (a) Outside absolute/relative path strings as partitionTypeName are refused by identifier validation.
+        var forms = new Func<string, string>[]
+        {
+            name => Path.Combine(outside, name),
+            name => Path.GetRelativePath(Path.GetDirectoryName(source)!, Path.Combine(outside, name)),
+        };
+        foreach (var form in forms)
+        {
+            var existing = await session.SplitAsync(source, form("Existing"), hostRegistrationFile: null);
+            var missing = await session.SplitAsync(source, form("Missing"), hostRegistrationFile: null);
+            Assert.IsTrue(existing.IsError, existing.Raw);
+            Assert.IsTrue(missing.IsError, missing.Raw);
+            Assert.AreEqual(Refusal(existing), Refusal(missing));
+            StringAssert.Contains(Refusal(missing), "valid C# identifier");
+            Assert.IsFalse(missing.Raw.Contains("previewToken", StringComparison.Ordinal), missing.Raw);
+        }
+
+        // (b) Valid C# identifiers whose destination resolves through an outside directory link are refused by sanctioned-root validation.
+        var linkedExisting = await session.SplitAsync(linkedSource, "Existing", hostRegistrationFile: null);
+        var linkedMissing = await session.SplitAsync(linkedSource, "Missing", hostRegistrationFile: null);
+        Assert.IsTrue(linkedExisting.IsError, linkedExisting.Raw);
+        Assert.IsTrue(linkedMissing.IsError, linkedMissing.Raw);
+        Assert.AreEqual(Refusal(linkedExisting), Refusal(linkedMissing));
+        StringAssert.Contains(Refusal(linkedMissing), "sanctioned");
+        Assert.IsFalse(linkedMissing.Raw.Contains("previewToken", StringComparison.Ordinal), linkedMissing.Raw);
+
+        Assert.IsFalse(File.Exists(Path.Combine(outside, "Missing.cs")));
+    }
 
     [TestMethod]
     public Task SplitClass_OutsideNewFile_RefusesIdenticallyWhetherOrNotItExists() =>
@@ -333,15 +373,20 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var (source, contracts) = await PrepareInterfaceFixtureAsync(workspace.RootPath);
         var existing = Path.Combine(contracts, "Existing.cs");
-        const string content = "namespace Contracts; public class Existing { }\n";
+        const string content = "namespace Contracts; public class OtherPlaceholder { }\n";
         await File.WriteAllTextAsync(existing, content);
         await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
 
         foreach (var tool in InterfaceTools)
         {
-            var reply = await session.ExtractAsync(tool, source, "IFoo//../Existing");
-            Assert.IsTrue(reply.IsError, $"{tool}: {reply.Raw}");
-            StringAssert.Contains(reply.Raw, "Target interface file already exists");
+            var nonPlain = await session.ExtractAsync(tool, source, "IFoo//../Existing");
+            Assert.IsTrue(nonPlain.IsError, $"{tool}: {nonPlain.Raw}");
+            StringAssert.Contains(nonPlain.Raw, "Provide a valid C# identifier for interfaceName", tool);
+            Assert.AreEqual(content, await File.ReadAllTextAsync(existing), tool);
+
+            var validCollision = await session.ExtractAsync(tool, source, "Existing");
+            Assert.IsTrue(validCollision.IsError, $"{tool}: {validCollision.Raw}");
+            StringAssert.Contains(validCollision.Raw, "Target interface file already exists", tool);
             Assert.AreEqual(content, await File.ReadAllTextAsync(existing), tool);
         }
     }

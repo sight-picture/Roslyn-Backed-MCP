@@ -91,11 +91,10 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         }
 
         var targetFilePath = Path.Combine(targetProjectDirectory, Path.GetFileName(sourceDocumentFilePath));
-        if (File.Exists(targetFilePath))
-        {
-            throw new PublicInvalidOperationException(
-                "Target file already exists. Resolve the destination collision or choose a different destination project before previewing again.");
-        }
+        DestinationFileCollision.ThrowIfOccupied(
+            solution,
+            targetFilePath,
+            "Target file already exists. Resolve the destination collision or choose a different destination project before previewing again.");
 
         var destinationNamespace = ReceivingNamespaceFactory.Create(resolvedTargetNamespace,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions));
@@ -228,6 +227,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         }
 
         var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
+        IdentifierValidation.ThrowIfInvalidPublicIdentifier(resolvedInterfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var targetProject = string.IsNullOrWhiteSpace(targetProjectName)
             ? sourceDocument.Project
             : ResolveProject(solution, targetProjectName);
@@ -255,10 +255,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var interfaceFilePath = Path.Combine(interfaceDirectory, resolvedInterfaceName + ".cs");
         // Outside the roots this throws before the probe; inside, the probe is the overwrite guard.
         await _validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
-        if (File.Exists(interfaceFilePath))
-        {
-            throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);
-        }
+        DestinationFileCollision.ThrowIfOccupied(solution, interfaceFilePath, InterfaceFileCollisionCorrection);
 
         // BUG-004: Do not normalize whitespace on the entire compilation unit — that re-flows
         // unrelated code (collapses multi-line bodies, reshuffles format specifiers). The base list
@@ -978,6 +975,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         string targetProjectName,
         CancellationToken ct)
     {
+        IdentifierValidation.ThrowIfInvalidPublicIdentifier(interfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var targetProject = ResolveProject(solution, targetProjectName);
         var targetProjectDirectory = Path.GetDirectoryName(targetProject.FilePath)
             ?? throw InvalidOperationErrors.Internal("Target project must have a file path on disk.");
@@ -1001,10 +999,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             destinationGlobalPlainNamespaces, sourceSemanticModel, ct);
         var interfaceFilePath = Path.Combine(interfaceDirectory, interfaceName + ".cs");
         await validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
-        if (File.Exists(interfaceFilePath))
-        {
-            throw new PublicInvalidOperationException(InterfaceFileCollisionCorrection);
-        }
+        DestinationFileCollision.ThrowIfOccupied(solution, interfaceFilePath, InterfaceFileCollisionCorrection);
 
         // FORMAT-BUG-002 (dr-9-3-format-bug-002-destroys-source-formatting): do NOT
         // NormalizeWhitespace() the entire source compilation unit — that re-flows every node
