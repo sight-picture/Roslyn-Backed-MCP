@@ -561,7 +561,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             ?? throw InvalidOperationErrors.Internal("The split-service source document has no semantic model.");
         var sourceSymbol = semanticModel.GetDeclaredSymbol(context.TypeDeclaration, ct)
             ?? throw InvalidOperationErrors.Internal("The split-service source type has no symbol.");
-        var sourceIdentity = TypeIdentity(sourceSymbol.ToDisplayString());
+        var sourceIdentity = DiRegistrationBinding.TypeIdentity(sourceSymbol.ToDisplayString());
         var solution = context.Document.Project.Solution;
 
         // Match the named files by the spelling their workspace documents carry.
@@ -602,7 +602,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var anyRegistration = false;
         var hostHasRegistration = false;
         var rootRefusedDocument = false;
-        var rewritten = new List<RegistrationStatement>();
+        var rewritten = new List<SplitRegistrationMatch>();
         foreach (var path in paths)
         {
             ct.ThrowIfCancellationRequested();
@@ -612,13 +612,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var lineCounts = semanticRegistrations.GetValueOrDefault(path);
             var documents = documentsByPath.GetValueOrDefault(path) ?? [];
             string? originalContent = null;
-            IReadOnlyList<RegistrationStatement> matches = [];
+            IReadOnlyList<SplitRegistrationMatch> matches = [];
             if (isTarget && documents.Length > 0)
             {
                 originalContent = isSource
                     ? sourceOriginalContent
                     : (await documents[0].GetTextAsync(ct).ConfigureAwait(false)).ToString();
-                matches = await FindRegistrationStatementsAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
+                matches = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
             }
             else if (isHost)
             {
@@ -629,15 +629,29 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                     originalContent = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
                     var tree = CSharpSyntaxTree.ParseText(
                         originalContent, (CSharpParseOptions?)context.Document.Project.ParseOptions, cancellationToken: ct);
-                    matches = FindRegistrationStatements(await tree.GetRootAsync(ct).ConfigureAwait(false), null, sourceIdentity, ct);
+                    matches = DiRegistrationBinding.FindSplitRegistrationMatches(await tree.GetRootAsync(ct).ConfigureAwait(false), null, sourceIdentity, ct);
                 }
             }
             else if (documents.Length > 0 && !PathFilter.IsPackageFile(path) &&
                 await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is not null)
             {
-                // The caller chose another host: warn only. Add* calls here are warned from the DI scan.
-                var found = await FindRegistrationStatementsAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
-                matches = found.Where(match => match.IsTryAdd).ToArray();
+                // The caller chose another host: warn only. TryAdd and ServiceDescriptor emit specific warnings;
+                // remaining non-target Add* calls are merged into effectiveLineCounts so 1-arg typeof also warns.
+                var found = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
+                matches = found.Where(match => match.IsTryAdd || match.IsServiceDescriptor).ToArray();
+                var nonTryAddCounts = found
+                    .Where(match => !match.IsTryAdd && !match.IsServiceDescriptor)
+                    .GroupBy(match => match.Line)
+                    .ToDictionary(group => group.Key, group => group.Count());
+                if (nonTryAddCounts.Count > 0)
+                {
+                    var merged = lineCounts is null
+                        ? new Dictionary<int, int>()
+                        : new Dictionary<int, int>(lineCounts);
+                    foreach (var (line, count) in nonTryAddCounts)
+                        merged[line] = Math.Max(merged.GetValueOrDefault(line), count);
+                    lineCounts = merged;
+                }
             }
 
             if ((matches.Count == 0 && lineCounts is null) || PathFilter.IsPackageFile(path))
@@ -666,7 +680,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 baseContent = mutations.FirstOrDefault(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath)))?.UpdatedContent
                     ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.");
                 var facadeText = SourceText.From(baseContent);
-                baseMatches = await FindRegistrationStatementsAsync(
+                baseMatches = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(
                     documents.Select(document => document.WithText(facadeText)).ToArray(), sourceIdentity, ct).ConfigureAwait(false);
                 WarnAboutRegistrationsDroppedFromFacade(context, sourceType, displayPath, matches, baseMatches.Count, warnings);
             }
@@ -735,7 +749,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         SplitServiceContext context,
         string sourceType,
         string filePath,
-        IReadOnlyList<RegistrationStatement> originalMatches,
+        IReadOnlyList<SplitRegistrationMatch> originalMatches,
         int facadeMatchCount,
         List<string> warnings)
     {
@@ -748,7 +762,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var movedTo = new List<string>();
         foreach (var match in originalMatches)
         {
-            if (match.Statement.FirstAncestorOrSelf<MemberDeclarationSyntax>() is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
+            var anchor = (SyntaxNode?)match.Statement ?? match.Invocation;
+            if (anchor.FirstAncestorOrSelf<MemberDeclarationSyntax>() is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
                 string.Equals(owner.Identifier.ValueText, sourceType, StringComparison.Ordinal) &&
                 context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition))
             {
@@ -780,7 +795,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static void WarnAboutRegistrationsNotRewritten(
         string sourceType,
         string filePath,
-        IReadOnlyList<RegistrationStatement> matches,
+        IReadOnlyList<SplitRegistrationMatch> matches,
         IReadOnlyDictionary<int, int>? semanticLineCounts,
         List<string> warnings)
     {
@@ -789,9 +804,19 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var location = $"'{sourceType}' registration at '{filePath}':{match.Line}";
             if (match.IsTryAdd)
                 warnings.Add($"{location}: TryAdd registrations are not rewritten. Wire the partition registrations manually.");
+            else if (match.IsServiceDescriptor)
+                warnings.Add($"{location}: ServiceDescriptor registrations are not rewritten. Wire the partition registrations manually.");
+            else if (match.IsKeyed)
+                warnings.Add($"{location}: Keyed registrations are not rewritten. Wire the partition registrations manually.");
+            else if (match.IsHostedService)
+                warnings.Add($"{location}: AddHostedService registrations are not rewritten. Wire the partition registrations manually.");
+            else if (match.Statement is null)
+                warnings.Add($"{location}: no textual rewrite matched it. Inspect the file manually.");
             else if (!match.HasStatementListParent)
                 warnings.Add($"{location} was not rewritten: it is the body of a statement without braces. Add braces or wire the partitions manually.");
-            else if (match.Invocation.ArgumentList.Arguments.Count > 0)
+            else if (!match.HasRepeatableReceiver)
+                warnings.Add($"{location} was not rewritten: it uses a non-repeatable receiver expression. Wire the partition registrations manually.");
+            else if (match.HasExtraArguments)
                 warnings.Add($"{location} passes arguments (a factory or instance) and was left unchanged; update it for the facade constructor, which now takes the partitions.");
         }
 
@@ -817,8 +842,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         {
             var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, projectName, ct).ConfigureAwait(false);
             var projectCounts = registrations
-                .Where(registration => TypeIdentity(registration.ServiceType) == sourceIdentity ||
-                    TypeIdentity(registration.ImplementationType) == sourceIdentity)
+                .Where(registration => DiRegistrationBinding.TypeIdentity(registration.ServiceType) == sourceIdentity ||
+                    DiRegistrationBinding.TypeIdentity(registration.ImplementationType) == sourceIdentity)
                 .GroupBy(registration => (Path: Path.GetFullPath(registration.FilePath), registration.Line));
             foreach (var group in projectCounts)
             {
@@ -831,150 +856,53 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         return counts;
     }
 
-    /// <summary>One active <c>services.[Try]Add{Lifetime}&lt;...&gt;(...)</c> statement naming the source type.</summary>
-    private sealed record RegistrationStatement(
-        ExpressionStatementSyntax Statement,
-        InvocationExpressionSyntax Invocation,
-        SemanticModel? Model,
-        string Lifetime,
-        bool IsTryAdd)
-    {
-        public int Line => Invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-
-        // Without a statement list around it (a braceless `if`), inserted statements would escape.
-        public bool HasStatementListParent => Statement.Parent is BlockSyntax or SwitchSectionSyntax or GlobalStatementSyntax;
-
-        public bool IsRewritable => !IsTryAdd && HasStatementListParent;
-    }
-
-    // A linked file yields one document per project, each with its own parse options; a statement
-    // counts when any of them sees it.
-    private static async Task<IReadOnlyList<RegistrationStatement>> FindRegistrationStatementsAsync(
-        IReadOnlyList<Document> documents, string sourceIdentity, CancellationToken ct)
-    {
-        var bySpanStart = new SortedDictionary<int, RegistrationStatement>();
-        foreach (var document in documents)
-        {
-            var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-            if (root is null || FindRegistrationStatements(root, null, sourceIdentity: null, ct).Count == 0)
-                continue;
-
-            var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-            foreach (var match in FindRegistrationStatements(root, model, sourceIdentity, ct))
-                bySpanStart.TryAdd(match.Statement.SpanStart, match);
-        }
-
-        return bySpanStart.Values.ToArray();
-    }
-
-    // Syntax over the parsed tree, so comments, string literals and #if-disabled text cannot match.
-    // A null sourceIdentity returns every registration-shaped statement.
-    private static IReadOnlyList<RegistrationStatement> FindRegistrationStatements(
-        SyntaxNode root, SemanticModel? model, string? sourceIdentity, CancellationToken ct)
-    {
-        var matches = new List<RegistrationStatement>();
-        foreach (var statement in root.DescendantNodes().OfType<ExpressionStatementSyntax>())
-        {
-            var invocation = statement.Expression as InvocationExpressionSyntax;
-            while (invocation?.Expression is MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax inner })
-                invocation = inner;
-
-            if (invocation?.Expression is not MemberAccessExpressionSyntax
-                {
-                    Expression: IdentifierNameSyntax { Identifier.ValueText: "services" },
-                    Name: GenericNameSyntax name,
-                })
-            {
-                continue;
-            }
-
-            var method = name.Identifier.ValueText;
-            var isTryAdd = method.StartsWith("Try", StringComparison.Ordinal);
-            var add = isTryAdd ? method[3..] : method;
-            if (add is not ("AddTransient" or "AddScoped" or "AddSingleton"))
-                continue;
-
-            if (sourceIdentity is not null &&
-                !name.TypeArgumentList.Arguments.Any(argument => NamesSourceType(argument, model, sourceIdentity, ct)))
-            {
-                continue;
-            }
-
-            matches.Add(new RegistrationStatement(statement, invocation, model, add[3..], isTryAdd));
-        }
-
-        return matches;
-    }
-
-    private static bool NamesSourceType(TypeSyntax argument, SemanticModel? model, string sourceIdentity, CancellationToken ct)
-    {
-        if (model?.GetTypeInfo(argument, ct).Type is { } type and not IErrorTypeSymbol)
-            return TypeIdentity(type.ToDisplayString()) == sourceIdentity;
-
-        // Unbound (no workspace document, or an unresolved name): compare the last segment and its arity.
-        var simpleName = argument switch
-        {
-            QualifiedNameSyntax qualified => qualified.Right,
-            AliasQualifiedNameSyntax aliased => aliased.Name,
-            SimpleNameSyntax simple => simple,
-            _ => null,
-        };
-        if (simpleName is null)
-            return false;
-
-        var identity = simpleName is GenericNameSyntax generic
-            ? $"{generic.Identifier.ValueText}`{generic.TypeArgumentList.Arguments.Count}"
-            : simpleName.Identifier.ValueText;
-        return identity == sourceIdentity[(sourceIdentity.LastIndexOf('.') + 1)..];
-    }
-
-    // A type's full name with each segment's arity and without its type arguments:
-    // "N.Outer<T>.Foo<int, string>" -> "N.Outer`1.Foo`2".
-    private static string TypeIdentity(string typeName)
-    {
-        var identity = new StringBuilder();
-        var depth = 0;
-        var nested = 0;
-        var arity = 0;
-        foreach (var character in typeName)
-        {
-            if (character == '<' && depth++ == 0)
-                arity = 1;
-            else if (character == '>' && --depth == 0)
-                identity.Append('`').Append(arity);
-            else if (depth == 0)
-                identity.Append(character);
-            else if (character is '(' or '[')
-                nested++;
-            else if (character is ')' or ']')
-                nested--;
-            else if (character == ',' && depth == 1 && nested == 0)
-                arity++;
-        }
-
-        return identity.ToString();
-    }
-
     private static string InsertPartitionRegistrations(
         string content,
-        IReadOnlyList<RegistrationStatement> matches,
+        IReadOnlyList<SplitRegistrationMatch> matches,
         string namespaceName,
         IReadOnlyList<SplitServicePartition> partitions,
         CancellationToken ct)
     {
         var text = SourceText.From(content);
         var lineBreak = LineBreakFor(text);
-        var insertions = matches.Select(match =>
-        {
-            var position = match.Statement.SpanStart;
-            var indent = ExtractIndent(text, text.Lines.GetLineFromPosition(position).LineNumber + 1);
-            var qualifier = PartitionQualifier(namespaceName, match.Model, position, ct);
-            var registrations = string.Concat(partitions.Select(partition =>
-                $"services.Add{match.Lifetime}<{qualifier}{partition.TypeName}>();{lineBreak}{indent}"));
-            return new TextChange(new TextSpan(position, 0), registrations);
-        });
+        var insertions = matches
+            .Where(match => match.Statement is not null)
+            .GroupBy(match => match.Statement!.SpanStart)
+            .Select(group =>
+            {
+                var position = group.Key;
+                var indent = ExtractIndent(text, text.Lines.GetLineFromPosition(position).LineNumber + 1);
+                var emitted = new StringBuilder();
+                var seen = new HashSet<(string Receiver, DiRegistrationCallStyle Style, string? StaticTarget, string Lifetime)>();
+                foreach (var match in group)
+                {
+                    if (!seen.Add((match.RootReceiverText, match.CallStyle, match.StaticTargetText, match.Lifetime)))
+                        continue;
+
+                    var qualifier = PartitionQualifier(namespaceName, match.Model, position, ct);
+                    foreach (var partition in partitions)
+                    {
+                        emitted.Append(FormatPartitionRegistration(match, $"{qualifier}{partition.TypeName}"))
+                               .Append(lineBreak)
+                               .Append(indent);
+                    }
+                }
+
+                return new TextChange(new TextSpan(position, 0), emitted.ToString());
+            });
         return text.WithChanges(insertions).ToString();
     }
+
+    private static string FormatPartitionRegistration(SplitRegistrationMatch match, string qualifiedPartitionType) =>
+        match.CallStyle switch
+        {
+            DiRegistrationCallStyle.ExplicitStatic =>
+                $"{match.StaticTargetText}.Add{match.Lifetime}<{qualifiedPartitionType}>({match.RootReceiverText});",
+            DiRegistrationCallStyle.BareStatic =>
+                $"Add{match.Lifetime}<{qualifiedPartitionType}>({match.RootReceiverText});",
+            _ =>
+                $"{match.RootReceiverText}.Add{match.Lifetime}<{qualifiedPartitionType}>();",
+        };
 
     // Partitions are emitted at namespace level in namespaceName, whatever the registration's type
     // argument spells; qualify them unless that namespace is in scope at the statement.

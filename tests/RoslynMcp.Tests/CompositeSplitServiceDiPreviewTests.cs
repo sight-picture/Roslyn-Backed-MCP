@@ -1049,7 +1049,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             workspace, serviceFilePath, "HostSplitService", host, firstMember: "Register", secondMember: "Beta");
 
         AssertWarning(preview, "moved to partition 'HostSplitServiceA'");
-        AssertWarning(preview, $"HostSplitService.cs':{LineOf(source, "builder.Services")}: no textual rewrite matched");
         AssertWarning(preview, $"HostSplitService.cs':{LineOf(source, "TryAddSingleton")}: TryAdd");
         if (!hostHasRegistration)
             AssertWarning(preview, "No DI registration for 'HostSplitService' was found in");
@@ -1057,8 +1056,11 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         Assert.AreEqual(hostHasRegistration ? 1 : 0, preview.Changes.Count(change => PathsEqual(change.FilePath, host)));
 
         await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        AssertContainsNormalized(await File.ReadAllTextAsync(serviceFilePath),
+        var updatedSource = await File.ReadAllTextAsync(serviceFilePath);
+        AssertContainsNormalized(updatedSource,
             "services.AddSingleton<HostSplitServiceA>();\n        services.AddSingleton<HostSplitServiceB>();\n        services.AddSingleton<HostSplitService>();");
+        AssertContainsNormalized(updatedSource,
+            "builder.Services.AddTransient<HostSplitServiceA>();\n        builder.Services.AddTransient<HostSplitServiceB>();\n        builder.Services.AddTransient<HostSplitService>();");
         if (hostHasRegistration)
         {
             AssertContainsNormalized(await File.ReadAllTextAsync(host), "services.AddTransient<HostSplitServiceA>();");
@@ -1418,6 +1420,206 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, packaged)));
         AssertWarning(preview, "No DI registration for 'PackagedService' was discovered");
         Assert.AreEqual(packagedText, await File.ReadAllTextAsync(packaged));
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Rewrites_Arbitrary_Receiver_Names_Member_Access_Fluent_Chains_And_Explicit_Static_Calls()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
+        var registrationsFile = workspace.GetPath("SampleApp", "CustomRegistrations.cs");
+        await File.WriteAllTextAsync(
+            registrationsFile,
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using SampleLib;
+
+            public sealed class AppBuilder
+            {
+                public IServiceCollection Services { get; } = new ServiceCollection();
+            }
+
+            public sealed class OtherService { }
+            public sealed class ThirdService { }
+
+            public static class CustomRegistrations
+            {
+                public static void Add(IServiceCollection container, AppBuilder builder)
+                {
+                    container.AddScoped<OrderService>();
+                    builder.Services.AddScoped<OrderService>();
+                    builder.Services
+                        .AddSingleton<OtherService>()
+                        .AddScoped<OrderService>()
+                        .AddTransient<ThirdService>();
+                    ServiceCollectionServiceExtensions.AddScoped<OrderService>(builder.Services);
+                }
+            }
+            """);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
+        Assert.IsNull(preview.Warnings, $"Expected no warnings, got:\n{string.Join("\n", preview.Warnings ?? [])}");
+
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+        var updated = (await File.ReadAllTextAsync(registrationsFile)).ReplaceLineEndings("\n");
+
+        AssertContainsNormalized(updated, "container.AddScoped<OrderServiceA>();\n        container.AddScoped<OrderServiceB>();\n        container.AddScoped<OrderService>();");
+        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped<OrderService>();");
+        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services\n            .AddSingleton<OtherService>()\n            .AddScoped<OrderService>()\n            .AddTransient<ThirdService>();");
+        AssertContainsNormalized(updated, "ServiceCollectionServiceExtensions.AddScoped<OrderServiceA>(builder.Services);\n        ServiceCollectionServiceExtensions.AddScoped<OrderServiceB>(builder.Services);\n        ServiceCollectionServiceExtensions.AddScoped<OrderService>(builder.Services);");
+
+        await AssertSampleLibCompilesAsync(workspace, updated);
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Rewrites_Direct_TypeOf_Registrations_And_Warns_On_TypeOf_Factory_Or_Instance()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
+        var registrationsFile = workspace.GetPath("SampleApp", "TypeOfRegistrations.cs");
+        await File.WriteAllTextAsync(
+            registrationsFile,
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using SampleLib;
+
+            public sealed class AppBuilder
+            {
+                public IServiceCollection Services { get; } = new ServiceCollection();
+            }
+
+            public static class TypeOfRegistrations
+            {
+                public static void Add(IServiceCollection container, AppBuilder builder)
+                {
+                    container.AddScoped(typeof(OrderService));
+                    builder.Services.AddScoped(typeof(OrderService));
+                    builder.Services.AddScoped(typeof(OrderService), _ => new OrderService());
+                }
+            }
+            """);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
+        AssertWarning(preview, "passes arguments (a factory or instance)");
+        Assert.AreEqual(1, preview.Warnings!.Count, string.Join("\n", preview.Warnings));
+
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+        var updated = (await File.ReadAllTextAsync(registrationsFile)).ReplaceLineEndings("\n");
+
+        AssertContainsNormalized(updated, "container.AddScoped<OrderServiceA>();\n        container.AddScoped<OrderServiceB>();\n        container.AddScoped(typeof(OrderService));");
+        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped(typeof(OrderService));");
+        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped(typeof(OrderService), _ => new OrderService());");
+
+        await AssertSampleLibCompilesAsync(workspace, updated);
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Warns_For_NonGeneric_ServiceDescriptor_Keyed_Hosted_And_NonRepeatable_Receiver_Forms()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(
+            workspace,
+            "OrderService",
+            baseList: " : Microsoft.Extensions.Hosting.IHostedService",
+            preamble: "");
+        await File.WriteAllTextAsync(
+            serviceFilePath,
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Microsoft.Extensions.Hosting;
+
+            namespace SampleLib;
+
+            public class OrderService : IHostedService
+            {
+                public int Alpha(int x) => x + 1;
+                public int Beta(int x) => x + 2;
+                public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+                public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+            }
+            """);
+        var registrationsFile = workspace.GetPath("SampleApp", "NonRewritableRegistrations.cs");
+        await File.WriteAllTextAsync(
+            registrationsFile,
+            """
+            using System;
+            using System.Collections.Generic;
+            using Microsoft.Extensions.DependencyInjection;
+            using SampleLib;
+
+            public static class NonRewritableRegistrations
+            {
+                private static IServiceCollection GetServices() => new ServiceCollection();
+
+                public static void Add(IServiceCollection services)
+                {
+                    services.Add(ServiceDescriptor.Scoped<OrderService, OrderService>());
+                    services.AddKeyedScoped<OrderService>("k");
+                    services.AddHostedService<OrderService>();
+                    GetServices().AddTransient<OrderService>();
+
+                    var nonDi = new List<Type>();
+                    nonDi.Add(typeof(OrderService));
+                }
+            }
+            """);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        AddDependencyInjectionReferences(workspace, "SampleLib");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
+        AssertWarning(preview, "ServiceDescriptor");
+        AssertWarning(preview, "Keyed");
+        AssertWarning(preview, "AddHostedService");
+        AssertWarning(preview, "non-repeatable receiver");
+        Assert.AreEqual(4, preview.Warnings!.Count, string.Join("\n", preview.Warnings));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Split_Service_With_Di_Preview_Warns_For_TryAdd_With_TypeOf_ServiceDescriptor_Keyed_Or_Non_Services_Receiver(bool separateHostFile)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
+        var targetHostFile = separateHostFile ? await WriteRegistrationsAsync(workspace, "PrimaryHost", "        services.AddTransient<OrderService>();\n", "PrimaryHost") : null;
+        var registrationsFile = workspace.GetPath("SampleApp", "TryAddRegistrations.cs");
+        await File.WriteAllTextAsync(
+            registrationsFile,
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+            using SampleLib;
+
+            public sealed class AppBuilder
+            {
+                public IServiceCollection Services { get; } = new ServiceCollection();
+            }
+
+            public static class TryAddRegistrations
+            {
+                public static void Add(IServiceCollection services, AppBuilder builder)
+                {
+                    builder.Services.TryAddScoped<OrderService>();
+                    services.TryAddSingleton(typeof(OrderService));
+                    services.TryAdd(ServiceDescriptor.Transient<OrderService, OrderService>());
+                    services.TryAddKeyedScoped<OrderService>("k");
+                }
+            }
+            """);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", targetHostFile);
+        var tryAddWarnings = (preview.Warnings ?? [])
+            .Where(warning => warning.Contains("TryAdd", StringComparison.Ordinal))
+            .ToArray();
+        Assert.AreEqual(4, tryAddWarnings.Length, string.Join("\n", preview.Warnings ?? []));
     }
 
     private static async Task<string> WriteSplitServiceAsync(
