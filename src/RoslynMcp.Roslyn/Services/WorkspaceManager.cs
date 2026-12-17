@@ -1182,6 +1182,11 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         RaiseWorkspaceReloaded(workspaceId);
     }
 
+    public MsBuildProjectContext? GetProjectEvaluationContext(string workspaceId, ProjectId projectId)
+    {
+        return GetRequiredSession(workspaceId).ProjectContexts.GetValueOrDefault(projectId);
+    }
+
     public Solution GetCurrentSolution(string workspaceId)
     {
         var session = GetRequiredSession(workspaceId);
@@ -1600,6 +1605,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             session.WorkspaceDiagnostics = diagnosticsSink.Queue;
             session.ProjectStatuses = projection.ProjectStatuses;
             session.DocumentPaths = projection.DocumentPaths;
+            session.ProjectContexts = projection.ProjectContexts;
             session.LoadedPath = path;
             session.RestoreRequired = projection.RestoreRequired;
             session.BuildRequired = projection.BuildRequired;
@@ -1845,6 +1851,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         public ConcurrentQueue<DiagnosticDto> WorkspaceDiagnostics { get; set; } = new();
         public ImmutableArray<ProjectStatusDto> ProjectStatuses { get; set; } = ImmutableArray<ProjectStatusDto>.Empty;
         public ImmutableHashSet<string> DocumentPaths { get; set; } = ImmutableHashSet.Create<string>(FileSystemPath.Comparer);
+        public ImmutableDictionary<ProjectId, MsBuildProjectContext> ProjectContexts { get; set; } = ImmutableDictionary<ProjectId, MsBuildProjectContext>.Empty;
         public MSBuildWorkspace? Workspace { get; set; }
 
         /// <summary>

@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynProject = Microsoft.CodeAnalysis.Project;
 
@@ -15,8 +16,9 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     private readonly ILogger<MsBuildEvaluationService>? _logger;
 
     /// <summary>
-    /// msbuild-evaluation-uncached-perf: caches each project's evaluated properties and items, keyed by
-    /// workspace id → (workspace version, project file path). Without this, every
+    /// msbuild-evaluation-uncached-perf / msbuild-evaluation-project-context-cache: caches each
+    /// project's evaluated properties and items, keyed by workspace id → (workspace version, project
+    /// file path, canonical evaluation context key). Without this, every
     /// <c>EvaluatePropertyAsync</c>/<c>EvaluateItemsAsync</c>/<c>GetEvaluatedPropertiesAsync</c> call
     /// re-parsed the full MSBuild import graph (SDK targets, Directory.Build.props, …) from disk even when
     /// the project was unchanged — and <c>get_nuget_dependencies</c> + <c>get_security_status</c> each loop
@@ -24,8 +26,10 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     /// <see cref="ProjectCollection"/>, so dropping it needs no disposal. Invalidated wholesale on
     /// <see cref="IWorkspaceManager.WorkspaceReloaded"/>/<see cref="IWorkspaceManager.WorkspaceClosed"/>.
     /// </summary>
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>> _cache
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<EvaluationCacheKey, Lazy<EvaluatedProject>>> _cache
         = new(StringComparer.Ordinal);
+
+    private readonly record struct EvaluationCacheKey(int Version, string FilePath, string ContextKey);
 
     /// <summary>Number of workspaces with a live evaluation bucket. Test observation seam.</summary>
     internal int CachedWorkspaceCount => _cache.Count;
@@ -132,37 +136,71 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
 
     /// <summary>
     /// Returns the evaluated snapshot for the given project, reusing the cached one while the workspace
-    /// version and project file path are unchanged. The <see cref="Lazy{T}"/> with
-    /// <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> evaluates once per key even under
-    /// concurrent callers.
+    /// version, project file path, and evaluation context (workspace globals + inner-build TFM) are
+    /// unchanged. The <see cref="Lazy{T}"/> with <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/>
+    /// evaluates once per key even under concurrent callers, and failed evaluations are evicted so a
+    /// repaired project file can be re-evaluated at the same workspace version.
     /// </summary>
     private EvaluatedProject GetOrLoadProject(string workspaceId, RoslynProject roslynProj)
     {
         var version = _workspace.GetCurrentVersion(workspaceId);
+        var context = _workspace.GetProjectEvaluationContext(workspaceId, roslynProj.Id)
+            ?? MsBuildProjectContext.FromWorkspaceAndProject(
+                MsBuildMetadataHelper.GetWorkspaceGlobalProperties(roslynProj.Solution.Workspace),
+                roslynProj);
+        var contextKey = BuildContextKey(context.EffectiveGlobalProperties);
+        var key = new EvaluationCacheKey(version, roslynProj.FilePath!, contextKey);
+
         var bucket = _cache.GetOrAdd(
             workspaceId,
-            static _ => new ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>());
+            static _ => new ConcurrentDictionary<EvaluationCacheKey, Lazy<EvaluatedProject>>());
 
         // A close can land after the version read. The manager stops containing the id before it raises
         // WorkspaceClosed, so checking after the publish leaves no interleaving that keeps the bucket.
         if (!_workspace.ContainsWorkspace(workspaceId))
         {
-            _cache.TryRemove(new KeyValuePair<string, ConcurrentDictionary<(int Version, string FilePath), Lazy<EvaluatedProject>>>(
+            _cache.TryRemove(new KeyValuePair<string, ConcurrentDictionary<EvaluationCacheKey, Lazy<EvaluatedProject>>>(
                 workspaceId, bucket));
         }
 
         var entry = bucket.GetOrAdd(
-            (version, roslynProj.FilePath!),
-            static key => new Lazy<EvaluatedProject>(
-                () => Evaluate(key.FilePath),
+            key,
+            _ => new Lazy<EvaluatedProject>(
+                () => Evaluate(key.FilePath, context.EffectiveGlobalProperties),
                 LazyThreadSafetyMode.ExecutionAndPublication));
 
-        return entry.Value;
+        try
+        {
+            return entry.Value;
+        }
+        catch
+        {
+            // Do not retain a failed evaluation in the cache; compare-and-remove by exact Lazy
+            // instance so we never evict a newer entry published by a concurrent caller.
+            bucket.TryRemove(new KeyValuePair<EvaluationCacheKey, Lazy<EvaluatedProject>>(key, entry));
+            throw;
+        }
     }
 
-    private static EvaluatedProject Evaluate(string filePath)
+    internal static string BuildContextKey(IReadOnlyDictionary<string, string> effectiveGlobalProperties)
     {
-        using var collection = new ProjectCollection();
+        if (effectiveGlobalProperties.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var parts = effectiveGlobalProperties
+            .Select(static pair => (NormalizedKey: pair.Key.ToUpperInvariant(), Value: pair.Value ?? string.Empty))
+            .OrderBy(static pair => pair.NormalizedKey, StringComparer.Ordinal)
+            .Select(static pair => $"{pair.NormalizedKey.Length}:{pair.NormalizedKey}={pair.Value.Length}:{pair.Value}");
+        return string.Join(";", parts);
+    }
+
+    private static EvaluatedProject Evaluate(string filePath, IReadOnlyDictionary<string, string> globalProperties)
+    {
+        using var collection = globalProperties.Count > 0
+            ? new ProjectCollection(new Dictionary<string, string>(globalProperties, StringComparer.OrdinalIgnoreCase))
+            : new ProjectCollection();
         try
         {
             var project = collection.LoadProject(filePath);

@@ -158,6 +158,12 @@ public interface IWorkspaceManager : IWorkspaceReloader
     Project? GetProject(string workspaceId, string projectNameOrPath);
 
     /// <summary>
+    /// Returns the MSBuild evaluation context (workspace global properties and inner-build target framework)
+    /// captured when <paramref name="projectId"/> was loaded, or <see langword="null"/> if unavailable.
+    /// </summary>
+    MsBuildProjectContext? GetProjectEvaluationContext(string workspaceId, ProjectId projectId) => null;
+
+    /// <summary>
     /// Attempts to apply a modified <see cref="Solution"/> back to the workspace.
     /// </summary>
     /// <returns><see langword="true"/> if the changes were accepted; <see langword="false"/> if the workspace rejected them.</returns>
@@ -172,4 +178,37 @@ public interface IWorkspaceManager : IWorkspaceReloader
     /// <param name="workspaceId">The workspace session identifier.</param>
     /// <param name="version">The version to restore (typically captured before the apply being reverted).</param>
     void RestoreVersion(string workspaceId, int version);
+}
+
+/// <summary>
+/// MSBuild evaluation context captured for a loaded Roslyn project: the workspace-level
+/// global properties, the inner-build <c>TargetFramework</c> (when present), and the
+/// combined effective global properties to pass to <c>ProjectCollection</c>.
+/// </summary>
+public sealed record MsBuildProjectContext(
+    IReadOnlyDictionary<string, string> WorkspaceGlobalProperties,
+    string? TargetFramework,
+    IReadOnlyDictionary<string, string> EffectiveGlobalProperties)
+{
+    internal static MsBuildProjectContext FromWorkspaceAndProject(
+        IReadOnlyDictionary<string, string> workspaceGlobals,
+        Project project)
+    {
+        var options = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
+        var targetFramework = options.TryGetValue("build_property.TargetFramework", out var framework)
+            && !string.IsNullOrWhiteSpace(framework) && !framework.Contains(';')
+            ? framework.Trim()
+            : null;
+
+        var effective = new Dictionary<string, string>(workspaceGlobals, StringComparer.OrdinalIgnoreCase);
+        if (targetFramework is not null)
+        {
+            effective["TargetFramework"] = targetFramework;
+        }
+
+        return new MsBuildProjectContext(
+            workspaceGlobals,
+            targetFramework,
+            effective);
+    }
 }
