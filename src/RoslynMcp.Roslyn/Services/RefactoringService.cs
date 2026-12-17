@@ -1002,6 +1002,11 @@ public sealed class RefactoringService : IRefactoringService
         var changedIds = projectChange.GetChangedDocuments().ToHashSet();
         foreach (var modifiedDocument in projectChange.NewProject.Documents.Where(d => changedIds.Contains(d.Id)))
         {
+            if (string.IsNullOrWhiteSpace(modifiedDocument.FilePath))
+            {
+                throw new PreviewRebaseConflictException("A changed document has no file path to replay.");
+            }
+
             var documentId = modifiedDocument.Id;
             var targetProject = ResolveRebaseTargetProject(rebased, projectChange.ProjectId, modifiedDocument.Project);
             var currentDocument = targetProject is null
@@ -1035,7 +1040,7 @@ public sealed class RefactoringService : IRefactoringService
         var addedIds = projectChange.GetAddedDocuments().ToHashSet();
         foreach (var document in projectChange.NewProject.Documents.Where(d => addedIds.Contains(d.Id)))
         {
-            if (document.FilePath is null)
+            if (string.IsNullOrWhiteSpace(document.FilePath))
             {
                 throw new PreviewRebaseConflictException("An added document has no file path to replay.");
             }

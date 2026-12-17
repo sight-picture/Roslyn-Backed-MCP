@@ -329,6 +329,8 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                 "Refusing to fork-apply a truncated preview because the reviewed diff is incomplete. Re-run the preview with a narrower scope before calling workspace_fork_apply.");
         }
 
+        EnsurePreviewDocumentPathsReplayable(entry.Value.OriginalSolution, entry.Value.ModifiedSolution);
+
         return new ValidatedPreview(
             entry.Value.OriginalSolution,
             entry.Value.ModifiedSolution);
@@ -852,22 +854,24 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         string forkRoot,
         CancellationToken ct)
     {
+        EnsurePreviewDocumentPathsReplayable(originalSolution, modifiedSolution);
         var changes = modifiedSolution.GetChanges(originalSolution);
         foreach (var projectChange in changes.GetProjectChanges())
         {
             foreach (var documentId in projectChange.GetChangedDocuments().Concat(projectChange.GetAddedDocuments()))
             {
                 var doc = modifiedSolution.GetDocument(documentId);
-                if (doc?.FilePath is null || !File.Exists(doc.FilePath))
+                var docPath = RequireReplayDocumentPath(doc);
+                if (!File.Exists(docPath))
                 {
                     continue;
                 }
 
-                var bytes = await File.ReadAllBytesAsync(doc.FilePath, ct).ConfigureAwait(false);
+                var bytes = await File.ReadAllBytesAsync(docPath, ct).ConfigureAwait(false);
                 if (!SourceFileEncoding.IsLosslessUnicode(bytes))
                 {
                     throw new PublicInvalidOperationException(
-                        $"Cannot replay preview into fork: '{doc.FilePath}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
+                        $"Cannot replay preview into fork: '{docPath}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
                 }
             }
         }
@@ -901,12 +905,9 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
             foreach (var documentId in projectChange.GetRemovedDocuments())
             {
                 var document = originalSolution.GetDocument(documentId);
-                if (document?.FilePath is null)
-                {
-                    continue;
-                }
+                var filePath = RequireReplayDocumentPath(document);
 
-                var forkFilePath = MapSourcePathToFork(document.FilePath, sourceRoot, forkRoot);
+                var forkFilePath = MapSourcePathToFork(filePath, sourceRoot, forkRoot);
                 if (File.Exists(forkFilePath))
                 {
                     File.Delete(forkFilePath);
@@ -919,6 +920,59 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         return appliedFiles.Distinct(FileSystemPath.Comparer).ToArray();
     }
 
+    private static void EnsurePreviewDocumentPathsReplayable(
+        Solution originalSolution,
+        Solution modifiedSolution)
+    {
+        var changes = modifiedSolution.GetChanges(originalSolution);
+
+        foreach (var addedProject in changes.GetAddedProjects())
+        {
+            foreach (var document in addedProject.Documents)
+            {
+                RequireReplayDocumentPath(document);
+            }
+        }
+
+        foreach (var removedProject in changes.GetRemovedProjects())
+        {
+            foreach (var document in removedProject.Documents)
+            {
+                RequireReplayDocumentPath(document);
+            }
+        }
+
+        foreach (var projectChange in changes.GetProjectChanges())
+        {
+            foreach (var documentId in projectChange.GetAddedDocuments())
+            {
+                RequireReplayDocumentPath(modifiedSolution.GetDocument(documentId));
+            }
+
+            foreach (var documentId in projectChange.GetChangedDocuments())
+            {
+                RequireReplayDocumentPath(originalSolution.GetDocument(documentId));
+                RequireReplayDocumentPath(modifiedSolution.GetDocument(documentId));
+            }
+
+            foreach (var documentId in projectChange.GetRemovedDocuments())
+            {
+                RequireReplayDocumentPath(originalSolution.GetDocument(documentId));
+            }
+        }
+    }
+
+    private static string RequireReplayDocumentPath(Document? document)
+    {
+        if (document is null || string.IsNullOrWhiteSpace(document.FilePath))
+        {
+            throw new PublicInvalidOperationException(
+                "Cannot replay preview into fork because a reviewed document has no file path.");
+        }
+
+        return document.FilePath;
+    }
+
     private static async Task WriteModifiedDocumentAsync(
         Solution modifiedSolution,
         DocumentId documentId,
@@ -928,13 +982,10 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         CancellationToken ct)
     {
         var document = modifiedSolution.GetDocument(documentId);
-        if (document?.FilePath is null)
-        {
-            return;
-        }
+        var filePath = RequireReplayDocumentPath(document);
 
-        var forkFilePath = MapSourcePathToFork(document.FilePath, sourceRoot, forkRoot);
-        var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+        var forkFilePath = MapSourcePathToFork(filePath, sourceRoot, forkRoot);
+        var text = await document!.GetTextAsync(ct).ConfigureAwait(false);
         var directory = Path.GetDirectoryName(forkFilePath);
         if (!string.IsNullOrWhiteSpace(directory))
         {
