@@ -759,6 +759,38 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Single_Targeted_Target_With_Incompatible_Framework()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        SetTargetFramework(workspace, "SampleLib", "net8.0");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace, "namespace Old;\n\npublic class Selected { }\n",
+            "namespace Consumers;\n\npublic static class Uses { public static object Make() => new Old.Selected(); }\n",
+            addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+            workspace.WorkspaceId, sourcePath, "Selected", workspace.GetPath("AnimalsShared", "AnimalsShared.csproj"), null,
+            CancellationToken.None, preserveNamespace: true));
+
+        StringAssert.Contains(ex.Message, "none of its target frameworks is known to be compatible");
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Single_Targeted_Dependency_With_Incompatible_Framework()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net8.0");
+        AddOwnerProject(workspace, "Common", "namespace Common;\n\npublic class Thing { }\n");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Thing? Value; }\n", UnrelatedConsumer, addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "none of its target frameworks is known to be compatible");
+    }
+
+    [TestMethod]
     public async Task Move_Type_To_Project_Preview_References_The_Compatible_Head_Of_A_Multi_Targeted_Dependency()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();

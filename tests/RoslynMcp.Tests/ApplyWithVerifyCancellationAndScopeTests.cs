@@ -281,6 +281,57 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
             "A zero-project diff must fall back to a full-solution compile (null filter).");
     }
 
+    [TestMethod]
+    public async Task CompileCheck_SingleTouchedProjectWithLinkedOwner_UsesNullFilter()
+    {
+        var (original, modified) = BuildLinkedOwnerSolution();
+        var compile = new FakeCompileCheck();
+        var previewStore = new FakePreviewStore("ws", original, modified);
+        var service = CreateService(compile, new FakeUndo(), previewStore);
+
+        var outcome = await service.ApplyWithVerifyAsync(
+            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+
+        Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
+        Assert.AreEqual(2, compile.RecordedFilters.Count);
+        Assert.IsTrue(compile.RecordedFilters.All(f => f is null),
+            $"A change to a physically linked file owned by multiple projects must fall back to a full-solution compile (null filter). Got: [{string.Join(", ", compile.RecordedFilters.Select(f => f ?? "null"))}]");
+    }
+
+    [TestMethod]
+    public async Task CompileCheck_SingleTouchedProjectWithDirectDependent_UsesNullFilter()
+    {
+        var (original, modified) = BuildDependentChainSolution("ProjA", "ProjB");
+        var compile = new FakeCompileCheck();
+        var previewStore = new FakePreviewStore("ws", original, modified);
+        var service = CreateService(compile, new FakeUndo(), previewStore);
+
+        var outcome = await service.ApplyWithVerifyAsync(
+            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+
+        Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
+        Assert.AreEqual(2, compile.RecordedFilters.Count);
+        Assert.IsTrue(compile.RecordedFilters.All(f => f is null),
+            $"A change to a project with a direct dependent must fall back to a full-solution compile (null filter). Got: [{string.Join(", ", compile.RecordedFilters.Select(f => f ?? "null"))}]");
+    }
+
+    [TestMethod]
+    public async Task CompileCheck_SingleTouchedProjectWithTransitiveDependent_UsesNullFilter()
+    {
+        var (original, modified) = BuildDependentChainSolution("ProjA", "ProjB", "ProjC");
+        var compile = new FakeCompileCheck();
+        var previewStore = new FakePreviewStore("ws", original, modified);
+        var service = CreateService(compile, new FakeUndo(), previewStore);
+
+        var outcome = await service.ApplyWithVerifyAsync(
+            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+
+        Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
+        Assert.AreEqual(2, compile.RecordedFilters.Count);
+        Assert.IsTrue(compile.RecordedFilters.All(f => f is null),
+            $"A change to a project with a transitive dependent must fall back to a full-solution compile (null filter). Got: [{string.Join(", ", compile.RecordedFilters.Select(f => f ?? "null"))}]");
+    }
+
     // ── Complete-diagnostic-baseline (regression sorting past the default page) ──
 
     [TestMethod]
@@ -364,6 +415,63 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         }
 
         return (solution, modified, solution);
+    }
+
+    private static (Solution Original, Solution Modified) BuildLinkedOwnerSolution()
+    {
+        using var ws = new AdhocWorkspace();
+        var projAId = ProjectId.CreateNewId();
+        var projBId = ProjectId.CreateNewId();
+        var docAId = DocumentId.CreateNewId(projAId);
+        var docBId = DocumentId.CreateNewId(projBId);
+        var sharedPath = Path.Combine(Path.GetTempPath(), $"apply-verify-shared-{Guid.NewGuid():N}.cs");
+
+        var solution = ws.CurrentSolution
+            .AddProject(projAId, "ProjA", "ProjA", LanguageNames.CSharp)
+            .AddDocument(DocumentInfo.Create(
+                docAId,
+                "Shared.cs",
+                loader: TextLoader.From(TextAndVersion.Create(SourceText.From("class Shared { }"), VersionStamp.Create())),
+                filePath: sharedPath))
+            .AddProject(projBId, "ProjB", "ProjB", LanguageNames.CSharp)
+            .AddDocument(DocumentInfo.Create(
+                docBId,
+                "Shared.cs",
+                loader: TextLoader.From(TextAndVersion.Create(SourceText.From("class Shared { }"), VersionStamp.Create())),
+                filePath: sharedPath));
+
+        var modified = solution.WithDocumentText(docAId, SourceText.From("class Shared { int x; }"));
+        return (solution, modified);
+    }
+
+    private static (Solution Original, Solution Modified) BuildDependentChainSolution(params string[] chainFromRootToLeaf)
+    {
+        using var ws = new AdhocWorkspace();
+        var solution = ws.CurrentSolution;
+        ProjectId? previousId = null;
+        DocumentId? rootDocId = null;
+
+        foreach (var name in chainFromRootToLeaf)
+        {
+            var pid = ProjectId.CreateNewId();
+            var did = DocumentId.CreateNewId(pid);
+            solution = solution
+                .AddProject(pid, name, name, LanguageNames.CSharp)
+                .AddDocument(did, $"{name}.cs", $"class {name} {{ }}");
+            if (previousId is not null)
+            {
+                solution = solution.AddProjectReference(pid, new ProjectReference(previousId));
+            }
+            else
+            {
+                rootDocId = did;
+            }
+
+            previousId = pid;
+        }
+
+        var modified = solution.WithDocumentText(rootDocId!, SourceText.From("class RootChanged { int x; }"));
+        return (solution, modified);
     }
 
     // ── fakes ──

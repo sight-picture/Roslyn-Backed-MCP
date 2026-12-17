@@ -264,24 +264,10 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // from its name.
 
         // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
-        var interfaceFolders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, interfaceFilePath);
-        var interfaceDocumentId = DocumentId.CreateNewId(targetProject.Id);
-        var updatedSolution = solution.AddDocument(
-            interfaceDocumentId,
-            resolvedInterfaceName + ".cs",
-            SourceText.From(interfaceRoot.ToFullString()),
-            folders: interfaceFolders,
-            filePath: interfaceFilePath);
-
-        if (isCrossProject)
-        {
-            updatedSolution = EnsureProjectReference(updatedSolution, sourceDocument.Project.Id, targetProject.Id);
-            updatedSolution = await EnsureSignatureReferencesAsync(
-                updatedSolution, sourceDocument.Project.Id, targetProject.Id, projector.ReferencedTypes, ct).ConfigureAwait(false);
-        }
-
-        return await ApplyGeneratedInterfaceAsync(
-            updatedSolution, nullableProjection, interfaceDocumentId, interfaceRoot, sourceDocument, typeDeclaration, ct).ConfigureAwait(false);
+        var (finished, _, afterRepin) = await AddGeneratedInterfaceAndReferencesAsync(
+            solution, sourceDocument, targetProject, typeDeclaration, resolvedInterfaceName,
+            interfaceFilePath, interfaceRoot, nullableProjection, projector.ReferencedTypes, ct).ConfigureAwait(false);
+        return (finished, afterRepin);
     }
 
     public async Task<RefactoringPreviewDto> PreviewDependencyInversionAsync(
@@ -370,7 +356,10 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             // EnsureProjectReference preserves an existing edge and makes an alias-only edge
             // globally visible for the generated interface spelling.
             var consumerProject = document.Project;
-            var withReference = EnsureProjectReference(updatedSolution, consumerProject.Id, interfaceProjectId);
+            var interfaceProject = updatedSolution.GetProject(interfaceProjectId)!;
+            var withReference = SameProjectFile(consumerProject, interfaceProject)
+                ? updatedSolution
+                : EnsureProjectReference(updatedSolution, consumerProject.Id, CompatibleHead(consumerProject, interfaceProject));
             if (!ReferenceEquals(withReference, updatedSolution))
             {
                 updatedSolution = withReference;
@@ -413,21 +402,19 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     private static Project[] Heads(Project project) =>
         [project, .. project.Solution.Projects.Where(other => other.Id != project.Id && SameProjectFile(other, project))];
 
-    private static bool SameProjectFile(Project left, Project right) =>
+    internal static bool SameProjectFile(Project left, Project right) =>
         left.Id == right.Id || left.FilePath is not null && FileSystemPath.Comparer.Equals(left.FilePath, right.FilePath);
 
     /// <summary>
     /// The compilation head of <paramref name="dependency"/>'s project file that <paramref name="referencing"/> builds
     /// against: the one it already references, else the nearest framework-compatible one.
     /// </summary>
-    private static ProjectId CompatibleHead(Project referencing, Project dependency)
+    internal static ProjectId CompatibleHead(Project referencing, Project dependency)
     {
-        var heads = Heads(dependency);
-        if (heads.Length == 1)
-            return dependency.Id;
         if (MovedTypeProjectionGate.ReferencedHead(referencing, dependency) is { } referenced)
             return referenced;
 
+        var heads = Heads(dependency);
         var framework = TargetFrameworkOf(referencing);
         var compatible = heads
             .Select(head => (head.Id, Framework: TargetFrameworkOf(head)))
@@ -1009,24 +996,73 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // the base list is spelled, so it binds to the generated symbol.
 
         // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
-        var diInterfaceFolders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, interfaceFilePath);
-        var interfaceDocumentId = DocumentId.CreateNewId(targetProject.Id);
+        return await AddGeneratedInterfaceAndReferencesAsync(
+            solution, sourceDocument, targetProject, typeDeclaration, interfaceName,
+            interfaceFilePath, interfaceRoot, nullableProjection, projector.ReferencedTypes, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<(Solution Solution, DocumentId InterfaceDocumentId, Solution AfterRepin)> AddGeneratedInterfaceAndReferencesAsync(
+        Solution solution,
+        Document sourceDocument,
+        Project targetProject,
+        TypeDeclarationSyntax typeDeclaration,
+        string resolvedInterfaceName,
+        string interfaceFilePath,
+        CompilationUnitSyntax interfaceRoot,
+        InterfaceNullableProjection nullableProjection,
+        IReadOnlyCollection<ITypeSymbol> referencedTypes,
+        CancellationToken ct)
+    {
+        var isCrossProject = !SameProjectFile(sourceDocument.Project, targetProject);
+        var targetHeads = Heads(targetProject);
+        var receivingHeadId = isCrossProject
+            ? CompatibleHead(sourceDocument.Project, targetProject)
+            : targetProject.Id;
+        var interfaceFolders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, interfaceFilePath);
+        var interfaceDocumentId = DocumentId.CreateNewId(receivingHeadId);
         var updatedSolution = solution.AddDocument(
             interfaceDocumentId,
-            interfaceName + ".cs",
+            resolvedInterfaceName + ".cs",
             SourceText.From(interfaceRoot.ToFullString()),
-            folders: diInterfaceFolders,
+            folders: interfaceFolders,
             filePath: interfaceFilePath);
 
         if (isCrossProject)
         {
-            updatedSolution = EnsureProjectReference(updatedSolution, sourceDocument.Project.Id, targetProject.Id);
-            updatedSolution = await EnsureSignatureReferencesAsync(
-                updatedSolution, sourceDocument.Project.Id, targetProject.Id, projector.ReferencedTypes, ct).ConfigureAwait(false);
+            updatedSolution = EnsureProjectReference(updatedSolution, sourceDocument.Project.Id, receivingHeadId);
+            foreach (var head in targetHeads)
+            {
+                updatedSolution = await EnsureSignatureReferencesAsync(
+                    updatedSolution, sourceDocument.Project.Id, head.Id, referencedTypes, ct).ConfigureAwait(false);
+            }
         }
 
         var (finished, afterRepin) = await ApplyGeneratedInterfaceAsync(
             updatedSolution, nullableProjection, interfaceDocumentId, interfaceRoot, sourceDocument, typeDeclaration, ct).ConfigureAwait(false);
+
+        if (targetHeads.Length > 1)
+        {
+            var interfaceText = await finished.GetDocument(interfaceDocumentId)!.GetTextAsync(ct).ConfigureAwait(false);
+            foreach (var head in targetHeads)
+            {
+                if (head.Id == receivingHeadId)
+                    continue;
+                var headDocId = DocumentId.CreateNewId(head.Id);
+                finished = finished.AddDocument(
+                    headDocId,
+                    resolvedInterfaceName + ".cs",
+                    interfaceText,
+                    folders: interfaceFolders,
+                    filePath: interfaceFilePath);
+                afterRepin = afterRepin.AddDocument(
+                    headDocId,
+                    resolvedInterfaceName + ".cs",
+                    interfaceText,
+                    folders: interfaceFolders,
+                    filePath: interfaceFilePath);
+            }
+        }
+
         return (finished, interfaceDocumentId, afterRepin);
     }
 

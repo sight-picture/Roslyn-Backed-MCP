@@ -23,8 +23,12 @@ internal static class InterfaceLinkedDocumentReconciler
             .Select(pending.GetDocument)
             .Where(document => document?.Name == interfaceName + ".cs")
             .ToArray();
-        if (documents.Length != 1)
+        if (documents.Length == 0 ||
+            documents.Skip(1).Any(document => !CrossProjectRefactoringService.SameProjectFile(document!.Project, documents[0]!.Project)))
+        {
             throw InvalidOperationErrors.Internal($"Generated interface '{interfaceName}' has no unique project identity.");
+        }
+
         return documents[0]!.Project.Id;
     }
 
@@ -91,11 +95,16 @@ internal static class InterfaceLinkedDocumentReconciler
                 $"written to the shared file. {remedy}");
         }
 
+        var interfaceProject = pending.GetProject(interfaceProjectId)
+            ?? throw InvalidOperationErrors.Internal("Generated interface project is unavailable.");
         foreach (var document in linked)
         {
             pending = pending.WithDocumentText(document.Id, candidates[0]);
-            if (document.Project.Id != interfaceProjectId)
-                pending = CrossProjectRefactoringService.EnsureProjectReference(pending, document.Project.Id, interfaceProjectId);
+            if (!CrossProjectRefactoringService.SameProjectFile(document.Project, interfaceProject))
+            {
+                var compatibleHead = CrossProjectRefactoringService.CompatibleHead(document.Project, interfaceProject);
+                pending = CrossProjectRefactoringService.EnsureProjectReference(pending, document.Project.Id, compatibleHead);
+            }
         }
 
         return pending;
