@@ -505,4 +505,381 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             WorkspaceManager.Close(loadResult.WorkspaceId);
         }
     }
+
+    [TestMethod]
+    [DataRow(
+        "await System.Threading.Tasks.Task.Delay(1);\nSystem.Console.WriteLine(x);",
+        1, 1, "async Task Extracted(", "await Extracted(")]
+    [DataRow(
+        "var v = await System.Threading.Tasks.Task.FromResult(x + 1);\nSystem.Console.WriteLine(v);",
+        1, 1, "async Task<int> Extracted(", "var v = await Extracted(x);")]
+    public async Task ExtractMethod_AwaitExpression_WithoutTasksUsing_EmitsAsyncTaskAndAwaitedCall(
+        string body, int firstBodyLine, int lastBodyLine,
+        string expectedSignatureFragment, string expectedCallFragment)
+    {
+        var bodyLines = body.Split('\n').Select(line => "        " + line).ToList();
+        var lines = new List<string>
+        {
+            "namespace SampleLib;",
+            "",
+            "public class AsyncExtractProbe",
+            "{",
+            "    public async System.Threading.Tasks.Task RunAsync(int x)",
+            "    {",
+        };
+        lines.AddRange(bodyLines);
+        lines.Add("    }");
+        lines.Add("}");
+        lines.Add("");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "AsyncExtractProbe.cs",
+            string.Join('\n', lines),
+            startLine: 6 + firstBodyLine,
+            startColumn: 9,
+            endLine: 6 + lastBodyLine,
+            endColumn: bodyLines[lastBodyLine - 1].Length + 1,
+            "Extracted");
+
+        StringAssert.Contains(diff, expectedSignatureFragment, $"Expected '{expectedSignatureFragment}'. Diff:\n{diff}");
+        StringAssert.Contains(diff, expectedCallFragment, $"Expected '{expectedCallFragment}'. Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success,
+            $"Extracted async method must compile. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    [DataRow(
+        "await foreach (var item in items)\n{\n    System.Console.WriteLine(item);\n}",
+        1, 4, "async Task Extracted(")]
+    [DataRow(
+        "await using var d = new AsyncDisposableProbe();\nSystem.Console.WriteLine(d);",
+        1, 1, "async Task<AsyncDisposableProbe> Extracted(")]
+    [DataRow(
+        "await using (var d = new AsyncDisposableProbe())\n{\n    System.Console.WriteLine(d);\n}",
+        1, 4, "async Task Extracted(")]
+    public async Task ExtractMethod_AwaitForeachAndAwaitUsing_EmitsAsyncTask(
+        string body, int firstBodyLine, int lastBodyLine, string expectedSignature)
+    {
+        var bodyLines = body.Split('\n').Select(line => "        " + line).ToList();
+        var source = string.Join('\n',
+            new[]
+            {
+                "using System;",
+                "using System.Collections.Generic;",
+                "using System.Threading.Tasks;",
+                "namespace SampleLib;",
+                "",
+                "public sealed class AsyncDisposableProbe : IAsyncDisposable",
+                "{",
+                "    public ValueTask DisposeAsync() => ValueTask.CompletedTask;",
+                "}",
+                "",
+                "public class AsyncStatementProbe",
+                "{",
+                "    public async Task RunAsync(IAsyncEnumerable<int> items)",
+                "    {",
+            }.Concat(bodyLines).Concat(new[]
+            {
+                "    }",
+                "}",
+                "",
+            }));
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "AsyncStatementProbe.cs",
+            source,
+            startLine: 14 + firstBodyLine,
+            startColumn: 9,
+            endLine: 14 + lastBodyLine,
+            endColumn: bodyLines[lastBodyLine - 1].Length + 1,
+            "Extracted");
+
+        StringAssert.Contains(diff, expectedSignature, $"Expected '{expectedSignature}'. Diff:\n{diff}");
+        StringAssert.Contains(diff, "await Extracted(", $"Expected awaited call site. Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success,
+            $"Extracted await foreach/using must compile. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_AwaitOnlyInNestedLambdaAndLocalFunction_StaysSync()
+    {
+        var source = string.Join('\n',
+            "using System;",
+            "using System.Threading.Tasks;",
+            "namespace SampleLib;",
+            "",
+            "public class NestedAsyncProbe",
+            "{",
+            "    public void Run()",
+            "    {",
+            "        Func<Task> fn = async () => await Task.CompletedTask;",
+            "        async Task LocalAsync() { await Task.CompletedTask; }",
+            "        _ = LocalAsync();",
+            "        _ = fn;",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "NestedAsyncProbe.cs",
+            source,
+            startLine: 9,
+            startColumn: 9,
+            endLine: 11,
+            endColumn: 26,
+            "BuildCallbacks");
+
+        Assert.IsFalse(diff.Contains("async Task BuildCallbacks", StringComparison.Ordinal),
+            $"Nested lambda/local function await must not make extracted method async. Diff:\n{diff}");
+        Assert.IsFalse(diff.Contains("await BuildCallbacks", StringComparison.Ordinal),
+            $"Sync extracted method must not be awaited at call site. Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success,
+            $"Extracted sync method with nested async must compile. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    [DataRow(false, "s.X = 42;", "s = Extracted(s);")]
+    [DataRow(false, "s.Mutate();", "s = Extracted(s);")]
+    [DataRow(true, "await System.Threading.Tasks.Task.Yield();\ns.X = 42;", "s = await Extracted(s);")]
+    [DataRow(true, "await System.Threading.Tasks.Task.Yield();\ns.Mutate();", "s = await Extracted(s);")]
+    public async Task ExtractMethod_StructLocalMutatedInPlace_PreservesMutationAndCompiles(
+        bool isAsync, string mutationBody, string expectedCallSite)
+    {
+        var mutationLines = mutationBody.Split('\n').Select(line => "        " + line).ToList();
+        var methodHeader = isAsync
+            ? "    public async System.Threading.Tasks.Task<int> RunAsync()"
+            : "    public int Run()";
+        var source = string.Join('\n',
+            new[]
+            {
+                "namespace SampleLib;",
+                "",
+                "public struct CounterStruct",
+                "{",
+                "    public int X;",
+                "    public int Y;",
+                "    public void Mutate() { X += 10; }",
+                "}",
+                "",
+                "public class StructMutationProbe",
+                "{",
+                methodHeader,
+                "    {",
+                "        var s = new CounterStruct { X = 1, Y = 99 };",
+            }.Concat(mutationLines).Concat(new[]
+            {
+                "        return s.X + s.Y;",
+                "    }",
+                "}",
+                "",
+            }));
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "StructMutationProbe.cs",
+            source,
+            startLine: 15,
+            startColumn: 9,
+            endLine: 14 + mutationLines.Count,
+            endColumn: mutationLines[^1].Length + 1,
+            "Extracted");
+
+        StringAssert.Contains(diff, "return s;", $"Extracted method must return mutated struct. Diff:\n{diff}");
+        StringAssert.Contains(diff, expectedCallSite, $"Expected '{expectedCallSite}'. Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success,
+            $"Extracted struct mutation must compile. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_SameNamedTypesAcrossNamespaces_InsertsIntoSelectionType()
+    {
+        var source = string.Join('\n',
+            "namespace SampleLib.First",
+            "{",
+            "    public class Box",
+            "    {",
+            "        public int FirstOnly => 1;",
+            "    }",
+            "}",
+            "",
+            "namespace SampleLib.Second",
+            "{",
+            "    public class Box",
+            "    {",
+            "        private readonly int _secondOnly = 2;",
+            "        public int Run()",
+            "        {",
+            "            var value = _secondOnly + 3;",
+            "            return value;",
+            "        }",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "SameNameNamespaceProbe.cs",
+            source,
+            startLine: 16,
+            startColumn: 13,
+            endLine: 16,
+            endColumn: 41,
+            "ComputeValue");
+
+        Assert.IsTrue(compileResult.Success,
+            $"Method must be inserted into SampleLib.Second.Box so _secondOnly resolves. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_SameNamedTypesDifferentGenericArity_InsertsIntoSelectionType()
+    {
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            "public class Box<T>",
+            "{",
+            "    public int GenericOnly => 1;",
+            "}",
+            "",
+            "public class Box",
+            "{",
+            "    private readonly int _nonGenericOnly = 2;",
+            "    public int Run()",
+            "    {",
+            "        var value = _nonGenericOnly + 3;",
+            "        return value;",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "SameNameGenericProbe.cs",
+            source,
+            startLine: 13,
+            startColumn: 9,
+            endLine: 13,
+            endColumn: 41,
+            "ComputeValue");
+
+        Assert.IsTrue(compileResult.Success,
+            $"Method must be inserted into non-generic Box so _nonGenericOnly resolves. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_NestedSameNamedType_InsertsIntoInnerSelectionType()
+    {
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            "public class Box",
+            "{",
+            "    public int TopLevelOnly => 1;",
+            "}",
+            "",
+            "public class Outer",
+            "{",
+            "    public class Box",
+            "    {",
+            "        private readonly int _innerOnly = 2;",
+            "        public int Run()",
+            "        {",
+            "            var value = _innerOnly + 3;",
+            "            return value;",
+            "        }",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "SameNameNestedProbe.cs",
+            source,
+            startLine: 15,
+            startColumn: 13,
+            endLine: 15,
+            endColumn: 40,
+            "ComputeValue");
+
+        Assert.IsTrue(compileResult.Success,
+            $"Method must be inserted into Outer.Box so _innerOnly resolves. Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_AsyncReturningRefStruct_ReturnsGuidanceMessageEmptyEnvelope()
+    {
+        var source = string.Join('\n',
+            "using System;",
+            "using System.Threading.Tasks;",
+            "namespace SampleLib;",
+            "",
+            "public class AsyncRefStructProbe",
+            "{",
+            "    public async Task RunAsync()",
+            "    {",
+            "        await Task.Yield();",
+            "        Span<int> span = stackalloc int[1];",
+            "        _ = span.Length;",
+            "    }",
+            "}",
+            "");
+
+        var solutionPath = CreateSampleSolutionCopy();
+        var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", "AsyncRefStructProbe.cs");
+        await File.WriteAllTextAsync(fixturePath, source);
+
+        var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
+        try
+        {
+            var preview = await ExtractMethodService.PreviewExtractMethodAsync(
+                loadResult.WorkspaceId, fixturePath,
+                startLine: 9, startColumn: 9,
+                endLine: 10, endColumn: 43,
+                "Extracted", CancellationToken.None);
+
+            Assert.AreEqual(string.Empty, preview.PreviewToken);
+            Assert.AreEqual(0, preview.Changes.Count);
+            Assert.IsNotNull(preview.GuidanceMessage);
+            StringAssert.Contains(preview.GuidanceMessage, "ref struct");
+        }
+        finally
+        {
+            WorkspaceManager.Close(loadResult.WorkspaceId);
+        }
+    }
+
+    private async Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
+        string fileName,
+        string source,
+        int startLine,
+        int startColumn,
+        int endLine,
+        int endColumn,
+        string methodName)
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", fileName);
+        await File.WriteAllTextAsync(fixturePath, source);
+
+        var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
+        try
+        {
+            var preview = await ExtractMethodService.PreviewExtractMethodAsync(
+                loadResult.WorkspaceId, fixturePath,
+                startLine, startColumn, endLine, endColumn,
+                methodName, CancellationToken.None);
+            var diff = preview.Changes.Single().UnifiedDiff;
+
+            var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                preview.PreviewToken, "test_apply", CancellationToken.None);
+            Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+
+            var compileResult = await CompileCheckService.CheckAsync(
+                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+            return (diff, compileResult);
+        }
+        finally
+        {
+            WorkspaceManager.Close(loadResult.WorkspaceId);
+        }
+    }
+
+    private static string FormatDiagnostics(CompileCheckDto compileResult)
+        => string.Join("; ", compileResult.Diagnostics?.Select(d => $"{d.Id}: {d.Message}") ?? []);
 }

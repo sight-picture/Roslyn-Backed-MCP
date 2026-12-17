@@ -172,4 +172,77 @@ internal static class TriviaNormalizationHelper
         }
         return rebuilt is null ? null : SyntaxFactory.TriviaList(rebuilt);
     }
+
+    /// <summary>
+    /// Removes unused <see cref="UsingDirectiveSyntax"/> nodes while preserving any preprocessor
+    /// directives (including disabled <c>#if ... #endif</c> blocks) attached to their trivia, then
+    /// normalizes leading trivia and blank lines in the using block.
+    /// </summary>
+    public static SyntaxNode RemoveUnusedUsings(SyntaxNode root, IReadOnlyCollection<UsingDirectiveSyntax> unusedUsings)
+    {
+        if (unusedUsings.Count == 0)
+        {
+            return root;
+        }
+
+        var withDirectives = new List<UsingDirectiveSyntax>();
+        var withoutDirectives = new List<UsingDirectiveSyntax>();
+        foreach (var usingDirective in unusedUsings)
+        {
+            if (HasDirectiveTrivia(usingDirective))
+            {
+                withDirectives.Add(usingDirective);
+            }
+            else
+            {
+                withoutDirectives.Add(usingDirective);
+            }
+        }
+
+        if (withDirectives.Count == 0)
+        {
+            root = root.RemoveNodes(withoutDirectives, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
+        }
+        else if (withoutDirectives.Count == 0)
+        {
+            root = root.RemoveNodes(withDirectives, SyntaxRemoveOptions.KeepExteriorTrivia) ?? root;
+        }
+        else
+        {
+            // Remove plain unused usings first so Pass 2 transfers directive trivia only onto
+            // a surviving token, never onto a node that Pass 1 would strip with KeepNoTrivia.
+            root = root.TrackNodes(unusedUsings);
+
+            var trackedWithoutDirectives = withoutDirectives
+                .Select(n => root.GetCurrentNode(n))
+                .OfType<UsingDirectiveSyntax>()
+                .ToList();
+            if (trackedWithoutDirectives.Count > 0)
+            {
+                root = root.RemoveNodes(trackedWithoutDirectives, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
+            }
+
+            var trackedWithDirectives = withDirectives
+                .Select(n => root.GetCurrentNode(n))
+                .OfType<UsingDirectiveSyntax>()
+                .ToList();
+            if (trackedWithDirectives.Count > 0)
+            {
+                root = root.RemoveNodes(trackedWithDirectives, SyntaxRemoveOptions.KeepExteriorTrivia) ?? root;
+            }
+        }
+
+        if (root is CompilationUnitSyntax cu)
+        {
+            cu = NormalizeLeadingTrivia(cu);
+            cu = CollapseBlankLinesInUsingBlock(cu);
+            root = cu;
+        }
+
+        return root;
+    }
+
+    private static bool HasDirectiveTrivia(UsingDirectiveSyntax usingDirective) =>
+        usingDirective.GetLeadingTrivia().Any(t => t.IsDirective)
+        || usingDirective.GetTrailingTrivia().Any(t => t.IsDirective);
 }

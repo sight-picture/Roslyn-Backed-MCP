@@ -1857,4 +1857,74 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
             ? Path.Combine(root, "Interfaces") : root, result);
     }
 
+    [TestMethod]
+    public async Task Move_Type_To_Project_Refuses_Removing_Linked_File_Included_Via_Import()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+
+        var sharedCodeDir = Path.Combine(workspace.RootPath, "SharedCode");
+        Directory.CreateDirectory(sharedCodeDir);
+        var importedFilePath = Path.Combine(sharedCodeDir, "ImportedType.cs");
+        await File.WriteAllTextAsync(importedFilePath, "namespace SampleLib;\n\npublic sealed class ImportedType { }\n");
+
+        var propsDir = Path.Combine(workspace.RootPath, "SharedProps");
+        Directory.CreateDirectory(propsDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(propsDir, "SharedItems.props"),
+            "<Project>\n  <ItemGroup>\n    <Compile Include=\"..\\SharedCode\\ImportedType.cs\" />\n  </ItemGroup>\n</Project>\n");
+
+        var sourceProjectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var projectXml = XDocument.Load(sourceProjectPath);
+        projectXml.Root!.Add(new XElement("Import", new XAttribute("Project", "..\\SharedProps\\SharedItems.props")));
+        projectXml.Save(sourceProjectPath);
+
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+                workspace.WorkspaceId,
+                importedFilePath,
+                "ImportedType",
+                "AnimalsShared",
+                null,
+                CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "ImportedType.cs");
+        Assert.IsTrue(File.Exists(importedFilePath));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Refuses_Removing_File_Included_Via_Property()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+
+        var sharedCodeDir = Path.Combine(workspace.RootPath, "SharedCode");
+        Directory.CreateDirectory(sharedCodeDir);
+        var propertyFilePath = Path.Combine(sharedCodeDir, "PropertyType.cs");
+        await File.WriteAllTextAsync(propertyFilePath, "namespace SampleLib;\n\npublic sealed class PropertyType { }\n");
+
+        var sourceProjectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var projectXml = XDocument.Load(sourceProjectPath);
+        projectXml.Root!.Add(
+            new XElement("PropertyGroup", new XElement("SharedTypeFile", "..\\SharedCode\\PropertyType.cs")),
+            new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "$(SharedTypeFile)"))));
+        projectXml.Save(sourceProjectPath);
+
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
+                workspace.WorkspaceId,
+                propertyFilePath,
+                "PropertyType",
+                "AnimalsShared",
+                null,
+                CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "PropertyType.cs");
+        Assert.IsTrue(File.Exists(propertyFilePath));
+    }
+
 }
