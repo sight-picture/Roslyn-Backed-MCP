@@ -44,6 +44,39 @@ internal static class MsBuildMetadataHelper
         return EvaluatePropertiesCore(projectFilePath, globalProperties, shared, propertyNames);
     }
 
+    internal readonly record struct EvaluatedBuildItem(
+        string Include,
+        string Version,
+        string VersionOverride,
+        bool IsImplicitlyDefined);
+
+    internal sealed record EvaluatedProjectMetadata(
+        IReadOnlyDictionary<string, string> Properties,
+        ImmutableArray<EvaluatedBuildItem> PackageReferences,
+        ImmutableArray<EvaluatedBuildItem> PackageVersions);
+
+    internal static EvaluatedProjectMetadata EvaluateProjectMetadata(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        SharedEvaluation? shared,
+        params string[] propertyNames)
+    {
+        MsBuildInitializer.EnsureInitialized();
+        return EvaluateProjectMetadataCore(projectFilePath, globalProperties, shared, propertyNames);
+    }
+
+    internal static EvaluatedProjectMetadata EvaluateProjectMetadataForTargetFramework(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> baseGlobalProperties,
+        string targetFramework,
+        SharedEvaluation? shared,
+        params string[] propertyNames)
+    {
+        MsBuildInitializer.EnsureInitialized();
+        return EvaluateProjectMetadataForTargetFrameworkCore(
+            projectFilePath, baseGlobalProperties, targetFramework, shared, propertyNames);
+    }
+
     /// <summary>Evaluates one MSBuild property expression in an empty in-memory project.</summary>
     internal static string EvaluateExpression(string expression)
     {
@@ -117,6 +150,110 @@ internal static class MsBuildMetadataHelper
     {
         var evaluated = projectCollection.LoadProject(projectFilePath);
         return propertyNames.Select(evaluated.GetPropertyValue).ToArray();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvaluatedProjectMetadata EvaluateProjectMetadataCore(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        SharedEvaluation? shared,
+        string[] propertyNames)
+    {
+        if (shared is not null)
+        {
+            if (!shared.Owns(globalProperties))
+            {
+                shared.RecordMiss();
+            }
+            else
+            {
+                return shared.ReadMetadata(projectFilePath, globalProperties, propertyNames);
+            }
+        }
+
+        using var projectCollection = new ProjectCollection(new Dictionary<string, string>(globalProperties));
+        try
+        {
+            var evaluated = projectCollection.LoadProject(projectFilePath);
+            return ExtractProjectMetadata(evaluated, propertyNames);
+        }
+        catch (InvalidProjectFileException ex)
+        {
+            throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+        }
+        finally
+        {
+            projectCollection.UnloadAllProjects();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvaluatedProjectMetadata EvaluateProjectMetadataForTargetFrameworkCore(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> baseGlobalProperties,
+        string targetFramework,
+        SharedEvaluation? shared,
+        string[] propertyNames)
+    {
+        var tfmGlobals = new Dictionary<string, string>(baseGlobalProperties, StringComparer.Ordinal)
+        {
+            ["TargetFramework"] = targetFramework,
+        };
+
+        if (shared is not null)
+        {
+            if (!shared.Owns(baseGlobalProperties))
+            {
+                shared.RecordMiss();
+            }
+            else
+            {
+                return shared.ReadMetadataWithGlobals(projectFilePath, tfmGlobals, propertyNames);
+            }
+        }
+
+        using var projectCollection = new ProjectCollection(tfmGlobals);
+        try
+        {
+            var evaluated = projectCollection.LoadProject(projectFilePath);
+            return ExtractProjectMetadata(evaluated, propertyNames);
+        }
+        catch (InvalidProjectFileException ex)
+        {
+            throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+        }
+        finally
+        {
+            projectCollection.UnloadAllProjects();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvaluatedProjectMetadata ExtractProjectMetadata(Project evaluated, string[] propertyNames)
+    {
+        var properties = new Dictionary<string, string>(propertyNames.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var propertyName in propertyNames)
+        {
+            properties[propertyName] = evaluated.GetPropertyValue(propertyName);
+        }
+
+        var packageReferences = evaluated.GetItems("PackageReference")
+            .Select(static item => new EvaluatedBuildItem(
+                item.EvaluatedInclude,
+                item.GetMetadataValue("Version"),
+                item.GetMetadataValue("VersionOverride"),
+                string.Equals(item.GetMetadataValue("IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase)))
+            .ToImmutableArray();
+
+        var packageVersions = evaluated.GetItems("PackageVersion")
+            .Select(static item => new EvaluatedBuildItem(
+                item.EvaluatedInclude,
+                item.GetMetadataValue("Version"),
+                string.Empty,
+                IsImplicitlyDefined: false))
+            .ToImmutableArray();
+
+        return new EvaluatedProjectMetadata(properties, packageReferences, packageVersions);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -205,6 +342,68 @@ internal static class MsBuildMetadataHelper
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal EvaluatedProjectMetadata ReadMetadata(
+            string projectFilePath,
+            IReadOnlyDictionary<string, string> globalProperties,
+            string[] propertyNames)
+        {
+            var loadedBefore = _collection.Count;
+            try
+            {
+                var evaluated = _collection.LoadProject(projectFilePath);
+                if (_collection.Count > loadedBefore)
+                {
+                    _loads.Add(new EvaluationCall(
+                        projectFilePath,
+                        string.Join(",", propertyNames),
+                        string.Join(
+                            ";",
+                            globalProperties
+                                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                                .Select(pair => pair.Key + "=" + pair.Value))));
+                }
+
+                return ExtractProjectMetadata(evaluated, propertyNames);
+            }
+            catch (InvalidProjectFileException ex)
+            {
+                UnloadOne(_collection, projectFilePath);
+                throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal EvaluatedProjectMetadata ReadMetadataWithGlobals(
+            string projectFilePath,
+            IDictionary<string, string> globalProperties,
+            string[] propertyNames)
+        {
+            var loadedBefore = _collection.Count;
+            try
+            {
+                var evaluated = _collection.LoadProject(projectFilePath, globalProperties, toolsVersion: null);
+                if (_collection.Count > loadedBefore)
+                {
+                    _loads.Add(new EvaluationCall(
+                        projectFilePath,
+                        string.Join(",", propertyNames),
+                        string.Join(
+                            ";",
+                            globalProperties
+                                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                                .Select(pair => pair.Key + "=" + pair.Value))));
+                }
+
+                return ExtractProjectMetadata(evaluated, propertyNames);
+            }
+            catch (InvalidProjectFileException ex)
+            {
+                UnloadOne(_collection, projectFilePath);
+                throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+            }
+        }
+
         public void Dispose()
         {
             if (_disposed)
@@ -223,8 +422,8 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// Searches the directory tree from <paramref name="loadedPath"/> upward for
-    /// the nearest <c>Directory.Packages.props</c> file.
+    /// Authored-XML syntax helper: searches the directory tree from <paramref name="loadedPath"/> upward for
+    /// the nearest <c>Directory.Packages.props</c> file. Not for evaluated CPM policy.
     /// </summary>
     /// <returns>The absolute path to the file, or <see langword="null"/> if not found.</returns>
     public static string? FindDirectoryPackagesProps(string? loadedPath)
@@ -233,8 +432,8 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if the given <c>Directory.Packages.props</c> file has
-    /// <c>ManagePackageVersionsCentrally</c> set to <c>true</c>.
+    /// Authored-XML syntax helper: returns <see langword="true"/> if the given <c>Directory.Packages.props</c> file has
+    /// <c>ManagePackageVersionsCentrally</c> set to <c>true</c>. Not for evaluated CPM policy.
     /// </summary>
     public static bool IsCentralPackageManagementEnabled(string packagesPropsPath)
     {
@@ -251,8 +450,9 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if a <c>PackageVersion</c> element with
+    /// Authored-XML syntax helper: returns <see langword="true"/> if a <c>PackageVersion</c> element with
     /// <c>Include="<paramref name="packageId"/>"</c> exists in the given <c>Directory.Packages.props</c> file.
+    /// Not for evaluated CPM policy.
     /// </summary>
     public static bool ContainsCentralPackageVersion(string packagesPropsPath, string packageId)
     {
@@ -267,7 +467,8 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// Returns the <c>Version</c> attribute for a <c>PackageVersion</c> with matching <c>Include</c>, or <see langword="null"/>.
+    /// Authored-XML syntax helper: returns the <c>Version</c> attribute for a <c>PackageVersion</c> with matching <c>Include</c>, or <see langword="null"/>.
+    /// Not for evaluated CPM policy.
     /// </summary>
     public static string? TryGetCentralPackageVersion(string packagesPropsPath, string packageId)
     {

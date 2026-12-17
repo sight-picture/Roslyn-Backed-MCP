@@ -231,10 +231,10 @@ public sealed class RestoreStalenessDetectorTests
     }
 
     [TestMethod]
-    public void HasMissingAssets_UnevaluableProject_DoesNotThrowAndTreatsAssetsAsAbsent()
+    public void HasMissingAssets_UnevaluableProject_DoesNotThrowAndTreatsExpectationsAsUnknown()
     {
-        // Well-formed XML that MSBuild rejects (unknown top-level element) so the assets-path
-        // evaluation throws InvalidProjectFileException; a PackageReference keeps the probe going.
+        // Well-formed XML that MSBuild rejects (unknown top-level element) so evaluation
+        // throws InvalidProjectFileException; expectations are unknown so autoRestore does not fire.
         var projectFilePath = WriteProject(
             "Unevaluable.csproj",
             """
@@ -246,7 +246,7 @@ public sealed class RestoreStalenessDetectorTests
             </Project>
             """);
 
-        Assert.IsTrue(RestoreStalenessDetector.HasMissingAssets(projectFilePath, NullLogger.Instance));
+        Assert.IsFalse(RestoreStalenessDetector.HasMissingAssets(projectFilePath, NullLogger.Instance));
     }
 
     [TestMethod]
@@ -571,6 +571,165 @@ public sealed class RestoreStalenessDetectorTests
             ImmutableDictionary<string, string>.Empty.Add("Configuration", "Debug"), NullLogger.Instance, evaluation: null));
         Assert.IsFalse(detector.IsRestoreRequired(project,
             ImmutableDictionary<string, string>.Empty.Add("Configuration", "Release"), NullLogger.Instance, evaluation: null));
+    }
+
+    [TestMethod]
+    public void IsRestoreRequired_And_HasMissingAssets_InactiveConditionedPackageReference_ReturnsFalse_AndActiveConfigurationRequiresRestore()
+    {
+        var project = WriteProject(
+            "ConditionedRef.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup Condition="'$(Configuration)' == 'Release'">
+                <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var detector = new RestoreStalenessDetector();
+        var debugProps = ImmutableDictionary<string, string>.Empty.Add("Configuration", "Debug");
+        var releaseProps = ImmutableDictionary<string, string>.Empty.Add("Configuration", "Release");
+
+        Assert.IsFalse(detector.IsRestoreRequired(project, debugProps, NullLogger.Instance, evaluation: null),
+            "Inactive conditioned PackageReference under Debug must not require restore.");
+        Assert.IsFalse(RestoreStalenessDetector.HasMissingAssets(project, NullLogger.Instance),
+            "Inactive conditioned PackageReference under default Debug configuration must not report missing assets.");
+        Assert.IsTrue(detector.IsRestoreRequired(project, releaseProps, NullLogger.Instance, evaluation: null),
+            "Active conditioned PackageReference under Release with no assets must require restore.");
+
+        WriteAssets(project, "Newtonsoft.Json", "13.0.3");
+        Assert.IsFalse(detector.IsRestoreRequired(project, releaseProps, NullLogger.Instance, evaluation: null),
+            "Restored Release assets matching active expectation must not require restore.");
+    }
+
+    [TestMethod]
+    public void IsRestoreRequired_ImportedPropsConditionalAndCentralVersionDrift_EvaluatesActiveExpectations()
+    {
+        var project = WriteProject(
+            "ImportedCentral.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <JsonVer>13.0.3</JsonVer>
+                <UseCentral>true</UseCentral>
+              </PropertyGroup>
+              <Import Project="eng/Custom.props" />
+            </Project>
+            """);
+        var projectDir = Path.GetDirectoryName(project)!;
+        Directory.CreateDirectory(Path.Combine(projectDir, "eng"));
+        File.WriteAllText(
+            Path.Combine(projectDir, "eng", "Custom.props"),
+            """
+            <Project>
+              <ItemGroup Condition="'$(UseCentral)' == 'true'">
+                <PackageReference Include="Newtonsoft.Json" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(
+            Path.Combine(projectDir, "Directory.Packages.props"),
+            """
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+              </PropertyGroup>
+              <ItemGroup Condition="'$(Configuration)' == 'Release'">
+                <PackageVersion Include="Newtonsoft.Json" Version="12.0.1" />
+              </ItemGroup>
+              <ItemGroup Condition="'$(Configuration)' != 'Release'">
+                <PackageVersion Include="Newtonsoft.Json" Version="$(JsonVer)" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        // Assets restored for 12.0.1; under Debug active central version is 13.0.3 -> drift!
+        var assetsPath = Path.Combine(projectDir, "obj", "project.assets.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(assetsPath)!);
+        var assets = new
+        {
+            project = new
+            {
+                frameworks = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new
+                    {
+                        dependencies = new Dictionary<string, object> { ["Newtonsoft.Json"] = new { version = "12.0.1" } },
+                        centralPackageVersions = new Dictionary<string, string> { ["Newtonsoft.Json"] = "12.0.1" },
+                    },
+                },
+            },
+        };
+        File.WriteAllText(assetsPath, JsonSerializer.Serialize(assets));
+
+        var detector = new RestoreStalenessDetector();
+        var debugProps = ImmutableDictionary<string, string>.Empty.Add("Configuration", "Debug");
+        var releaseProps = ImmutableDictionary<string, string>.Empty.Add("Configuration", "Release");
+
+        Assert.IsTrue(detector.IsRestoreRequired(project, debugProps, NullLogger.Instance, evaluation: null),
+            "Active imported PackageReference with property-expanded central version 13.0.3 vs restored 12.0.1 must require restore.");
+        Assert.IsFalse(detector.IsRestoreRequired(project, releaseProps, NullLogger.Instance, evaluation: null),
+            "Under Release, conditional PackageVersion 12.0.1 matches restored 12.0.1.");
+    }
+
+    [TestMethod]
+    public void IsRestoreRequired_And_HasMissingAssets_MultiTargetProject_EvaluatesEachInnerTfm_AndSkipsImplicitSdkPackages()
+    {
+        var project = WriteProject(
+            "MultiTarget.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Newtonsoft.Json" Version="13.0.3" Condition="'$(TargetFramework)' == 'net10.0'" />
+                <PackageReference Include="System.Memory" Version="4.6.0" Condition="'$(TargetFramework)' == 'net9.0'" />
+                <PackageReference Include="Inactive.OnlyNet8" Version="1.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
+                <PackageReference Include="Implicit.Sdk.Pkg" Version="9.9.9" IsImplicitlyDefined="true" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var projectDir = Path.GetDirectoryName(project)!;
+        var assetsPath = Path.Combine(projectDir, "obj", "project.assets.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(assetsPath)!);
+        File.WriteAllText(assetsPath, JsonSerializer.Serialize(new
+        {
+            project = new
+            {
+                frameworks = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new { dependencies = new Dictionary<string, object> { ["Newtonsoft.Json"] = new { version = "13.0.3" } } },
+                    ["net9.0"] = new { dependencies = new Dictionary<string, object> { ["System.Memory"] = new { version = "4.6.0" } } },
+                },
+            },
+        }));
+
+        var detector = new RestoreStalenessDetector();
+        Assert.IsFalse(detector.IsRestoreRequired(project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null),
+            "Active net10.0 and net9.0 packages match assets; inactive net8.0 and implicit SDK packages must be ignored.");
+        Assert.IsFalse(RestoreStalenessDetector.HasMissingAssets(project, NullLogger.Instance));
+
+        // Now drift only the net9.0 inner-TFM package version in assets:
+        File.WriteAllText(assetsPath, JsonSerializer.Serialize(new
+        {
+            project = new
+            {
+                frameworks = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new { dependencies = new Dictionary<string, object> { ["Newtonsoft.Json"] = new { version = "13.0.3" } } },
+                    ["net9.0"] = new { dependencies = new Dictionary<string, object> { ["System.Memory"] = new { version = "4.5.5" } } },
+                },
+            },
+        }));
+
+        Assert.IsTrue(detector.IsRestoreRequired(project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null),
+            "Drift on inner TFM net9.0 must require restore.");
     }
 
     private (string Project, string Active, string Default, string Packages) CreateAssetsLayout(string layout)

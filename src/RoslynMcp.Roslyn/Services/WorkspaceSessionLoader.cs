@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.ExceptionServices;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
@@ -91,8 +92,7 @@ internal class WorkspaceSessionLoader
             if (admissionExecution is not null)
                 workspace.RegisterWorkspaceFailedHandler(args =>
                 {
-                    if (args.Diagnostic.Kind == Microsoft.CodeAnalysis.WorkspaceDiagnosticKind.Failure
-                        && !WorkspaceDiagnosticSeverityClassifier.IsKnownSdkWarning(args.Diagnostic.Message))
+                    if (args.Diagnostic.Kind == Microsoft.CodeAnalysis.WorkspaceDiagnosticKind.Failure)
                         nativeFailures.Enqueue(args.Diagnostic.Message);
                 });
             if (globalProperties is { Count: > 0 })
@@ -105,39 +105,68 @@ internal class WorkspaceSessionLoader
 
             diagnostics.AttachTo(workspace, workspaceId, logger);
 
-            if (path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+            BuildWarningDiagnostics buildWarnings;
+            var uiCulture = CultureInfo.CurrentUICulture;
+            var binlogDirectory = BuildWarningDiagnostics.TryCreateLogDirectory();
+            try
             {
-                nativeStarted = true;
-                await workspace.OpenSolutionAsync(path, cancellationToken: ct).ConfigureAwait(false);
+                if (path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+                {
+                    nativeStarted = true;
+                    await BuildWarningDiagnostics.OpenSolutionAsync(workspace, path, binlogDirectory, ct)
+                        .ConfigureAwait(false);
+                }
+                else if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+                {
+                    nativeStarted = true;
+                    await BuildWarningDiagnostics.OpenProjectAsync(workspace, path, binlogDirectory, ct)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    throw new PublicArgumentException(SupportedPathCorrection, nameof(path));
+                }
+
+                admissionExecution?.Complete();
+                admissionExecution?.ThrowIfRefused();
+                buildWarnings = !nativeFailures.IsEmpty || diagnostics.HasFailureErrors
+                    ? BuildWarningDiagnostics.Read(binlogDirectory, uiCulture, ct)
+                    : BuildWarningDiagnostics.Empty;
             }
-            else if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            finally
             {
-                nativeStarted = true;
-                await workspace.OpenProjectAsync(path, cancellationToken: ct).ConfigureAwait(false);
-            }
-            else
-            {
-                throw new PublicArgumentException(SupportedPathCorrection, nameof(path));
+                BuildWarningDiagnostics.TryDeleteLogDirectory(binlogDirectory);
             }
 
-            admissionExecution?.Complete();
-            admissionExecution?.ThrowIfRefused();
             using var restoreWarnings = new RestoreWarningDiagnostics(
                 workspace.CurrentSolution.Projects.Select(project => project.FilePath),
                 MsBuildMetadataHelper.GetWorkspaceGlobalProperties(workspace));
             foreach (var message in nativeFailures)
             {
-                if (restoreWarnings.IsRestoreWarning(message, ct))
-                    continue;
-                if (await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(message, workspace.CurrentSolution, ct)
-                        .ConfigureAwait(false) is null)
-                    throw new PublicInvalidOperationException(
-                        "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
-                        InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
+                switch (buildWarnings.Classify(message))
+                {
+                    case BuildEventClassification.Warning:
+                        continue;
+                    case BuildEventClassification.Error:
+                        throw new PublicInvalidOperationException(
+                            "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
+                            InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
+                    case BuildEventClassification.Unknown:
+                        if (WorkspaceDiagnosticSeverityClassifier.IsKnownSdkWarning(message))
+                            continue;
+                        if (restoreWarnings.IsRestoreWarning(message, ct))
+                            continue;
+                        if (await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(message, workspace.CurrentSolution, ct)
+                                .ConfigureAwait(false) is null)
+                            throw new PublicInvalidOperationException(
+                                "The retained fork could not be loaded without native build errors. Correct the project build errors and retry.",
+                                InvalidOperationErrors.Internal("The native fork load reported an invocation-local failure."));
+                        break;
+                }
             }
             await diagnostics.ReclassifyAfterOpenAsync(
-                    workspace.CurrentSolution, restoreWarnings, workspaceId, logger, ct)
+                    workspace.CurrentSolution, buildWarnings, restoreWarnings, workspaceId, logger, ct)
                 .ConfigureAwait(false);
 
             analyzerLease = AnalyzerReferenceIsolation.RetargetFileReferencesToShadowLoader(
