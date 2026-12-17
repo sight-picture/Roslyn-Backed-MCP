@@ -24,6 +24,8 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
     private const string ReceiverFile = "Existing.cs";
     private const string CollisionMessage =
         "The destination already contains a type with the same namespace, name, and arity. Choose a different destination.";
+    private const string NamespaceConflictMessage =
+        "The destination already contains a namespace with the same name. Choose a different destination.";
 
     [ClassInitialize]
     public static void ClassInit(TestContext _) => InitializeServices();
@@ -248,11 +250,80 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
         await AssertSingleMovedDeclarationAsync(store, json, "SampleLib", projectedNamespace + ".MoveProbe");
     }
 
+    [TestMethod]
+    [DataRow(false, "namespace Destination.MoveProbe { }", DisplayName = "move_type_to_project_preview empty child namespace")]
+    [DataRow(false, "namespace Destination.MoveProbe { public class Existing { } }", DisplayName = "move_type_to_project_preview populated child namespace")]
+    [DataRow(true, "namespace Destination.MoveProbe { }", DisplayName = "change_type_namespace_preview empty child namespace")]
+    [DataRow(true, "namespace Destination.MoveProbe { public class Existing { } }", DisplayName = "change_type_namespace_preview populated child namespace")]
+    public async Task MovePreview_RefusesArityZeroType_WhenDestinationHasSameNameNamespace(bool relocate, string existingNamespace)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var targetProjectName = relocate ? "SampleLib" : "Contracts";
+        if (!relocate)
+        {
+            AddProjectToCopiedSolution(workspace.RootPath, targetProjectName, "net10.0");
+        }
+
+        var sourcePath = workspace.GetPath("SampleLib", SourceFile);
+        await File.WriteAllTextAsync(sourcePath, "namespace Original; public partial class MoveProbe { public int Moved => 1; }");
+        await File.WriteAllTextAsync(workspace.GetPath(targetProjectName, ReceiverFile), existingNamespace);
+        await workspace.LoadAsync();
+
+        var store = new PreviewStore();
+        using var cache = new CompilationCache(WorkspaceManager);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+        var relocation = new NamespaceRelocationService(WorkspaceManager, store, NullLogger<NamespaceRelocationService>.Instance);
+        var newPath = workspace.GetPath(targetProjectName, relocate ? "Relocated.cs" : SourceFile);
+        Task<string> Preview() => relocate
+            ? TypeMoveTools.PreviewChangeTypeNamespace(WorkspaceExecutionGate, relocation,
+                workspace.WorkspaceId, TypeName, "Original", "Destination", newPath)
+            : CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service,
+                workspace.WorkspaceId, sourcePath, TypeName, targetProjectName, "Destination");
+
+        await AssertRefusesCollisionAsync(
+            workspace,
+            store,
+            newPath,
+            relocate ? "change_type_namespace_preview" : "move_type_to_project_preview",
+            Preview,
+            NamespaceConflictMessage);
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "move_type_to_project_preview arity-one control")]
+    [DataRow(true, DisplayName = "change_type_namespace_preview arity-one control")]
+    public async Task MovePreview_AllowsArityOneType_WhenDestinationHasSameNameNamespace(bool relocate)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var targetProjectName = relocate ? "SampleLib" : "Contracts";
+        if (!relocate)
+        {
+            AddProjectToCopiedSolution(workspace.RootPath, targetProjectName, "net10.0");
+        }
+
+        var sourcePath = workspace.GetPath("SampleLib", SourceFile);
+        await File.WriteAllTextAsync(sourcePath, "namespace Original; public partial class MoveProbe<T> { public int Moved => 1; }");
+        await File.WriteAllTextAsync(workspace.GetPath(targetProjectName, ReceiverFile), "namespace Destination.MoveProbe { public class Existing { } }");
+        await workspace.LoadAsync();
+
+        var store = new PreviewStore();
+        using var cache = new CompilationCache(WorkspaceManager);
+        var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+        var relocation = new NamespaceRelocationService(WorkspaceManager, store, NullLogger<NamespaceRelocationService>.Instance);
+        var json = relocate
+            ? await TypeMoveTools.PreviewChangeTypeNamespace(WorkspaceExecutionGate, relocation,
+                workspace.WorkspaceId, TypeName, "Original", "Destination")
+            : await CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service,
+                workspace.WorkspaceId, sourcePath, TypeName, targetProjectName, "Destination");
+
+        await AssertSingleMovedDeclarationAsync(store, json, targetProjectName, "Destination.MoveProbe`1");
+    }
+
     private static string InNamespace(string? namespaceName, string member) =>
         namespaceName is null ? member : $"namespace {namespaceName}; {member}";
 
     private static async Task AssertRefusesCollisionAsync(IsolatedWorkspaceScope workspace, PreviewStore store,
-        string newPath, string toolName, Func<Task<string>> preview)
+        string newPath, string toolName, Func<Task<string>> preview, string expectedMessage = CollisionMessage)
     {
         var originalSolution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
         await AssertCompilesAsync(originalSolution);
@@ -262,7 +333,7 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(preview);
         using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, toolName));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
-        Assert.AreEqual(CollisionMessage, envelope.RootElement.GetProperty("message").GetString());
+        Assert.AreEqual(expectedMessage, envelope.RootElement.GetProperty("message").GetString());
         Assert.IsFalse(envelope.RootElement.TryGetProperty("previewToken", out _));
         Assert.AreEqual(0, StoreCount(store));
         Assert.AreSame(originalSolution, WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
