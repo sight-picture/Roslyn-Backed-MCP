@@ -48,6 +48,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         string workspaceId, string filePath, string typeName, string interfaceName,
         IReadOnlyList<string>? memberNames, bool replaceUsages, CancellationToken ct)
     {
+        IdentifierValidation.ThrowIfInvalidPublicIdentifier(interfaceName, nameof(interfaceName), allowContextualKeywords: false);
+
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var (sourceDocument, sourceRoot, typeDecl, typeSymbol) =
             await ResolveTypeAsync(solution, filePath, typeName, ct).ConfigureAwait(false);
@@ -105,6 +107,10 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             // TryApplyChanges resolves the disk path consistently with our explicit write.
             var sourceDir = Path.GetDirectoryName(sourceDocument.FilePath!)!;
             var interfaceFilePath = Path.Combine(sourceDir, $"{interfaceName}.cs");
+            DestinationFileCollision.ThrowIfOccupied(
+                solution,
+                interfaceFilePath,
+                "Target interface file already exists. Choose a different interface name or resolve the destination collision before previewing again.");
             var targetProject = newSolution.GetProject(sourceDocument.Project.Id)!;
             var folders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, interfaceFilePath);
             var interfaceDoc = targetProject.AddDocument($"{interfaceName}.cs", interfaceFileRoot.ToFullString(), folders: folders, filePath: interfaceFilePath);

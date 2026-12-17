@@ -241,6 +241,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             || partition.MemberNames.Any(string.IsNullOrWhiteSpace)))
             throw new PublicArgumentException("Each partition must be non-null and requires TypeName and at least one non-empty MemberName.", nameof(partitions));
 
+        foreach (var partition in partitions)
+        {
+            IdentifierValidation.ThrowIfInvalidPublicIdentifier(partition.TypeName, nameof(partitions), allowContextualKeywords: false);
+        }
+
         var duplicatedMembers = partitions
             .SelectMany(partition => partition.MemberNames)
             .GroupBy(memberName => memberName, StringComparer.Ordinal)

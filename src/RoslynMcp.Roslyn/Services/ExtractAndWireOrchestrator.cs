@@ -36,6 +36,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
     {
         var workspaceVersion = _workspace.GetCurrentVersion(workspaceId);
         var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
+        IdentifierValidation.ThrowIfInvalidPublicIdentifier(resolvedInterfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var currentSolution = _workspace.GetCurrentSolution(workspaceId);
 
         await DetectDuplicateInterfaceAsync(currentSolution, filePath, typeName, resolvedInterfaceName, ct).ConfigureAwait(false);
