@@ -1,6 +1,6 @@
 # restore-drift-inactive-package-reference-conditions — Compare active evaluated package expectations
 
-**row:** `restore-drift-inactive-package-reference-conditions` · **pri:** `Medium` · **size:** `M` · **deps:** `msbuild-evaluation-project-context-cache`
+**row:** `restore-drift-inactive-package-reference-conditions` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
