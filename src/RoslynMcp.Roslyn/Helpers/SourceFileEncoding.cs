@@ -116,4 +116,51 @@ internal static class SourceFileEncoding
             ? Utf8NoBom
             : sourceEncoding;
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="bytes"/> is null, empty, or decodes
+    /// without loss under its byte-order mark (or as UTF-8 when no BOM is present). Anything else
+    /// depends on a host-specific 8-bit code page and cannot be rewritten faithfully.
+    /// </summary>
+    internal static bool IsLosslessUnicode(byte[]? bytes)
+    {
+        if (bytes is null || bytes.Length == 0)
+        {
+            return true;
+        }
+
+        var (encoding, _) = Sniff(bytes);
+        var strict = Encoding.GetEncoding(
+            encoding.CodePage,
+            EncoderFallback.ExceptionFallback,
+            DecoderFallback.ExceptionFallback);
+        try
+        {
+            strict.GetCharCount(bytes);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Encodes <paramref name="text"/> with <paramref name="encoding"/>, prepending its byte-order
+    /// mark preamble when present.
+    /// </summary>
+    internal static byte[] EncodeWithPreamble(Encoding encoding, string text)
+    {
+        var preamble = encoding.GetPreamble();
+        var body = encoding.GetBytes(text);
+        if (preamble.Length == 0)
+        {
+            return body;
+        }
+
+        var combined = new byte[preamble.Length + body.Length];
+        preamble.CopyTo(combined, 0);
+        body.CopyTo(combined, preamble.Length);
+        return combined;
+    }
 }

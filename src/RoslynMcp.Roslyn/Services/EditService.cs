@@ -93,10 +93,19 @@ public sealed class EditService : IEditService
         var pinnedWritePath = canonicalWritePath is null
             ? null
             : Path.GetFullPath(canonicalWritePath);
+        var targetWritePath = pinnedWritePath ?? normalizedFilePath;
+        if (!await IsLosslessUnicodeTargetAsync(targetWritePath, ct).ConfigureAwait(false))
+        {
+            _logger.LogWarning(
+                "Refusing apply_text_edit on '{Path}': file is not valid UTF-8 and has no byte-order mark.",
+                targetWritePath);
+            return new TextEditResultDto(false, filePath, 0, []);
+        }
+
         var fileSnapshots = new[]
         {
             await FileSnapshotCapture.CaptureAsync(
-                pinnedWritePath ?? normalizedFilePath,
+                targetWritePath,
                 () => sourceText.ToString(),
                 ct).ConfigureAwait(false),
         };
@@ -149,6 +158,18 @@ public sealed class EditService : IEditService
             initialSolution,
             fileEdits,
             ct).ConfigureAwait(false);
+
+        foreach (var (document, _, _) in perFileSnapshots)
+        {
+            var candidatePath = Path.GetFullPath(document.FilePath!);
+            if (!await IsLosslessUnicodeTargetAsync(candidatePath, ct).ConfigureAwait(false))
+            {
+                _logger.LogWarning(
+                    "Refusing apply_multi_file_edit: '{Path}' is not valid UTF-8 and has no byte-order mark.",
+                    candidatePath);
+                return new MultiFileEditResultDto(false, 0, []);
+            }
+        }
 
         // semantic-edit-with-compile-check-wrapper: pre-edit baseline runs ONCE across
         // the union of owning projects (project-level filter is still cheaper than a
@@ -439,6 +460,17 @@ public sealed class EditService : IEditService
     /// workspace obtain its current solution before calling this helper, so they see any
     /// staleness-gate auto-reload.
     /// </remarks>
+    private static async Task<bool> IsLosslessUnicodeTargetAsync(string path, CancellationToken ct)
+    {
+        if (!File.Exists(path))
+        {
+            return true;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        return SourceFileEncoding.IsLosslessUnicode(bytes);
+    }
+
     private static async Task<(Document Document, SourceText SourceText)> ResolveDocumentAndTextAsync(
         Solution solution,
         string filePath,

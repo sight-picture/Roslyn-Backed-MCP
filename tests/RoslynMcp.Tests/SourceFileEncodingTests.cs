@@ -216,4 +216,26 @@ public sealed class SourceFileEncodingTests
         Assert.AreSame(SourceFileEncoding.Utf8NoBom, encoding);
         Assert.AreEqual(0, encoding.GetPreamble().Length);
     }
+
+    [TestMethod]
+    public void IsLosslessUnicode_ReturnsFalseForBomLessLatin1_AndTrueForUnicodeAndEmpty()
+    {
+        Assert.IsTrue(SourceFileEncoding.IsLosslessUnicode(null));
+        Assert.IsTrue(SourceFileEncoding.IsLosslessUnicode([]));
+        Assert.IsTrue(SourceFileEncoding.IsLosslessUnicode(Encoding.UTF8.GetBytes("// Café")));
+        Assert.IsTrue(SourceFileEncoding.IsLosslessUnicode(WithPreamble(new UTF8Encoding(true), "// Café")));
+        Assert.IsTrue(SourceFileEncoding.IsLosslessUnicode(WithPreamble(Encoding.Unicode, "// Café")));
+        Assert.IsFalse(SourceFileEncoding.IsLosslessUnicode(Encoding.Latin1.GetBytes("// Café")));
+    }
+
+    [TestMethod]
+    public void EncodeWithPreamble_PrependsBomOnlyWhenEncodingHasPreamble()
+    {
+        var noBomBytes = SourceFileEncoding.EncodeWithPreamble(SourceFileEncoding.Utf8NoBom, "abc");
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes("abc"), noBomBytes);
+
+        var utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+        var bomBytes = SourceFileEncoding.EncodeWithPreamble(utf8Bom, "abc");
+        CollectionAssert.AreEqual(WithPreamble(utf8Bom, "abc"), bomBytes);
+    }
 }
