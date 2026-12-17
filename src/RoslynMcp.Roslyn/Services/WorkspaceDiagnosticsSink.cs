@@ -30,6 +30,9 @@ internal sealed class WorkspaceDiagnosticsSink
 
     public ConcurrentQueue<DiagnosticDto> Queue => _queue;
 
+    internal bool HasFailureErrors =>
+        _queue.Any(diagnostic => diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" });
+
     public void AttachTo(MSBuildWorkspace workspace, string workspaceId, ILogger logger)
     {
         workspace.RegisterWorkspaceFailedHandler(args =>
@@ -59,28 +62,52 @@ internal sealed class WorkspaceDiagnosticsSink
 
     /// <summary>
     /// Downgrades the refusals of unsupported projects (see <see cref="UnsupportedProjectDiagnostic"/>)
-    /// to Info severity and records the skipped project file, and downgrades replayed NuGet restore
-    /// warnings (see <see cref="RestoreWarningDiagnostics"/>) to Warning, keeping queue order. Runs
-    /// after the open: both decisions depend on the loaded solution.
+    /// to Info severity and records the skipped project file, downgrades unpromoted MSBuild build
+    /// warnings (see <see cref="BuildWarningDiagnostics"/>) to Warning, and falls back to replayed
+    /// NuGet restore warnings (see <see cref="RestoreWarningDiagnostics"/>), keeping queue order.
+    /// Runs after the open: decisions depend on the loaded solution and build log.
     /// </summary>
     internal async Task ReclassifyAfterOpenAsync(
-        Solution loaded, RestoreWarningDiagnostics restoreWarnings, string workspaceId, ILogger logger,
+        Solution loaded,
+        BuildWarningDiagnostics buildWarnings,
+        RestoreWarningDiagnostics restoreWarnings,
+        string workspaceId,
+        ILogger logger,
         CancellationToken ct)
     {
         var skipped = 0;
         for (var remaining = _queue.Count; remaining > 0 && _queue.TryDequeue(out var diagnostic); remaining--)
         {
-            if (diagnostic.Id == "WORKSPACE_FAILURE"
+            if (diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" })
+            {
+                switch (buildWarnings.Classify(diagnostic.Message))
+                {
+                    case BuildEventClassification.Warning:
+                        diagnostic = diagnostic with { Severity = "Warning" };
+                        break;
+                    case BuildEventClassification.Error:
+                        break;
+                    case BuildEventClassification.Unknown:
+                        if (await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(diagnostic.Message, loaded, ct)
+                                .ConfigureAwait(false) is { } projectPath)
+                        {
+                            diagnostic = diagnostic with { Severity = "Info", FilePath = projectPath };
+                            skipped++;
+                        }
+                        else if (restoreWarnings.IsRestoreWarning(diagnostic.Message, ct))
+                        {
+                            diagnostic = diagnostic with { Severity = "Warning" };
+                        }
+
+                        break;
+                }
+            }
+            else if (diagnostic.Id == "WORKSPACE_FAILURE"
                 && await UnsupportedProjectDiagnostic.FindSkippedProjectPathAsync(diagnostic.Message, loaded, ct)
                     .ConfigureAwait(false) is { } projectPath)
             {
                 diagnostic = diagnostic with { Severity = "Info", FilePath = projectPath };
                 skipped++;
-            }
-            else if (diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" }
-                && restoreWarnings.IsRestoreWarning(diagnostic.Message, ct))
-            {
-                diagnostic = diagnostic with { Severity = "Warning" };
             }
 
             _queue.Enqueue(diagnostic);
