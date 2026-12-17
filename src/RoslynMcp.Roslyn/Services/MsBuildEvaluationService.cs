@@ -148,7 +148,7 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
             ?? MsBuildProjectContext.FromWorkspaceAndProject(
                 MsBuildMetadataHelper.GetWorkspaceGlobalProperties(roslynProj.Solution.Workspace),
                 roslynProj);
-        var contextKey = BuildContextKey(context);
+        var contextKey = BuildContextKey(context.EffectiveGlobalProperties);
         var key = new EvaluationCacheKey(version, roslynProj.FilePath!, contextKey);
 
         var bucket = _cache.GetOrAdd(
@@ -182,17 +182,18 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
         }
     }
 
-    private static string BuildContextKey(MsBuildProjectContext context)
+    internal static string BuildContextKey(IReadOnlyDictionary<string, string> effectiveGlobalProperties)
     {
-        if (context.EffectiveGlobalProperties.Count == 0 && context.TargetFramework is null)
+        if (effectiveGlobalProperties.Count == 0)
         {
             return string.Empty;
         }
 
-        var parts = context.EffectiveGlobalProperties
-            .OrderBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(static pair => $"{pair.Key}={pair.Value}");
-        return $"{context.TargetFramework ?? string.Empty}|{string.Join(";", parts)}";
+        var parts = effectiveGlobalProperties
+            .Select(static pair => (NormalizedKey: pair.Key.ToUpperInvariant(), Value: pair.Value ?? string.Empty))
+            .OrderBy(static pair => pair.NormalizedKey, StringComparer.Ordinal)
+            .Select(static pair => $"{pair.NormalizedKey.Length}:{pair.NormalizedKey}={pair.Value.Length}:{pair.Value}");
+        return string.Join(";", parts);
     }
 
     private static EvaluatedProject Evaluate(string filePath, IReadOnlyDictionary<string, string> globalProperties)

@@ -270,6 +270,37 @@ public sealed class MsBuildEvaluationCacheTests : TestBase
             }, id => WorkspaceManager.Close(id), fixture.Dispose);
     }
 
+    [TestMethod]
+    public void BuildContextKey_AvoidsSeparatorCollisions_AndNormalizesKeyCasing()
+    {
+        var packed = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = "1;B=2",
+            });
+        var split = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = "1",
+                ["B"] = "2",
+            });
+        Assert.AreNotEqual(packed, split,
+            "Values containing ';' and '=' must not collide with separate key-value pairs.");
+
+        var lower = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["configuration"] = "Release",
+            });
+        var pascal = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Configuration"] = "Release",
+            });
+        Assert.AreEqual(lower, pascal,
+            "Equivalent OrdinalIgnoreCase property names must produce the same cache context key.");
+    }
+
     private static Task RunCacheFixtureAsync(
         Func<Task<string>> loadWorkspace,
         Func<string, Task> body,
