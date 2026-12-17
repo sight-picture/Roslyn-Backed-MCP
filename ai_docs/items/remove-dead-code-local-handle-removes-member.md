@@ -1,6 +1,6 @@
 # remove-dead-code-local-handle-removes-member — remove_dead_code_preview on a local or parameter handle removes the enclosing member
 
-**row:** `remove-dead-code-local-handle-removes-member` · **pri:** `Medium` · **size:** `S`
+**row:** `remove-dead-code-local-handle-removes-member` · **pri:** `Medium` · **size:** `S` · **verified:** `02b257bab53d6b13312068d6bc8af7c537d4f70a`
 
 ## Anchors
 

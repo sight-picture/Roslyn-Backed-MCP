@@ -1,13 +1,12 @@
 # evaluated-test-project-classification — Classify test projects from actual evaluated context
 
-**row:** `evaluated-test-project-classification` · **pri:** `Medium` · **size:** `M` · **deps:** `msbuild-evaluation-project-context-cache`
+**row:** `evaluated-test-project-classification` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
 - `src/RoslynMcp.Roslyn/Helpers/ProjectMetadataParser.cs:172`
 - `src/RoslynMcp.Roslyn/Helpers/ProjectMetadataParser.cs:205`
 - `src/RoslynMcp.Roslyn/Services/MsBuildEvaluationService.cs:143`
-- `ai_docs/items/msbuild-evaluation-project-context-cache.md`
 
 ## Acceptance
 
