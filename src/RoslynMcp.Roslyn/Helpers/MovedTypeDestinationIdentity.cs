@@ -54,11 +54,41 @@ internal static class MovedTypeDestinationIdentity
                     "The destination already contains a type with the same namespace, name, and arity. Choose a different destination.");
             }
         }
+
+        if (movedType.Arity == 0 && !movedType.IsFileLocal)
+        {
+            foreach (var childNamespace in originalNamespace.GetNamespaceMembers())
+            {
+                if (string.Equals(childNamespace.Name, movedType.Name, StringComparison.Ordinal) &&
+                    await NamespacePersistsInProjectionAsync(originalTargetProject.Id, finalProjection, namespaceSegments, childNamespace.Name, ct)
+                        .ConfigureAwait(false))
+                {
+                    throw new PublicInvalidOperationException(
+                        "The destination already contains a namespace with the same name. Choose a different destination.");
+                }
+            }
+        }
     }
 
     private static bool IsOriginalDeclaration(INamedTypeSymbol candidate, MemberDeclarationSyntax? originalDeclaration) =>
         originalDeclaration is not null && candidate.DeclaringSyntaxReferences is [var reference] &&
         reference.SyntaxTree == originalDeclaration.SyntaxTree && reference.Span == originalDeclaration.Span;
+
+    private static async Task<bool> NamespacePersistsInProjectionAsync(
+        ProjectId originalTargetProjectId,
+        Solution finalProjection,
+        IEnumerable<string> namespaceSegments,
+        string childNamespaceName,
+        CancellationToken ct)
+    {
+        var finalTarget = finalProjection.GetProject(originalTargetProjectId)
+            ?? throw InvalidOperationErrors.Internal("The projected destination project is unavailable.");
+        var finalCompilation = await finalTarget.GetCompilationAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The projected destination compilation is unavailable.");
+        var finalNamespace = NamespaceMemberClassifier.FindNamespaceSymbol(finalCompilation.Assembly.GlobalNamespace, namespaceSegments);
+        return finalNamespace?.GetNamespaceMembers()
+            .Any(ns => string.Equals(ns.Name, childNamespaceName, StringComparison.Ordinal)) == true;
+    }
 
     private static async Task<bool> PersistsInProjectionAsync(
         Project originalTargetProject,

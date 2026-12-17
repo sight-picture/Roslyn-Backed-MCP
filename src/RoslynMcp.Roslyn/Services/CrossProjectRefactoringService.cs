@@ -566,10 +566,14 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
                 if (candidates.Length > 0)
                 {
-                    // An internal type cannot be referenced from here at all, so the destination's own
-                    // declaration (a polyfill, say) is the only meaning the moved code can have.
-                    if (!IsReachableFrom(definition, compilation.Assembly))
+                    // An internal type cannot be referenced from here at all, so a compatible internal
+                    // destination polyfill is the only case where the moved code keeps the same meaning.
+                    if (!IsReachableFrom(definition, compilation.Assembly) &&
+                        candidates is [{ } candidate] &&
+                        IsCompatibleDestinationPolyfill(definition, candidate))
+                    {
                         continue;
+                    }
 
                     throw new PublicInvalidOperationException(
                         $"The moved declaration uses a type owned by project '{owner.Name}', but project '{head.Name}' " +
@@ -599,6 +603,152 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
     private static bool IsReachableFrom(INamedTypeSymbol type, IAssemblySymbol assembly) =>
         type.DeclaredAccessibility == Accessibility.Public || type.ContainingAssembly.GivesAccessTo(assembly);
+
+    private static bool IsCompatibleDestinationPolyfill(INamedTypeSymbol source, INamedTypeSymbol destination)
+    {
+        if (source.DeclaredAccessibility != Accessibility.Internal ||
+            destination.DeclaredAccessibility != Accessibility.Internal ||
+            source.IsFileLocal ||
+            destination.IsFileLocal ||
+            source.TypeKind != destination.TypeKind ||
+            source.IsStatic != destination.IsStatic ||
+            source.IsAbstract != destination.IsAbstract ||
+            source.IsSealed != destination.IsSealed ||
+            source.IsRecord != destination.IsRecord ||
+            source.IsReadOnly != destination.IsReadOnly ||
+            source.IsRefLikeType != destination.IsRefLikeType ||
+            source.Arity != destination.Arity)
+        {
+            return false;
+        }
+
+        if (!TypeIdentityMatches(source.BaseType, destination.BaseType))
+            return false;
+
+        if (!TypeParametersMatch(source.TypeParameters, destination.TypeParameters))
+            return false;
+
+        var sourceInterfaces = source.Interfaces.Select(FormatTypeIdentity).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var destinationInterfaces = destination.Interfaces.Select(FormatTypeIdentity).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        if (!sourceInterfaces.SequenceEqual(destinationInterfaces, StringComparer.Ordinal))
+            return false;
+
+        var sourceMembers = GetPolyfillMemberSignatures(source);
+        var destinationMembers = GetPolyfillMemberSignatures(destination);
+        return sourceMembers.SequenceEqual(destinationMembers, StringComparer.Ordinal);
+    }
+
+    private static bool TypeIdentityMatches(ITypeSymbol? source, ITypeSymbol? destination) =>
+        (source, destination) switch
+        {
+            (null, null) => true,
+            (null, _) or (_, null) => false,
+            _ => string.Equals(FormatTypeIdentity(source), FormatTypeIdentity(destination), StringComparison.Ordinal),
+        };
+
+    private static string FormatTypeIdentity(ITypeSymbol type)
+    {
+        if (type is ITypeParameterSymbol typeParameter)
+        {
+            var scope = typeParameter.TypeParameterKind == TypeParameterKind.Method ? "M" : "T";
+            return $"!{scope}{typeParameter.Ordinal}";
+        }
+
+        if (type is IArrayTypeSymbol array)
+            return $"{FormatTypeIdentity(array.ElementType)}[{new string(',', array.Rank - 1)}]";
+
+        if (type is IPointerTypeSymbol pointer)
+            return $"{FormatTypeIdentity(pointer.PointedAtType)}*";
+
+        if (type is INamedTypeSymbol named)
+        {
+            var prefix = named.ContainingType is not null
+                ? $"{FormatTypeIdentity(named.ContainingType)}+"
+                : named.ContainingNamespace is { IsGlobalNamespace: false } ns
+                    ? $"{ns.ToDisplayString()}."
+                    : string.Empty;
+            var baseName = $"{prefix}{named.MetadataName}";
+            if (!named.IsGenericType || named.TypeArguments.Length == 0)
+                return baseName;
+
+            var args = string.Join(",", named.TypeArguments.Select(FormatTypeIdentity));
+            return $"{baseName}<{args}>";
+        }
+
+        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    }
+
+    private static bool TypeParametersMatch(
+        ImmutableArray<ITypeParameterSymbol> source,
+        ImmutableArray<ITypeParameterSymbol> destination)
+    {
+        if (source.Length != destination.Length)
+            return false;
+
+        for (var i = 0; i < source.Length; i++)
+        {
+            var s = source[i];
+            var d = destination[i];
+            if (s.Variance != d.Variance ||
+                s.HasReferenceTypeConstraint != d.HasReferenceTypeConstraint ||
+                s.HasValueTypeConstraint != d.HasValueTypeConstraint ||
+                s.HasUnmanagedTypeConstraint != d.HasUnmanagedTypeConstraint ||
+                s.HasNotNullConstraint != d.HasNotNullConstraint ||
+                s.HasConstructorConstraint != d.HasConstructorConstraint)
+            {
+                return false;
+            }
+
+            var sConstraints = s.ConstraintTypes.Select(FormatTypeIdentity).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            var dConstraints = d.ConstraintTypes.Select(FormatTypeIdentity).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            if (!sConstraints.SequenceEqual(dConstraints, StringComparer.Ordinal))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static string[] GetPolyfillMemberSignatures(INamedTypeSymbol type)
+    {
+        return type.GetMembers()
+            .Where(member => member.DeclaredAccessibility != Accessibility.Private)
+            .Where(member => member is not IMethodSymbol method ||
+                             (method.MethodKind is not MethodKind.PropertyGet
+                                 and not MethodKind.PropertySet
+                                 and not MethodKind.EventAdd
+                                 and not MethodKind.EventRemove
+                                 and not MethodKind.EventRaise &&
+                              (!method.IsImplicitlyDeclared || method.MethodKind == MethodKind.Constructor)))
+            .Where(member => member is IMethodSymbol or not { IsImplicitlyDeclared: true })
+            .Where(member => member is not INamedTypeSymbol)
+            .Select(FormatMemberSignature)
+            .OrderBy(signature => signature, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static string FormatMemberSignature(ISymbol member)
+    {
+        var modifiers = $"{member.DeclaredAccessibility}:static={member.IsStatic}:virtual={member.IsVirtual}:abstract={member.IsAbstract}:override={member.IsOverride}:sealed={member.IsSealed}";
+        return member switch
+        {
+            IFieldSymbol field =>
+                $"F:{modifiers}:{field.Name}:{field.IsConst}:{field.IsReadOnly}:{field.ConstantValue}:{FormatTypeIdentity(field.Type)}",
+            IPropertySymbol property =>
+                $"P:{modifiers}:{property.Name}:{property.IsIndexer}:{property.RefKind}:{FormatTypeIdentity(property.Type)}:" +
+                $"{property.GetMethod is not null}:{property.SetMethod is not null}:{property.SetMethod?.IsInitOnly == true}:" +
+                $"({string.Join(",", property.Parameters.Select(FormatParameterSignature))})",
+            IEventSymbol @event =>
+                $"E:{modifiers}:{@event.Name}:{FormatTypeIdentity(@event.Type)}",
+            IMethodSymbol method =>
+                $"M:{modifiers}:{method.MethodKind}:{method.Name}:{method.Arity}:{method.IsReadOnly}:{method.RefKind}:{FormatTypeIdentity(method.ReturnType)}:" +
+                $"({string.Join(",", method.TypeParameters.Select(tp => $"{tp.Variance}:{tp.HasReferenceTypeConstraint}:{tp.HasValueTypeConstraint}:{tp.HasUnmanagedTypeConstraint}:{tp.HasNotNullConstraint}:{tp.HasConstructorConstraint}:{string.Join("|", tp.ConstraintTypes.Select(FormatTypeIdentity).OrderBy(x => x, StringComparer.Ordinal))}"))}) :" +
+                $"({string.Join(",", method.Parameters.Select(FormatParameterSignature))})",
+            _ => $"{member.Kind}:{modifiers}:{member.MetadataName}",
+        };
+    }
+
+    private static string FormatParameterSignature(IParameterSymbol parameter) =>
+        $"{parameter.RefKind}:{parameter.IsParams}:{parameter.IsOptional}:{FormatTypeIdentity(parameter.Type)}";
 
     /// <summary>
     /// Removes the moved declaration from every project that compiles the source file, so none keeps a second

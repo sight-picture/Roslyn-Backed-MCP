@@ -604,6 +604,26 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
+    [DataRow("internal class Thing { public int TargetOnly => 2; }", DisplayName = "different internal member")]
+    [DataRow("public class Thing { public int SourceOnly => 1; }", DisplayName = "public destination type")]
+    [DataRow("internal struct Thing { public int SourceOnly => 1; }", DisplayName = "different type kind")]
+    public async Task Move_Type_To_Project_Preview_Refuses_When_An_Inaccessible_Source_Type_Would_Rebind_To_An_Unrelated_Destination_Type(
+        string destinationTypeDeclaration)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        await File.WriteAllTextAsync(workspace.GetPath("AnimalsShared", "Own.cs"), $"namespace Common;\n\n{destinationTypeDeclaration}\n");
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "InternalSourceType.cs"), "namespace Common;\n\ninternal class Thing { public int SourceOnly => 1; }\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { private Common.Thing? _value; }\n",
+            UnrelatedConsumer, addTarget: false);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "resolves 'Common.Thing' to a different type");
+    }
+
+    [TestMethod]
     public async Task Move_Type_To_Project_Preview_Verifies_Consumers_Against_Transitive_References()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
