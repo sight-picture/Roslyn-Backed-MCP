@@ -132,6 +132,175 @@ public sealed class MsBuildEvaluationCacheTests : TestBase
             }, id => WorkspaceManager.Close(id), fixture.Dispose);
     }
 
+    [TestMethod]
+    public async Task EvaluateProperty_FailedLoadThenRepairedFileAtSameVersion_Succeeds()
+    {
+        var fixture = CreateProjectFixture("FailedLoadRepair.csproj", ProjectXml("before"));
+        await RunCacheFixtureAsync(
+            async () => (await WorkspaceManager.LoadAsync(fixture.ProjectPath, CancellationToken.None)).WorkspaceId,
+            async workspaceId =>
+            {
+                var projectName = (await WorkspaceManager.GetStatusAsync(workspaceId, CancellationToken.None))
+                    .Projects[0].Name;
+
+                // Corrupt the project file on disk without reloading (workspace version unchanged).
+                File.WriteAllText(fixture.ProjectPath, "<Project><PropertyGroup>");
+
+                var ex = await Assert.ThrowsAsync<Exception>(() =>
+                    MsBuildEvaluationService.EvaluatePropertyAsync(
+                        workspaceId, projectName, ProbePropertyName, CancellationToken.None));
+                Assert.AreEqual("Microsoft.Build.Exceptions.InvalidProjectFileException", ex.GetType().FullName);
+
+                // Repair the project file at the SAME workspace version.
+                File.WriteAllText(fixture.ProjectPath, ProjectXml("repaired"));
+
+                var recovered = await MsBuildEvaluationService.EvaluatePropertyAsync(
+                    workspaceId, projectName, ProbePropertyName, CancellationToken.None);
+                Assert.AreEqual("repaired", recovered.EvaluatedValue,
+                    "A failed MSBuild load must not stay cached; after repairing the project file at the same workspace version, the next query must succeed.");
+            }, id => WorkspaceManager.Close(id), fixture.Dispose);
+    }
+
+    [TestMethod]
+    public async Task AllQueryApis_ExplicitReleaseAndCustomWorkspaceGlobals_ReturnBoundValues()
+    {
+        var fixture = CreateProjectFixture(
+            "ContextGlobalsProbe.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <ContextProbeValue>default</ContextProbeValue>
+                <ContextProbeValue Condition="'$(Configuration)' == 'Release' and '$(CustomEvalFlag)' == 'enabled'">release-custom</ContextProbeValue>
+              </PropertyGroup>
+              <ItemGroup>
+                <ContextProbeItem Include="DefaultItem" />
+                <ContextProbeItem Include="ReleaseCustomItem" Condition="'$(Configuration)' == 'Release' and '$(CustomEvalFlag)' == 'enabled'" />
+              </ItemGroup>
+            </Project>
+            """);
+        var globals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Configuration"] = "Release",
+            ["CustomEvalFlag"] = "enabled",
+        };
+        await RunCacheFixtureAsync(
+            async () => (await WorkspaceManager.LoadAsync(fixture.ProjectPath, globals, CancellationToken.None)).WorkspaceId,
+            async workspaceId =>
+            {
+                var projectName = (await WorkspaceManager.GetStatusAsync(workspaceId, CancellationToken.None))
+                    .Projects[0].Name;
+
+                var prop = await MsBuildEvaluationService.EvaluatePropertyAsync(
+                    workspaceId, projectName, "ContextProbeValue", CancellationToken.None);
+                Assert.AreEqual("release-custom", prop.EvaluatedValue);
+
+                var items = await MsBuildEvaluationService.EvaluateItemsAsync(
+                    workspaceId, projectName, "ContextProbeItem", CancellationToken.None);
+                CollectionAssert.Contains(items.Items.Select(i => i.Include).ToList(), "ReleaseCustomItem");
+
+                var dump = await MsBuildEvaluationService.GetEvaluatedPropertiesAsync(
+                    workspaceId,
+                    projectName,
+                    propertyNameFilter: null,
+                    includedNames: ["ContextProbeValue", "Configuration", "CustomEvalFlag"],
+                    CancellationToken.None);
+                Assert.AreEqual("release-custom", dump.Properties["ContextProbeValue"]);
+                Assert.AreEqual("Release", dump.Properties["Configuration"]);
+                Assert.AreEqual("enabled", dump.Properties["CustomEvalFlag"]);
+            }, id => WorkspaceManager.Close(id), fixture.Dispose);
+    }
+
+    [TestMethod]
+    public async Task AllQueryApis_MultiTargetProject_DistinguishTargetFrameworksWithoutCacheCollision()
+    {
+        var fixture = CreateProjectFixture(
+            "MultiTargetContextProbe.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+                <TfmProbeValue Condition="'$(TargetFramework)' == 'net8.0'">value-net8</TfmProbeValue>
+                <TfmProbeValue Condition="'$(TargetFramework)' == 'net10.0'">value-net10</TfmProbeValue>
+              </PropertyGroup>
+              <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+                <TfmProbeItem Include="ItemNet8" />
+              </ItemGroup>
+              <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+                <TfmProbeItem Include="ItemNet10" />
+              </ItemGroup>
+            </Project>
+            """);
+        await RunCacheFixtureAsync(
+            async () => (await WorkspaceManager.LoadAsync(fixture.ProjectPath, CancellationToken.None)).WorkspaceId,
+            async workspaceId =>
+            {
+                var solution = WorkspaceManager.GetCurrentSolution(workspaceId);
+                var net8Project = solution.Projects.Single(p =>
+                    p.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions
+                        .TryGetValue("build_property.TargetFramework", out var tfm) && tfm == "net8.0");
+                var net10Project = solution.Projects.Single(p =>
+                    p.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions
+                        .TryGetValue("build_property.TargetFramework", out var tfm) && tfm == "net10.0");
+
+                // Query net8.0 then net10.0 back-to-back across all three APIs to verify
+                // both TFM-bound evaluation and separate cache identities.
+                var prop8 = await MsBuildEvaluationService.EvaluatePropertyAsync(
+                    workspaceId, net8Project.Name, "TfmProbeValue", CancellationToken.None);
+                var prop10 = await MsBuildEvaluationService.EvaluatePropertyAsync(
+                    workspaceId, net10Project.Name, "TfmProbeValue", CancellationToken.None);
+                Assert.AreEqual("value-net8", prop8.EvaluatedValue);
+                Assert.AreEqual("value-net10", prop10.EvaluatedValue);
+
+                var items8 = await MsBuildEvaluationService.EvaluateItemsAsync(
+                    workspaceId, net8Project.Name, "TfmProbeItem", CancellationToken.None);
+                var items10 = await MsBuildEvaluationService.EvaluateItemsAsync(
+                    workspaceId, net10Project.Name, "TfmProbeItem", CancellationToken.None);
+                CollectionAssert.AreEquivalent(new[] { "ItemNet8" }, items8.Items.Select(i => i.Include).ToArray());
+                CollectionAssert.AreEquivalent(new[] { "ItemNet10" }, items10.Items.Select(i => i.Include).ToArray());
+
+                var dump8 = await MsBuildEvaluationService.GetEvaluatedPropertiesAsync(
+                    workspaceId, net8Project.Name, null, ["TargetFramework", "TfmProbeValue"], CancellationToken.None);
+                var dump10 = await MsBuildEvaluationService.GetEvaluatedPropertiesAsync(
+                    workspaceId, net10Project.Name, null, ["TargetFramework", "TfmProbeValue"], CancellationToken.None);
+                Assert.AreEqual("net8.0", dump8.Properties["TargetFramework"]);
+                Assert.AreEqual("value-net8", dump8.Properties["TfmProbeValue"]);
+                Assert.AreEqual("net10.0", dump10.Properties["TargetFramework"]);
+                Assert.AreEqual("value-net10", dump10.Properties["TfmProbeValue"]);
+            }, id => WorkspaceManager.Close(id), fixture.Dispose);
+    }
+
+    [TestMethod]
+    public void BuildContextKey_AvoidsSeparatorCollisions_AndNormalizesKeyCasing()
+    {
+        var packed = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = "1;B=2",
+            });
+        var split = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = "1",
+                ["B"] = "2",
+            });
+        Assert.AreNotEqual(packed, split,
+            "Values containing ';' and '=' must not collide with separate key-value pairs.");
+
+        var lower = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["configuration"] = "Release",
+            });
+        var pascal = RoslynMcp.Roslyn.Services.MsBuildEvaluationService.BuildContextKey(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Configuration"] = "Release",
+            });
+        Assert.AreEqual(lower, pascal,
+            "Equivalent OrdinalIgnoreCase property names must produce the same cache context key.");
+    }
+
     private static Task RunCacheFixtureAsync(
         Func<Task<string>> loadWorkspace,
         Func<string, Task> body,

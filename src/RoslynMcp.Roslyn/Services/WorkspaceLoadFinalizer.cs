@@ -4,17 +4,19 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
+using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
 /// The read-side state a freshly opened workspace is published with: per-project status, the
-/// physical document-path index, and the restore/build readiness flags.
+/// physical document-path index, per-project MSBuild evaluation contexts, and the restore/build readiness flags.
 /// </summary>
 internal sealed record WorkspaceLoadProjection(
     ImmutableArray<ProjectStatusDto> ProjectStatuses,
     ImmutableHashSet<string> DocumentPaths,
+    ImmutableDictionary<ProjectId, MsBuildProjectContext> ProjectContexts,
     bool RestoreRequired,
     bool BuildRequired);
 
@@ -62,6 +64,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         var solution = workspace.CurrentSolution;
         var projectStatuses = BuildProjectStatuses(solution, logger, evaluation);
         var documentPaths = BuildDocumentPathIndex(solution);
+        var projectContexts = BuildProjectContexts(workspace, solution);
         var restoreRequired = restoreStalenessDetector.DetectRestoreRequired(projectStatuses, workspace.Properties, logger, evaluation) ||
                               RestoreStalenessDetector.HasRestoreRequiredWorkspaceDiagnostics(diagnostics);
         // restore-required-vs-build-conflation: an unresolved-analyzer warning is a missing
@@ -70,7 +73,21 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         // rather than a no-op `dotnet restore`.
         var buildRequired = WorkspaceDiagnosticClassifier.HasBuildRequired(diagnostics);
 
-        return new WorkspaceLoadProjection(projectStatuses, documentPaths, restoreRequired, buildRequired);
+        return new WorkspaceLoadProjection(projectStatuses, documentPaths, projectContexts, restoreRequired, buildRequired);
+    }
+
+    private static ImmutableDictionary<ProjectId, MsBuildProjectContext> BuildProjectContexts(
+        MSBuildWorkspace workspace,
+        Solution solution)
+    {
+        var workspaceGlobals = MsBuildMetadataHelper.GetWorkspaceGlobalProperties(workspace);
+        var builder = ImmutableDictionary.CreateBuilder<ProjectId, MsBuildProjectContext>();
+        foreach (var project in solution.Projects)
+        {
+            builder[project.Id] = MsBuildProjectContext.FromWorkspaceAndProject(workspaceGlobals, project);
+        }
+
+        return builder.ToImmutable();
     }
 
     /// <summary>

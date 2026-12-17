@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -191,13 +192,108 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
             return null;
         }
 
-        var changedProjects = previewEntry.ModifiedSolution
-            .GetChanges(previewEntry.OriginalSolution)
-            .GetProjectChanges()
-            .Select(projectChange => projectChange.NewProject.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        return changedProjects.Count == 1 ? changedProjects[0] : null;
+        var originalSolution = previewEntry.OriginalSolution;
+        var modifiedSolution = previewEntry.ModifiedSolution;
+        var solutionChanges = modifiedSolution.GetChanges(originalSolution);
+        if (solutionChanges.GetAddedProjects().Any() || solutionChanges.GetRemovedProjects().Any())
+        {
+            return null;
+        }
+
+        var projectChanges = solutionChanges.GetProjectChanges().ToList();
+        if (projectChanges.Count == 0)
+        {
+            return null;
+        }
+
+        var affectedProjectIds = new HashSet<ProjectId>();
+        var changedPaths = new HashSet<string>(FileSystemPath.Comparer);
+        foreach (var projectChange in projectChanges)
+        {
+            affectedProjectIds.Add(projectChange.ProjectId);
+            CollectChangedFilePaths(projectChange, changedPaths);
+        }
+
+        if (changedPaths.Count > 0)
+        {
+            AddLinkedOwnerProjects(modifiedSolution, changedPaths, affectedProjectIds);
+            AddLinkedOwnerProjects(originalSolution, changedPaths, affectedProjectIds);
+        }
+
+        var seedProjects = affectedProjectIds.ToList();
+        AddDependentProjects(modifiedSolution, seedProjects, affectedProjectIds);
+        AddDependentProjects(originalSolution, seedProjects, affectedProjectIds);
+
+        if (affectedProjectIds.Count != 1)
+        {
+            return null;
+        }
+
+        var singleProjectId = affectedProjectIds.First();
+        return (modifiedSolution.GetProject(singleProjectId) ?? originalSolution.GetProject(singleProjectId))?.Name;
+    }
+
+    private static void CollectChangedFilePaths(ProjectChanges projectChange, HashSet<string> changedPaths)
+    {
+        foreach (var docId in projectChange.GetChangedDocuments())
+        {
+            AddResolvedPath(projectChange.NewProject.GetDocument(docId)?.FilePath, changedPaths);
+            AddResolvedPath(projectChange.OldProject.GetDocument(docId)?.FilePath, changedPaths);
+        }
+
+        foreach (var docId in projectChange.GetAddedDocuments())
+        {
+            AddResolvedPath(projectChange.NewProject.GetDocument(docId)?.FilePath, changedPaths);
+        }
+
+        foreach (var docId in projectChange.GetRemovedDocuments())
+        {
+            AddResolvedPath(projectChange.OldProject.GetDocument(docId)?.FilePath, changedPaths);
+        }
+    }
+
+    private static void AddResolvedPath(string? filePath, HashSet<string> paths)
+    {
+        if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            paths.Add(PhysicalPathResolver.Resolve(filePath));
+        }
+    }
+
+    private static void AddLinkedOwnerProjects(
+        Solution solution,
+        HashSet<string> changedPaths,
+        HashSet<ProjectId> affectedProjectIds)
+    {
+        foreach (var project in solution.Projects)
+        {
+            if (affectedProjectIds.Contains(project.Id))
+            {
+                continue;
+            }
+
+            if (project.Documents.Any(doc =>
+                !string.IsNullOrWhiteSpace(doc.FilePath)
+                && changedPaths.Contains(PhysicalPathResolver.Resolve(doc.FilePath))))
+            {
+                affectedProjectIds.Add(project.Id);
+            }
+        }
+    }
+
+    private static void AddDependentProjects(
+        Solution solution,
+        IReadOnlyCollection<ProjectId> seedProjects,
+        HashSet<ProjectId> affectedProjectIds)
+    {
+        var graph = solution.GetProjectDependencyGraph();
+        foreach (var projectId in seedProjects)
+        {
+            if (solution.GetProject(projectId) is not null)
+            {
+                affectedProjectIds.UnionWith(graph.GetProjectsThatTransitivelyDependOnThisProject(projectId));
+            }
+        }
     }
 
     private async Task<CompilationErrorSnapshot> CapturePreApplyBaselineAsync(
