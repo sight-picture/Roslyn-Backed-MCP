@@ -153,11 +153,94 @@ internal sealed class DocumentSetPersistenceService
                 ct).ConfigureAwait(false);
         }
 
+        var syncedSolution = await SyncLinkedSiblingDocumentsAsync(
+            modifiedSolution,
+            solutionChanges,
+            ct).ConfigureAwait(false);
+
         await ApplyChangesAsync(
             workspaceId,
-            modifiedSolution,
+            syncedSolution,
             persistenceState,
             ct).ConfigureAwait(false);
+    }
+
+    private static async Task<Solution> SyncLinkedSiblingDocumentsAsync(
+        Solution modifiedSolution,
+        SolutionChanges solutionChanges,
+        CancellationToken ct)
+    {
+        var changedDocIds = new HashSet<DocumentId>();
+        var excludedDocIds = new HashSet<DocumentId>();
+        foreach (var projectChange in solutionChanges.GetProjectChanges())
+        {
+            foreach (var id in projectChange.GetChangedDocuments())
+            {
+                changedDocIds.Add(id);
+                excludedDocIds.Add(id);
+            }
+
+            foreach (var id in projectChange.GetAddedDocuments())
+            {
+                excludedDocIds.Add(id);
+            }
+
+            foreach (var id in projectChange.GetRemovedDocuments())
+            {
+                excludedDocIds.Add(id);
+            }
+        }
+
+        if (changedDocIds.Count == 0)
+        {
+            return modifiedSolution;
+        }
+
+        var updatedTextsByPath = new Dictionary<string, Microsoft.CodeAnalysis.Text.SourceText>(FileSystemPath.Comparer);
+        foreach (var docId in changedDocIds)
+        {
+            var doc = modifiedSolution.GetDocument(docId);
+            if (doc is null || string.IsNullOrWhiteSpace(doc.FilePath))
+            {
+                continue;
+            }
+
+            var resolvedPath = PhysicalPathResolver.Resolve(doc.FilePath);
+            if (!updatedTextsByPath.ContainsKey(resolvedPath))
+            {
+                updatedTextsByPath[resolvedPath] = await doc.GetTextAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        if (updatedTextsByPath.Count == 0)
+        {
+            return modifiedSolution;
+        }
+
+        var syncedSolution = modifiedSolution;
+        foreach (var project in modifiedSolution.Projects)
+        {
+            foreach (var doc in project.Documents)
+            {
+                if (excludedDocIds.Contains(doc.Id) || string.IsNullOrWhiteSpace(doc.FilePath))
+                {
+                    continue;
+                }
+
+                if (!updatedTextsByPath.TryGetValue(PhysicalPathResolver.Resolve(doc.FilePath), out var newText))
+                {
+                    continue;
+                }
+
+                var currentText = await doc.GetTextAsync(ct).ConfigureAwait(false);
+                if (!currentText.ContentEquals(newText))
+                {
+                    syncedSolution = syncedSolution.WithDocumentText(doc.Id, newText);
+                }
+            }
+        }
+
+        return syncedSolution;
     }
 
     private async Task PersistProjectDocumentChangesAsync(
