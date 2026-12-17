@@ -1106,7 +1106,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     }
 
     [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Leaves_Inactive_Unbraced_And_Unrelated_Registrations_Alone()
+    public async Task Split_Service_With_Di_Preview_Leaves_Inactive_And_Unbraced_Registrations_Alone()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var serviceFilePath = await WriteSplitServiceAsync(workspace, "GuardService");
@@ -1117,11 +1117,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             "        if (sample.Length > 0)\n            services.AddTransient<GuardService>();\n";
         var registrations = await WriteRegistrationsAsync(workspace, "GuardRegistrations",
             "        services.AddTransient<GuardService>();\n" + inactive);
-        var decoy = workspace.GetPath("SampleApp", "DecoyRegistrations.cs");
-        const string decoyText =
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace Decoys;\n\npublic class GuardService { }\n\n" +
-            "public static class DecoyRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<GuardService>();\n    }\n}\n";
-        await File.WriteAllTextAsync(decoy, decoyText);
         AddDependencyInjectionReferences(workspace, "SampleApp");
         await workspace.LoadAsync(CancellationToken.None);
         var text = await File.ReadAllTextAsync(registrations);
@@ -1135,6 +1130,29 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         var contents = await File.ReadAllTextAsync(registrations);
         StringAssert.Contains(contents, inactive);
         AssertContainsNormalized(contents, "services.AddTransient<GuardServiceA>();\n        services.AddTransient<GuardServiceB>();\n        services.AddTransient<GuardService>();\n#if");
+    }
+
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Leaves_Unrelated_Same_Named_Type_Registrations_Alone()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = await WriteSplitServiceAsync(workspace, "GuardService");
+        var registrations = await WriteRegistrationsAsync(workspace, "GuardRegistrations",
+            "        services.AddTransient<GuardService>();\n");
+        var decoy = workspace.GetPath("SampleApp", "DecoyRegistrations.cs");
+        const string decoyText =
+            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace Decoys;\n\npublic class GuardService { }\n\n" +
+            "public static class DecoyRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<GuardService>();\n    }\n}\n";
+        await File.WriteAllTextAsync(decoy, decoyText);
+        AddDependencyInjectionReferences(workspace, "SampleApp");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "GuardService");
+
+        Assert.IsNull(preview.Warnings, preview.Warnings is null ? null : string.Join("\n", preview.Warnings));
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+        var contents = await File.ReadAllTextAsync(registrations);
+        AssertContainsNormalized(contents, "services.AddTransient<GuardServiceA>();\n        services.AddTransient<GuardServiceB>();");
         Assert.AreEqual(decoyText, await File.ReadAllTextAsync(decoy));
     }
 

@@ -545,13 +545,7 @@ public sealed class RefactoringService : IRefactoringService
 
         if (unnecessaryUsings.Count > 0)
         {
-            root = root.RemoveNodes(unnecessaryUsings, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
-            if (root is CompilationUnitSyntax cu)
-            {
-                cu = TriviaNormalizationHelper.NormalizeLeadingTrivia(cu);
-                cu = TriviaNormalizationHelper.CollapseBlankLinesInUsingBlock(cu);
-                root = cu;
-            }
+            root = TriviaNormalizationHelper.RemoveUnusedUsings(root, unnecessaryUsings);
             document = document.WithSyntaxRoot(root);
         }
 
