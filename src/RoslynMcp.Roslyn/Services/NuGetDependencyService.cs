@@ -98,7 +98,6 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         var projectDtos = new List<NuGetProjectDto>();
         var packageMap = new Dictionary<(string Id, string Version), List<string>>();
         var failedProjectCount = 0;
-        var packagesPropsPath = MsBuildMetadataHelper.FindDirectoryPackagesProps(_workspace.GetStatus(workspaceId).LoadedPath);
 
         foreach (var project in solution.Projects)
         {
@@ -112,23 +111,39 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             {
                 // BUG-N7: Use evaluated MSBuild items so PackageReference from Directory.Build.props
                 // / targets / imports matches `evaluate_msbuild_items` and the real restore graph.
-                var evaluated = await _msBuildEvaluation.EvaluateItemsAsync(
-                    workspaceId, project.Name, "PackageReference", ct).ConfigureAwait(false);
+                var (packageReferenceItems, isCpmEnabled, isOverrideEnabled, centralVersions) =
+                    await EvaluateProjectPackagePolicyAsync(workspaceId, project, ct).ConfigureAwait(false);
 
-                foreach (var item in evaluated.Items)
+                foreach (var item in packageReferenceItems)
                 {
                     var id = item.Include;
                     if (string.IsNullOrWhiteSpace(id))
                         continue;
 
-                    item.Metadata.TryGetValue("Version", out var version);
-                    version ??= "centrally-managed";
+                    string version;
+                    if (isCpmEnabled &&
+                        isOverrideEnabled &&
+                        item.Metadata.TryGetValue("VersionOverride", out var versionOverride) &&
+                        !string.IsNullOrWhiteSpace(versionOverride))
+                    {
+                        version = versionOverride.Trim();
+                    }
+                    else if (item.Metadata.TryGetValue("Version", out var explicitVersion) &&
+                             !string.IsNullOrWhiteSpace(explicitVersion))
+                    {
+                        version = explicitVersion.Trim();
+                    }
+                    else
+                    {
+                        version = "centrally-managed";
+                    }
 
                     string? resolvedCentral = null;
                     if (string.Equals(version, "centrally-managed", StringComparison.OrdinalIgnoreCase) &&
-                        packagesPropsPath is not null)
+                        isCpmEnabled &&
+                        centralVersions is not null)
                     {
-                        resolvedCentral = MsBuildMetadataHelper.TryGetCentralPackageVersion(packagesPropsPath, id);
+                        centralVersions.TryGetValue(id, out resolvedCentral);
                     }
 
                     packages.Add(new NuGetPackageReferenceDto(id, version, resolvedCentral));
@@ -209,6 +224,77 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             new NuGetDependencyResultDto(packageDtos, projectDtos),
             IsComplete: failedProjectCount == 0,
             FailedProjectCount: failedProjectCount);
+    }
+
+    private static readonly string[] CpmPolicyPropertyNames =
+    [
+        "ManagePackageVersionsCentrally",
+        "CentralPackageVersionOverrideEnabled",
+    ];
+
+    private async Task<(IReadOnlyList<MsBuildItemInstanceDto> PackageReferences, bool IsCpmEnabled, bool IsOverrideEnabled, Dictionary<string, string>? CentralVersions)>
+        EvaluateProjectPackagePolicyAsync(
+            string workspaceId,
+            Microsoft.CodeAnalysis.Project project,
+            CancellationToken ct)
+    {
+        if (_msBuildEvaluation is MsBuildEvaluationService concreteEval)
+        {
+            var evaluated = concreteEval.GetEvaluatedProject(workspaceId, project, ct);
+            var isCpmEnabled = evaluated.PropertiesByName.TryGetValue("ManagePackageVersionsCentrally", out var cpmValue) &&
+                string.Equals(cpmValue, "true", StringComparison.OrdinalIgnoreCase);
+            var isOverrideEnabled = !evaluated.PropertiesByName.TryGetValue("CentralPackageVersionOverrideEnabled", out var overrideValue) ||
+                !string.Equals(overrideValue, "false", StringComparison.OrdinalIgnoreCase);
+            var centralVersions = isCpmEnabled
+                ? BuildCentralVersionMap(evaluated.Items["PackageVersion"])
+                : null;
+            return (evaluated.Items["PackageReference"].ToList(), isCpmEnabled, isOverrideEnabled, centralVersions);
+        }
+
+        var packageReferences = (await _msBuildEvaluation.EvaluateItemsAsync(
+            workspaceId, project.Name, "PackageReference", ct).ConfigureAwait(false)).Items;
+        var needsPolicy = packageReferences.Any(static item =>
+            !item.Metadata.TryGetValue("Version", out var v) ||
+            string.IsNullOrWhiteSpace(v) ||
+            (item.Metadata.TryGetValue("VersionOverride", out var vo) && !string.IsNullOrWhiteSpace(vo)));
+        if (!needsPolicy)
+        {
+            return (packageReferences, IsCpmEnabled: false, IsOverrideEnabled: false, CentralVersions: null);
+        }
+
+        var propsDump = await _msBuildEvaluation.GetEvaluatedPropertiesAsync(
+            workspaceId, project.Name, propertyNameFilter: null, CpmPolicyPropertyNames, ct).ConfigureAwait(false);
+        var fallbackCpm = propsDump.Properties.TryGetValue("ManagePackageVersionsCentrally", out var fallbackCpmValue) &&
+            string.Equals(fallbackCpmValue, "true", StringComparison.OrdinalIgnoreCase);
+        var fallbackOverride = !propsDump.Properties.TryGetValue("CentralPackageVersionOverrideEnabled", out var fallbackOverrideValue) ||
+            !string.Equals(fallbackOverrideValue, "false", StringComparison.OrdinalIgnoreCase);
+        if (!fallbackCpm)
+        {
+            return (packageReferences, IsCpmEnabled: false, IsOverrideEnabled: fallbackOverride, CentralVersions: null);
+        }
+
+        var packageVersions = (await _msBuildEvaluation.EvaluateItemsAsync(
+            workspaceId, project.Name, "PackageVersion", ct).ConfigureAwait(false)).Items;
+        return (packageReferences, IsCpmEnabled: true, fallbackOverride, BuildCentralVersionMap(packageVersions));
+    }
+
+    private static Dictionary<string, string> BuildCentralVersionMap(IEnumerable<MsBuildItemInstanceDto> packageVersionItems)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pv in packageVersionItems)
+        {
+            if (string.IsNullOrWhiteSpace(pv.Include))
+            {
+                continue;
+            }
+
+            if (pv.Metadata.TryGetValue("Version", out var pvVersion) && !string.IsNullOrWhiteSpace(pvVersion))
+            {
+                map[pv.Include.Trim()] = pvVersion.Trim();
+            }
+        }
+
+        return map;
     }
 
     private static string GetDisplayVersion(string version, string? resolvedCentralVersion)
@@ -362,7 +448,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// Hashes the lockfile-equivalent inputs (Directory.Packages.props and per-project
     /// packages.lock.json) so cache entries invalidate when package references change without
     /// a workspace version bump. Conservative — when the relevant files don't exist or can't
-    /// be read, returns "<unknown>" which still keys the cache (just less precisely).
+    /// be read, returns <c>&lt;unknown&gt;</c> which still keys the cache (just less precisely).
     /// </summary>
     private static string ComputeLockfileHash(string solutionOrProjectPath, string? projectFilter)
     {

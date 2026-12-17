@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
-using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -210,8 +209,14 @@ internal class RestoreStalenessDetector
         ILogger logger,
         MsBuildMetadataHelper.SharedEvaluation? evaluation)
     {
+        var seenPaths = new HashSet<string>(FileSystemPath.Comparer);
         foreach (var project in projects)
         {
+            if (string.IsNullOrWhiteSpace(project.FilePath) || !seenPaths.Add(project.FilePath))
+            {
+                continue;
+            }
+
             if (IsRestoreRequired(project.FilePath, globalProperties, logger, evaluation))
             {
                 return true;
@@ -232,35 +237,42 @@ internal class RestoreStalenessDetector
             return false;
         }
 
-        Dictionary<string, PackageExpectation> expectedPackages;
+        RestoreEvaluationState state;
         try
         {
-            expectedPackages = CollectExpectedPackages(projectFilePath);
+            state = EvaluateRestoreState(projectFilePath, globalProperties, evaluation);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex) ||
+                                   ex is IOException or UnauthorizedAccessException or JsonException)
         {
             logger.LogDebug("restore-drift metadata could not be read ({FailureType}); package expectations are unknown.",
                 ex.GetType().Name);
             return false;
         }
 
-        if (expectedPackages.Count == 0)
+        if (state.Expectations.Count == 0)
         {
             return false;
         }
 
+        if (state.ExistingAssetsPath is null)
+        {
+            logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
+            return true;
+        }
+
         try
         {
-            var assets = LoadAssetsPackageVersions(projectFilePath, globalProperties, evaluation);
+            var assets = LoadAssetsPackageVersions(state.ExistingAssetsPath);
             if (assets is null)
             {
                 logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
                 return true;
             }
 
-            foreach (var (packageId, expectation) in expectedPackages)
+            foreach (var expectation in state.Expectations)
             {
-                if (!assets.Value.PackageVersions.TryGetValue(packageId, out var assetVersions))
+                if (!assets.Value.PackageVersions.TryGetValue(expectation.PackageId, out var assetVersions))
                 {
                     return true;
                 }
@@ -274,7 +286,7 @@ internal class RestoreStalenessDetector
                 if (expectation.UsesCentralVersion)
                 {
                     if (string.IsNullOrWhiteSpace(expectation.RequestedVersion) ||
-                        !assets.Value.CentralPackageVersions.TryGetValue(packageId, out var centralVersions) ||
+                        !assets.Value.CentralPackageVersions.TryGetValue(expectation.PackageId, out var centralVersions) ||
                         !PackageVersionMatches(expectation.RequestedVersion!, centralVersions))
                     {
                         return true;
@@ -294,120 +306,122 @@ internal class RestoreStalenessDetector
         return false;
     }
 
-    private static Dictionary<string, PackageExpectation> CollectExpectedPackages(string projectFilePath)
-    {
-        var expected = new Dictionary<string, PackageExpectation>(StringComparer.OrdinalIgnoreCase);
-        var centralPackages = LoadCentralPackageVersions(MsBuildMetadataHelper.FindDirectoryPackagesProps(projectFilePath));
+    private static readonly string[] OuterRestorePropertyNames =
+    [
+        "ProjectAssetsFile",
+        "MSBuildProjectExtensionsPath",
+        "TargetFramework",
+        "TargetFrameworks",
+        "ManagePackageVersionsCentrally",
+        "CentralPackageVersionOverrideEnabled",
+    ];
 
-        foreach (var documentPath in EnumeratePackageReferenceDocuments(projectFilePath))
+    private static readonly string[] InnerRestorePropertyNames =
+    [
+        "ManagePackageVersionsCentrally",
+        "CentralPackageVersionOverrideEnabled",
+    ];
+
+    private static RestoreEvaluationState EvaluateRestoreState(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        MsBuildMetadataHelper.SharedEvaluation? evaluation)
+    {
+        var outer = MsBuildMetadataHelper.EvaluateProjectMetadata(
+            projectFilePath, globalProperties, evaluation, OuterRestorePropertyNames);
+
+        outer.Properties.TryGetValue("ProjectAssetsFile", out var projectAssetsFile);
+        outer.Properties.TryGetValue("MSBuildProjectExtensionsPath", out var msbuildProjectExtensionsPath);
+        var existingAssetsPath = ProjectMetadataParser.TryResolveExistingAssetsPath(
+            projectFilePath, projectAssetsFile, msbuildProjectExtensionsPath);
+
+        outer.Properties.TryGetValue("TargetFramework", out var outerTargetFramework);
+        outer.Properties.TryGetValue("TargetFrameworks", out var outerTargetFrameworks);
+
+        var expectations = new List<PackageExpectation>();
+        var seenExpectations = new HashSet<PackageExpectation>();
+
+        if (string.IsNullOrWhiteSpace(outerTargetFramework))
         {
-            XDocument document;
-            try
+            var innerTfms = ProjectMetadataParser.ParseTargetFrameworkValues(outerTargetFramework, outerTargetFrameworks);
+            if (innerTfms.Count > 0)
             {
-                document = XmlFileLoader.Load(documentPath, LoadOptions.PreserveWhitespace);
+                foreach (var tfm in innerTfms)
+                {
+                    var inner = MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
+                        projectFilePath, globalProperties, tfm, evaluation, InnerRestorePropertyNames);
+                    CollectExpectationsFromMetadata(inner, expectations, seenExpectations);
+                }
+
+                return new RestoreEvaluationState(expectations, existingAssetsPath);
             }
-            catch (System.Xml.XmlException)
+        }
+
+        CollectExpectationsFromMetadata(outer, expectations, seenExpectations);
+        return new RestoreEvaluationState(expectations, existingAssetsPath);
+    }
+
+    private static void CollectExpectationsFromMetadata(
+        MsBuildMetadataHelper.EvaluatedProjectMetadata metadata,
+        List<PackageExpectation> expectations,
+        HashSet<PackageExpectation> seenExpectations)
+    {
+        var isCpmEnabled = metadata.Properties.TryGetValue("ManagePackageVersionsCentrally", out var cpmValue) &&
+            string.Equals(cpmValue, "true", StringComparison.OrdinalIgnoreCase);
+        var isOverrideEnabled = !metadata.Properties.TryGetValue("CentralPackageVersionOverrideEnabled", out var overrideValue) ||
+            !string.Equals(overrideValue, "false", StringComparison.OrdinalIgnoreCase);
+
+        Dictionary<string, string>? centralVersions = null;
+        if (isCpmEnabled)
+        {
+            centralVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pv in metadata.PackageVersions)
+            {
+                if (!string.IsNullOrWhiteSpace(pv.Include) && !string.IsNullOrWhiteSpace(pv.Version))
+                {
+                    centralVersions[pv.Include.Trim()] = pv.Version.Trim();
+                }
+            }
+        }
+
+        foreach (var item in metadata.PackageReferences)
+        {
+            if (item.IsImplicitlyDefined || string.IsNullOrWhiteSpace(item.Include))
             {
                 continue;
             }
 
-            foreach (var element in document
-                         .Descendants()
-                         .Where(candidate => string.Equals(candidate.Name.LocalName, "PackageReference", StringComparison.OrdinalIgnoreCase)))
+            var packageId = item.Include.Trim();
+            var hasOverride = isCpmEnabled && isOverrideEnabled && !string.IsNullOrWhiteSpace(item.VersionOverride);
+            var explicitVersion = hasOverride
+                ? item.VersionOverride.Trim()
+                : !string.IsNullOrWhiteSpace(item.Version)
+                    ? item.Version.Trim()
+                    : null;
+
+            PackageExpectation expectation;
+            if (explicitVersion is not null)
             {
-                var packageId = GetXmlValue(element, "Include") ?? GetXmlValue(element, "Update");
-                if (string.IsNullOrWhiteSpace(packageId))
-                {
-                    continue;
-                }
-
-                var explicitVersion =
-                    GetXmlValue(element, "VersionOverride") ??
-                    GetChildValue(element, "VersionOverride") ??
-                    GetXmlValue(element, "Version") ??
-                    GetChildValue(element, "Version");
-
-                centralPackages.TryGetValue(packageId, out var centralVersion);
-                var usesCentralVersion = string.IsNullOrWhiteSpace(explicitVersion) &&
-                                         !string.IsNullOrWhiteSpace(centralVersion);
-                expected[packageId] = new PackageExpectation(
-                    usesCentralVersion ? centralVersion : explicitVersion,
-                    usesCentralVersion);
+                expectation = new PackageExpectation(packageId, explicitVersion, UsesCentralVersion: false);
             }
-        }
-
-        return expected;
-    }
-
-    private static IEnumerable<string> EnumeratePackageReferenceDocuments(string projectFilePath)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var buildPropsPath = FindNearestFile(projectFilePath, "Directory.Build.props");
-        if (!string.IsNullOrWhiteSpace(buildPropsPath) && seen.Add(buildPropsPath))
-        {
-            yield return buildPropsPath;
-        }
-
-        if (seen.Add(projectFilePath))
-        {
-            yield return projectFilePath;
-        }
-
-        var buildTargetsPath = FindNearestFile(projectFilePath, "Directory.Build.targets");
-        if (!string.IsNullOrWhiteSpace(buildTargetsPath) && seen.Add(buildTargetsPath))
-        {
-            yield return buildTargetsPath;
-        }
-    }
-
-    private static string? FindNearestFile(string path, string fileName)
-    {
-        var directory = Path.GetDirectoryName(path);
-        while (!string.IsNullOrWhiteSpace(directory))
-        {
-            var candidate = Path.Combine(directory, fileName);
-            if (File.Exists(candidate))
+            else if (isCpmEnabled)
             {
-                return candidate;
+                centralVersions!.TryGetValue(packageId, out var centralVersion);
+                expectation = new PackageExpectation(
+                    packageId,
+                    string.IsNullOrWhiteSpace(centralVersion) ? null : centralVersion,
+                    UsesCentralVersion: true);
+            }
+            else
+            {
+                expectation = new PackageExpectation(packageId, RequestedVersion: null, UsesCentralVersion: false);
             }
 
-            directory = Directory.GetParent(directory)?.FullName;
-        }
-
-        return null;
-    }
-
-    private static Dictionary<string, string> LoadCentralPackageVersions(string? packagesPropsPath)
-    {
-        var centralPackages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(packagesPropsPath) || !File.Exists(packagesPropsPath))
-        {
-            return centralPackages;
-        }
-
-        XDocument document;
-        try
-        {
-            document = XmlFileLoader.Load(packagesPropsPath, LoadOptions.PreserveWhitespace);
-        }
-        catch (System.Xml.XmlException)
-        {
-            return centralPackages;
-        }
-
-        foreach (var element in document
-                     .Descendants()
-                     .Where(candidate => string.Equals(candidate.Name.LocalName, "PackageVersion", StringComparison.OrdinalIgnoreCase)))
-        {
-            var packageId = GetXmlValue(element, "Include");
-            var version = GetXmlValue(element, "Version") ?? GetChildValue(element, "Version");
-            if (!string.IsNullOrWhiteSpace(packageId) && !string.IsNullOrWhiteSpace(version))
+            if (seenExpectations.Add(expectation))
             {
-                centralPackages[packageId] = version;
+                expectations.Add(expectation);
             }
         }
-
-        return centralPackages;
     }
 
     /// <summary>
@@ -495,14 +509,13 @@ internal class RestoreStalenessDetector
     }
 
     /// <summary>
-    /// workspace-load-missing-assets-auto-restore: true when the project declares at least one
-    /// <c>PackageReference</c> but has no <c>project.assets.json</c> at all — the "never restored"
+    /// workspace-load-missing-assets-auto-restore: true when the project evaluates at least one
+    /// active non-implicit <c>PackageReference</c> but has no <c>project.assets.json</c> at all — the "never restored"
     /// state, distinct from version drift (which <see cref="IsRestoreRequired"/> also reports). The
     /// assets file is located where MSBuild would write it, so <c>UseArtifactsOutput</c> and a
     /// custom <c>BaseIntermediateOutputPath</c>/<c>MSBuildProjectExtensionsPath</c> are not
-    /// misread as missing. Known package expectations without a locatable active assets file
-    /// are reported as missing, including unevaluable layouts. Unreadable package expectations
-    /// are reported as not-missing and logged at debug.
+    /// misread as missing. Unevaluable or unreadable projects treat package expectations as
+    /// unknown and return <see langword="false"/> (logged at debug).
     /// </summary>
     public static bool HasMissingAssets(string projectFilePath, ILogger logger)
     {
@@ -513,26 +526,21 @@ internal class RestoreStalenessDetector
 
         try
         {
-            return CollectExpectedPackages(projectFilePath).Count > 0 &&
-                   ProjectMetadataParser.GetExistingAssetsPath(projectFilePath, MsBuildMetadataHelper.DefaultGlobalProperties, evaluation: null) is null;
+            var state = EvaluateRestoreState(projectFilePath, MsBuildMetadataHelper.DefaultGlobalProperties, evaluation: null);
+            return state.Expectations.Count > 0 && state.ExistingAssetsPath is null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex) ||
+                                   ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            logger.LogDebug(ex, "missing-assets detection skipped for '{ProjectFilePath}'", projectFilePath);
+            logger.LogDebug("missing-assets detection skipped ({FailureType}); package expectations are unknown.",
+                ex.GetType().Name);
             return false;
         }
     }
 
     private static (Dictionary<string, HashSet<string>> PackageVersions, Dictionary<string, HashSet<string>> CentralPackageVersions)? LoadAssetsPackageVersions(
-        string projectFilePath,
-        IReadOnlyDictionary<string, string> globalProperties,
-        MsBuildMetadataHelper.SharedEvaluation? evaluation)
+        string assetsPath)
     {
-        var assetsPath = ProjectMetadataParser.GetExistingAssetsPath(projectFilePath, globalProperties, evaluation);
-        if (assetsPath is null)
-        {
-            return null;
-        }
 
         using var stream = File.OpenRead(assetsPath);
         using var document = JsonDocument.Parse(stream);
@@ -692,18 +700,6 @@ internal class RestoreStalenessDetector
         return actualVersions.Contains($"[{expected}, )");
     }
 
-    private static string? GetXmlValue(XElement element, string localName)
-    {
-        return element.Attributes().FirstOrDefault(attribute =>
-            string.Equals(attribute.Name.LocalName, localName, StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
-    }
-
-    private static string? GetChildValue(XElement element, string localName)
-    {
-        return element.Elements().FirstOrDefault(child =>
-            string.Equals(child.Name.LocalName, localName, StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
-    }
-
     // restore-required-vs-build-conflation: a WORKSPACE_UNRESOLVED_ANALYZER warning indicates a
     // missing BUILD output (e.g. an analyzer dll not yet produced by `dotnet build`), NOT a
     // missing NuGet package. It must NOT set restoreRequired (which routes callers to a no-op
@@ -737,5 +733,9 @@ internal class RestoreStalenessDetector
         return suspiciousDiagnostics >= 3;
     }
 
-    private readonly record struct PackageExpectation(string? RequestedVersion, bool UsesCentralVersion);
+    private readonly record struct PackageExpectation(string PackageId, string? RequestedVersion, bool UsesCentralVersion);
+
+    private readonly record struct RestoreEvaluationState(
+        IReadOnlyList<PackageExpectation> Expectations,
+        string? ExistingAssetsPath);
 }

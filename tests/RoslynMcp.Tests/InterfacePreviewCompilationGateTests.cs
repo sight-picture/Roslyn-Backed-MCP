@@ -101,19 +101,46 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", PlainSource,
-            "RefConsumer.cs", "using SampleLib; namespace Consumer; public class RefConsumer { public RefConsumer(RefService service) { } } public class Registry { public void AddSingleton<T>() { } public void Configure() { AddSingleton<RefService>(); } }");
+            "RefConsumer.cs", PlainConsumer);
+        AddDependencyInjectionReferences(workspace, "Consumer");
+        await File.WriteAllTextAsync(
+            workspace.GetPath("Consumer", "RefConsumer.cs"),
+            """
+            using Microsoft.Extensions.DependencyInjection;
+            using SampleLib;
+
+            namespace Consumer;
+
+            public class RefConsumer { public RefConsumer(RefService service) { } }
+
+            public static class CustomServiceCollectionExtensions
+            {
+                public static IServiceCollection AddSingleton<T>(this IServiceCollection services) => services;
+                public static IServiceCollection AddSingleton<TService, TImplementation>(this IServiceCollection services)
+                    where TService : System.IDisposable
+                    => services;
+            }
+
+            public static class Registry
+            {
+                public static void Configure(IServiceCollection services) { CustomServiceCollectionExtensions.AddSingleton<RefService>(services); }
+            }
+            """);
+        await workspace.ReloadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
         var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             PreviewInterfaceRouteAsync("extract-and-wire", workspace.WorkspaceId, sourcePath, "RefService", new CompositePreviewStore()));
-        StringAssert.Contains(error.Message, "CS0305");
+        StringAssert.Contains(error.Message, "CS0311");
     }
 
     [TestMethod]
     public async Task Extract_And_Wire_Composes_Registration_In_Source_File()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        var source = "using Contracts; namespace SampleLib; public class RefService { public string Get() => string.Empty; } public class Registry { public void AddSingleton<TService, TImplementation>() { } public void Configure() { AddSingleton<RefService>(); } public void AddSingleton<T>() { } }";
+        var source = "using Contracts; using Microsoft.Extensions.DependencyInjection; namespace SampleLib; public class RefService { public string Get() => string.Empty; } public static class Registry { public static void Configure(IServiceCollection services) { services.AddSingleton<RefService>(); } }";
         var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", PlainSource,
             "RefConsumer.cs", PlainConsumer);
+        AddDependencyInjectionReferences(workspace, "SampleLib");
         var sourceProjectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
         var sourceProjectXml = XDocument.Load(sourceProjectPath);
         sourceProjectXml.Root!.Add(new XElement("ItemGroup", new XElement("ProjectReference",
@@ -149,10 +176,14 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
     public async Task Extract_And_Wire_Reconciles_Linked_Source_Document()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        const string source = "namespace SampleLib; public class RefService { public string Get() => string.Empty; } public class Registry { public void AddSingleton<T>() { } public void AddSingleton<TService, TImplementation>() { } public void Configure() { AddSingleton<RefService>(); } }";
-        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", source,
+        const string source = "using Microsoft.Extensions.DependencyInjection; namespace SampleLib; public class RefService { public string Get() => string.Empty; } public static class Registry { public static void Configure(IServiceCollection services) { services.AddSingleton<RefService>(); } }";
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", PlainSource,
             "RefConsumer.cs", PlainConsumer);
+        AddDependencyInjectionReferences(workspace, "SampleLib");
         AddLinkedSourceProject(workspace, "Linked", linkedReferencesContracts: true);
+        AddDependencyInjectionReferences(workspace, "Linked");
+        await File.WriteAllTextAsync(sourcePath, source);
+        await workspace.ReloadAsync();
         await workspace.ReloadAsync();
         await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
         var stores = new CompositePreviewStore();

@@ -1761,11 +1761,12 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
             }
         }
 
-        public class RefRegistry
+        public static class RefRegistry
         {
-            public void AddScoped<T>() { }
-            public void AddScoped<TService, TImplementation>() { }
-            public void Wire() { AddScoped<RefService>(); }
+            public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+            {
+                Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<RefService>(services);
+            }
         }
         """;
 
@@ -1805,13 +1806,26 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
         }
         else if (route == "extract-and-wire")
         {
-            StringAssert.Contains(consumerText, "AddScoped<global::Contracts.IRefService, RefService>()");
+            StringAssert.Contains(consumerText, "AddScoped<global::Contracts.IRefService, RefService>(services)");
             StringAssert.Contains(consumerText, "public RefConsumer(RefService service)");
         }
     }
 
-    private static Task<string> PrepareRefFixtureAsync(IsolatedWorkspaceScope workspace) =>
-        PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", RefServiceSource, "RefConsumer.cs", RefConsumerSource);
+    private static async Task<string> PrepareRefFixtureAsync(IsolatedWorkspaceScope workspace)
+    {
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(
+            workspace,
+            "RefService.cs",
+            RefServiceSource,
+            "RefConsumer.cs",
+            "namespace Contracts; public class RefConsumerPlaceholder { }");
+        AddDependencyInjectionReferences(workspace, "Consumer");
+        await File.WriteAllTextAsync(workspace.GetPath("Consumer", "RefConsumer.cs"), RefConsumerSource);
+        await workspace.ReloadAsync();
+        await TestInfrastructure.InterfaceExtractionTestContext.AssertCompilesAsync(
+            WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        return sourcePath;
+    }
 
     private static Task<RoslynMcp.Core.Models.RefactoringPreviewDto> PreviewRefRouteAsync(
         string route, string workspaceId, string sourcePath, RoslynMcp.Roslyn.Services.CompositePreviewStore stores) =>

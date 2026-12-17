@@ -134,6 +134,20 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
             AppliedFilter: appliedFilter));
     }
 
+    internal EvaluatedProject GetEvaluatedProject(string workspaceId, RoslynProject project, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(project.FilePath))
+        {
+            throw InvalidOperationErrors.Internal(
+                $"Project '{project.Name}' has no file path. " +
+                "The workspace solution may contain a virtual/shim project that cannot be evaluated by MSBuild.");
+        }
+
+        MsBuildInitializer.EnsureInitialized();
+        ct.ThrowIfCancellationRequested();
+        return GetOrLoadProject(workspaceId, project);
+    }
+
     /// <summary>
     /// Returns the evaluated snapshot for the given project, reusing the cached one while the workspace
     /// version, project file path, and evaluation context (workspace globals + inner-build TFM) are
@@ -226,7 +240,7 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     private void InvalidateWorkspace(string workspaceId) => _cache.TryRemove(workspaceId, out _);
 
     /// <summary>Evaluated state of one project: properties in evaluation order and by name, items by type.</summary>
-    private sealed record EvaluatedProject(
+    internal sealed record EvaluatedProject(
         IReadOnlyList<KeyValuePair<string, string>> Properties,
         IReadOnlyDictionary<string, string> PropertiesByName,
         ILookup<string, MsBuildItemInstanceDto> Items);

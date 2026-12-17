@@ -1,20 +1,23 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
-using System.Collections.Concurrent;
 
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
 /// Removes <see cref="UnresolvedAnalyzerReference"/> entries from every project in a loaded
-/// workspace. These entries are produced when an analyzer file referenced by the project cannot
-/// be located (typical for analyzer projects targeting netstandard2.0 whose build output is not
-/// yet on disk). Leaving them in place causes Roslyn-internal switches over AnalyzerReference
-/// subtypes to throw <c>InvalidOperationException("Unexpected value 'UnresolvedAnalyzerReference'")</c>
-/// from SymbolFinder, Compilation.GetDiagnostics, and similar APIs. Each strip emits a
+/// workspace in memory without writing project files to disk. These entries are produced when an
+/// analyzer file referenced by the project cannot be located (typical for analyzer projects
+/// targeting netstandard2.0 whose build output is not yet on disk). Leaving them in place causes
+/// Roslyn-internal switches over AnalyzerReference subtypes to throw
+/// <c>InvalidOperationException("Unexpected value 'UnresolvedAnalyzerReference'")</c> from
+/// SymbolFinder, Compilation.GetDiagnostics, and similar APIs. Each strip emits a
 /// <c>WORKSPACE_UNRESOLVED_ANALYZER</c> warning (severity Warning, not Error) so callers can
 /// still discover that something was filtered. Extracted from
 /// <see cref="WorkspaceManager.LoadIntoSessionAsync"/> — workspace-manager-decompose-restore-and-
@@ -26,7 +29,30 @@ namespace RoslynMcp.Roslyn.Services;
 /// </remarks>
 internal class UnresolvedAnalyzerReferenceStripper
 {
-    public virtual async Task StripAsync(
+    internal static readonly Action<Workspace, ProjectId, AnalyzerReference>? DefaultRemoveAnalyzerReferenceInMemory =
+        typeof(Workspace)
+            .GetMethod(
+                "OnAnalyzerReferenceRemoved",
+                BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null,
+                [typeof(ProjectId), typeof(AnalyzerReference)],
+                modifiers: null)
+            ?.CreateDelegate<Action<Workspace, ProjectId, AnalyzerReference>>();
+
+    private readonly Action<Workspace, ProjectId, AnalyzerReference>? _removeAnalyzerReferenceInMemory;
+
+    public UnresolvedAnalyzerReferenceStripper()
+        : this(DefaultRemoveAnalyzerReferenceInMemory)
+    {
+    }
+
+    internal UnresolvedAnalyzerReferenceStripper(
+        Action<Workspace, ProjectId, AnalyzerReference>? removeAnalyzerReferenceInMemory)
+    {
+        _removeAnalyzerReferenceInMemory = removeAnalyzerReferenceInMemory;
+    }
+
+    public virtual Task StripAsync(
         string workspaceId,
         MSBuildWorkspace workspace,
         ConcurrentQueue<DiagnosticDto> diagnosticsQueue,
@@ -34,23 +60,30 @@ internal class UnresolvedAnalyzerReferenceStripper
         ILogger logger,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
+        if (_removeAnalyzerReferenceInMemory is null)
+        {
+            throw InvalidOperationErrors.Internal(
+                "Workspace.OnAnalyzerReferenceRemoved(ProjectId, AnalyzerReference) is unavailable on the loaded Microsoft.CodeAnalysis.Workspaces assembly.");
+        }
+
         var originalSolution = workspace.CurrentSolution;
-        var solution = originalSolution;
-        var strippedCount = 0;
+        var toStrip = new List<(ProjectId ProjectId, UnresolvedAnalyzerReference Reference)>();
         var newDiagnostics = new List<DiagnosticDto>();
 
         foreach (var project in originalSolution.Projects)
         {
             var unresolved = project.AnalyzerReferences
                 .OfType<UnresolvedAnalyzerReference>()
+                .Distinct()
                 .ToList();
 
             if (unresolved.Count == 0) continue;
 
             foreach (var reference in unresolved)
             {
-                solution = solution.RemoveAnalyzerReference(project.Id, reference);
-                strippedCount++;
+                toStrip.Add((project.Id, reference));
 
                 var displayName = reference.Display ?? reference.FullPath ?? "<unknown>";
                 newDiagnostics.Add(new DiagnosticDto(
@@ -65,50 +98,15 @@ internal class UnresolvedAnalyzerReferenceStripper
             }
         }
 
-        if (strippedCount == 0) return;
+        if (toStrip.Count == 0) return Task.CompletedTask;
 
-        // csproj-reserialization-msbuildworkspace (P2) — create-file-apply-csproj-side-effect-all-projects.
-        //
-        // MSBuildWorkspace.TryApplyChanges reserializes csprojs that had an analyzer-reference
-        // removed: MSBuild reprojects the project file to emit the updated AnalyzerReference
-        // itemgroup, and in doing so adds a UTF-8 BOM, flips LF→CRLF, collapses blank lines, and
-        // strips the trailing newline. The semantics are identical but the on-disk bytes drift,
-        // which shows up as noise in git diff — exactly the pattern every recent subagent on the
-        // 2026-04-16 backlog-sweep observed on samples/GeneratedDocumentSolution/ConsumerLib/
-        // ConsumerLib.csproj during verify-release.ps1 runs (that csproj has an
-        // `OutputItemType="Analyzer"` project reference to ConsumerLib.Generators, which registers
-        // as UnresolvedAnalyzerReference on first load before the generator output is built).
-        //
-        // Snapshot ALL csproj bytes before TryApplyChanges; restore any whose post-apply XML is
-        // semantically equivalent to the snapshot (trivia-only diff). Csprojs with a legitimate
-        // semantic change (should not occur here since we only strip analyzer refs, but defensive)
-        // keep their new bytes.
-        var csprojSnapshots = await CsprojSemanticEquality.SnapshotProjectsAsync(
-            originalSolution.Projects
-                .Select(project => project.FilePath)
-                .Where(path => !string.IsNullOrWhiteSpace(path))!,
-            logger,
-            ct).ConfigureAwait(false);
-
-        if (!workspace.TryApplyChanges(solution))
+        foreach (var (projectId, reference) in toStrip)
         {
-            // Should be impossible — analyzer reference removal is supported by every workspace
-            // implementation. Log and leave the unresolved entries in place; the per-service
-            // guards in CompilationCache/FixAllService were removed as part of this change so
-            // surface the failure loudly.
-            logger.LogWarning(
-                "Workspace {WorkspaceId}: TryApplyChanges failed when stripping {Count} UnresolvedAnalyzerReference entries; downstream tools may still crash on them.",
-                workspaceId, strippedCount);
-            return;
+            if (workspace.CurrentSolution.GetProject(projectId)?.AnalyzerReferences.Contains(reference) == true)
+            {
+                _removeAnalyzerReferenceInMemory(workspace, projectId, reference);
+            }
         }
-
-        // Restore trivia-only drift introduced by TryApplyChanges's csproj reserialization.
-        await CsprojSemanticEquality.RestoreTriviaOnlyDriftAsync(
-            csprojSnapshots,
-            skipPaths: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-            logger,
-            operationTag: "csproj-reserialization-msbuildworkspace/strip-unresolved-analyzer",
-            ct).ConfigureAwait(false);
 
         foreach (var dto in newDiagnostics)
         {
@@ -120,7 +118,9 @@ internal class UnresolvedAnalyzerReferenceStripper
         }
 
         logger.LogInformation(
-            "Workspace {WorkspaceId}: stripped {Count} UnresolvedAnalyzerReference entries to prevent downstream crashes.",
-            workspaceId, strippedCount);
+            "Workspace {WorkspaceId}: stripped {Count} UnresolvedAnalyzerReference entries in memory to prevent downstream crashes.",
+            workspaceId, toStrip.Count);
+
+        return Task.CompletedTask;
     }
 }
