@@ -138,7 +138,7 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     {
         if (string.IsNullOrEmpty(project.FilePath))
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"Project '{project.Name}' has no file path. " +
                 "The workspace solution may contain a virtual/shim project that cannot be evaluated by MSBuild.");
         }
