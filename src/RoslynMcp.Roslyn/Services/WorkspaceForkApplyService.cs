@@ -853,6 +853,25 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         CancellationToken ct)
     {
         var changes = modifiedSolution.GetChanges(originalSolution);
+        foreach (var projectChange in changes.GetProjectChanges())
+        {
+            foreach (var documentId in projectChange.GetChangedDocuments().Concat(projectChange.GetAddedDocuments()))
+            {
+                var doc = modifiedSolution.GetDocument(documentId);
+                if (doc?.FilePath is null || !File.Exists(doc.FilePath))
+                {
+                    continue;
+                }
+
+                var bytes = await File.ReadAllBytesAsync(doc.FilePath, ct).ConfigureAwait(false);
+                if (!SourceFileEncoding.IsLosslessUnicode(bytes))
+                {
+                    throw new PublicInvalidOperationException(
+                        $"Cannot replay preview into fork: '{doc.FilePath}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
+                }
+            }
+        }
+
         var appliedFiles = new List<string>();
 
         foreach (var projectChange in changes.GetProjectChanges())

@@ -53,6 +53,15 @@ internal sealed class DocumentSetPersistenceService
                 modifiedSolution,
                 solutionChanges,
                 ct).ConfigureAwait(false);
+            if (!TryValidateLosslessDocumentEncodings(modifiedSolution, solutionChanges, persistenceState, out var nonUnicodePath))
+            {
+                _logger.LogWarning(
+                    "Refusing to persist changes for workspace {WorkspaceId}: '{Path}' is not valid UTF-8 and has no byte-order mark.",
+                    workspaceId,
+                    nonUnicodePath);
+                return (false, []);
+            }
+
             await PersistCoreAsync(
                 workspaceId,
                 currentSolution,
@@ -329,6 +338,37 @@ internal sealed class DocumentSetPersistenceService
         }
     }
 
+    private static bool TryValidateLosslessDocumentEncodings(
+        Solution modifiedSolution,
+        SolutionChanges solutionChanges,
+        DocumentSetPersistenceState persistenceState,
+        out string? nonUnicodePath)
+    {
+        foreach (var projectChange in solutionChanges.GetProjectChanges())
+        {
+            foreach (var documentId in projectChange.GetAddedDocuments().Concat(projectChange.GetChangedDocuments()))
+            {
+                var filePath = modifiedSolution.GetDocument(documentId)?.FilePath;
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    continue;
+                }
+
+                var fullPath = Path.GetFullPath(filePath);
+                if (persistenceState.FileSnapshots.TryGetValue(fullPath, out var snapshot)
+                    && snapshot.Existed
+                    && !SourceFileEncoding.IsLosslessUnicode(snapshot.Bytes))
+                {
+                    nonUnicodePath = filePath;
+                    return false;
+                }
+            }
+        }
+
+        nonUnicodePath = null;
+        return true;
+    }
+
     private async Task WriteOwnedTextAsync(
         DocumentSetPersistenceState persistenceState,
         string path,
@@ -336,15 +376,26 @@ internal sealed class DocumentSetPersistenceService
         CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(path);
+        var preBytes = persistenceState.FileSnapshots.TryGetValue(fullPath, out var preSnapshot) && preSnapshot.Existed
+            ? preSnapshot.Bytes
+            : null;
+        var encoding = SourceFileEncoding.FromBytes(preBytes);
+        var postBytes = SourceFileEncoding.EncodeWithPreamble(encoding, text);
         // Record the intended post-state before the effect: a write that throws can still have
-        // left bytes behind, and those must stay compensable. File.WriteAllTextAsync(path, text)
-        // encodes as UTF-8 without a BOM.
+        // left bytes behind, and those must stay compensable.
         persistenceState.RecordOwnedPostState(
             fullPath,
-            new FileMutationSnapshot(Existed: true, Bytes: Utf8NoBom.GetBytes(text)));
+            new FileMutationSnapshot(Existed: true, Bytes: postBytes));
         try
         {
-            await _fileSystem.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
+            if (ReferenceEquals(encoding, SourceFileEncoding.Utf8NoBom))
+            {
+                await _fileSystem.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await _fileSystem.WriteAllBytesAsync(path, postBytes, ct).ConfigureAwait(false);
+            }
         }
         finally
         {

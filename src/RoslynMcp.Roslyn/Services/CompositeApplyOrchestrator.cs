@@ -96,6 +96,17 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
                 else
                 {
                     WorkspacePhysicalPathGuard.EnsurePhysicalPath(mutation.FilePath);
+                    if (mutation.Mode == CompositeFileMutationMode.Edit && File.Exists(mutation.FilePath))
+                    {
+                        var existingBytes = await File.ReadAllBytesAsync(mutation.FilePath, ct).ConfigureAwait(false);
+                        if (!SourceFileEncoding.IsLosslessUnicode(existingBytes))
+                        {
+                            return new ApplyResultDto(
+                                false,
+                                [],
+                                $"Cannot apply changes: '{mutation.FilePath}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
+                        }
+                    }
                 }
             }
 

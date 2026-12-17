@@ -721,17 +721,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static async Task<bool> IsUnicodeTextFileAsync(string path, CancellationToken ct)
     {
         var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-        var strict = Encoding.GetEncoding(
-            SourceFileEncoding.Sniff(bytes).Encoding.CodePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-        try
-        {
-            strict.GetCharCount(bytes);
-            return true;
-        }
-        catch (DecoderFallbackException)
-        {
-            return false;
-        }
+        return SourceFileEncoding.IsLosslessUnicode(bytes);
     }
 
     /// <summary>
