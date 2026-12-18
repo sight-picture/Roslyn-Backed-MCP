@@ -204,6 +204,34 @@ public sealed class RestoreStalenessDetectorTests
         Assert.IsTrue(new RestoreStalenessDetector().IsRestoreRequired(projectFilePath, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
     }
 
+    // Issue #2334: NuGet writes the requested version back as normalized range text, so a restored
+    // project must not read as drifted when the csproj spelling differs (observed from a real
+    // `dotnet restore` on SDK 11.0.101).
+    [TestMethod]
+    [DataRow("13.0", "[13.0.0, )", false)]
+    [DataRow("13", "[13.0.0, )", false)]
+    [DataRow("13.0.0.0", "[13.0.0, )", false)]
+    [DataRow("13.0.3+build.5", "[13.0.3, )", false)]
+    [DataRow("[9.0,10.0)", "[9.0.0, 10.0.0)", false)]
+    [DataRow("[13.0]", "[13.0.0, 13.0.0]", false)]
+    [DataRow("11.0.0-*", "[11.0.0-*, )", false)]
+    [DataRow("11.0.0-preview.1", "[11.0.0-preview.1, )", false)]
+    [DataRow("13.0", "[12.0.0, )", true)]
+    [DataRow("[9.0,10.0)", "[9.0.0, 11.0.0)", true)]
+    [DataRow("11.0.0-preview.1", "[11.0.0-preview.2, )", true)]
+    public void IsRestoreRequired_NuGetNormalizedAssetVersion_MatchesOnlyEquivalentRequests(
+        string requestedVersion, string assetsVersion, bool expectedRestoreRequired)
+    {
+        var project = WriteProject(
+            "Normalized.csproj",
+            PackageReferenceProject.Replace("Version=\"13.0.3\"", $"Version=\"{requestedVersion}\"", StringComparison.Ordinal));
+        WriteAssets(project, "Newtonsoft.Json", assetsVersion);
+
+        Assert.AreEqual(
+            expectedRestoreRequired,
+            new RestoreStalenessDetector().IsRestoreRequired(project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
+    }
+
     [TestMethod]
     public void HasMissingAssets_NoPackageReferencesOrMissingProject_ReturnsFalse()
     {

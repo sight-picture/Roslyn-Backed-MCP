@@ -692,12 +692,108 @@ internal class RestoreStalenessDetector
             return true;
         }
 
-        if (expected.StartsWith("[", StringComparison.Ordinal) || expected.StartsWith("(", StringComparison.Ordinal))
+        // NuGet rewrites the requested version into normalized range text when it writes
+        // project.assets.json ("13.0" -> "[13.0.0, )", "[9.0,10.0)" -> "[9.0.0, 10.0.0)").
+        // Compare canonical forms so a spelling difference is not reported as drift after a restore.
+        var canonicalExpected = CanonicalizeVersionRange(expected);
+        foreach (var actual in actualVersions)
         {
-            return false;
+            if (string.Equals(CanonicalizeVersionRange(actual), canonicalExpected, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
-        return actualVersions.Contains($"[{expected}, )");
+        return false;
+    }
+
+    /// <summary>
+    /// Canonical NuGet range text: a bare version is the inclusive minimum <c>[v,)</c>; each bound
+    /// goes through <see cref="CanonicalizeVersionBound"/>; whitespace is dropped.
+    /// </summary>
+    private static string CanonicalizeVersionRange(string version)
+    {
+        var text = version.Trim();
+        if (text.Length == 0)
+        {
+            return text;
+        }
+
+        if (text[0] is not ('[' or '('))
+        {
+            return $"[{CanonicalizeVersionBound(text)},)";
+        }
+
+        if (text[^1] is not (']' or ')'))
+        {
+            return text;
+        }
+
+        var parts = text[1..^1].Split(',');
+        return parts.Length switch
+        {
+            1 => $"{text[0]}{CanonicalizeVersionBound(parts[0])},{CanonicalizeVersionBound(parts[0])}{text[^1]}",
+            2 => $"{text[0]}{CanonicalizeVersionBound(parts[0])},{CanonicalizeVersionBound(parts[1])}{text[^1]}",
+            _ => text,
+        };
+    }
+
+    /// <summary>
+    /// Normalizes one bound the way NuGet does: build metadata dropped, numeric core padded to three
+    /// parts (a fourth is kept only when non-zero), prerelease label kept. Floating or unparseable
+    /// bounds are returned trimmed and otherwise unchanged, because NuGet writes them verbatim.
+    /// </summary>
+    private static string CanonicalizeVersionBound(string bound)
+    {
+        var text = bound.Trim();
+        if (text.Length == 0 || text.Contains('*', StringComparison.Ordinal))
+        {
+            return text;
+        }
+
+        var plus = text.IndexOf('+', StringComparison.Ordinal);
+        if (plus >= 0)
+        {
+            text = text[..plus];
+        }
+
+        string? prerelease = null;
+        var dash = text.IndexOf('-', StringComparison.Ordinal);
+        if (dash >= 0)
+        {
+            prerelease = text[(dash + 1)..];
+            text = text[..dash];
+        }
+
+        var numbers = text.Split('.');
+        if (numbers.Length > 4)
+        {
+            return bound.Trim();
+        }
+
+        var parsed = new List<int>(4);
+        foreach (var number in numbers)
+        {
+            if (!int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
+            {
+                return bound.Trim();
+            }
+
+            parsed.Add(value);
+        }
+
+        while (parsed.Count < 3)
+        {
+            parsed.Add(0);
+        }
+
+        if (parsed.Count == 4 && parsed[3] == 0)
+        {
+            parsed.RemoveAt(3);
+        }
+
+        var core = string.Join('.', parsed.Select(value => value.ToString(CultureInfo.InvariantCulture)));
+        return prerelease is null ? core : $"{core}-{prerelease}";
     }
 
     // restore-required-vs-build-conflation: a WORKSPACE_UNRESOLVED_ANALYZER warning indicates a
