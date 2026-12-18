@@ -181,6 +181,11 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         }
     }
 
+    // QUARANTINED (flaky-test tracker 2026-12-18): failed once and passed on re-run of the same SHA 7dd29f50
+    // (https://github.com/sight-picture/Roslyn-Backed-MCP/actions/runs/49298621528, attempt 1 vs 2): the 45 s
+    // `entered` readiness wait timed out on the loaded windows-hosted shard. Wall-clock deadline family tracked by backlog
+    // row `full-suite-load-sensitive-timeout-family`. Remove [Ignore] in the PR that replaces the deadline with a readiness signal.
+    [Ignore("Quarantined: load-sensitive 45 s wait flaked in CI run 49298621528; see backlog row full-suite-load-sensitive-timeout-family.")]
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
