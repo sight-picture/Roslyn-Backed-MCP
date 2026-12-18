@@ -1,6 +1,6 @@
 # split-class-preview-destination-collision — Refuse occupied destination paths in split_class_preview
 
-**row:** `split-class-preview-destination-collision` · **pri:** `Medium` · **size:** `S` · **verified:** `76384871b90d6272449a9a0a8cc3570a23b79825`
+**row:** `split-class-preview-destination-collision` · **pri:** `Medium` · **size:** `S` · **verified:** `dca570640b18f3ac7ae4b660f5fd75e0ce08cd91`
 
 ## Anchors
 

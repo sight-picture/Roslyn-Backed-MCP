@@ -1,6 +1,6 @@
 # loadasync-watch-registered-after-initial-load — Register the file watcher before the initial load reads disk
 
-**row:** `loadasync-watch-registered-after-initial-load` · **pri:** `Medium` · **size:** `M` · **deps:** `unresolved-analyzer-strip-reload-loop`
+**row:** `loadasync-watch-registered-after-initial-load` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
