@@ -1,6 +1,6 @@
 # central-package-mutation-evaluated-owner — Bind central-package edits to their effective authored owner
 
-**row:** `central-package-mutation-evaluated-owner` · **pri:** `Medium` · **size:** `M` · **deps:** `central-package-query-evaluated-policy`
+**row:** `central-package-mutation-evaluated-owner` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 

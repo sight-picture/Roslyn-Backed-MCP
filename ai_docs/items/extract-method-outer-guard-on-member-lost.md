@@ -1,6 +1,6 @@
 # extract-method-outer-guard-on-member-lost — Keep nullable state for fields guarded outside the selection
 
-**row:** `extract-method-outer-guard-on-member-lost` · **pri:** `Medium` · **size:** `S` · **verified:** `a88637a741c049878d436f88b9354e302288c160`
+**row:** `extract-method-outer-guard-on-member-lost` · **pri:** `Medium` · **size:** `S` · **verified:** `dca570640b18f3ac7ae4b660f5fd75e0ce08cd91`
 
 ## Anchors
 

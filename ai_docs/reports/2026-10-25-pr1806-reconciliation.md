@@ -54,7 +54,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | `cross-project-interface-reference-binding` (shipped, #1910) | High / M | — | Bind generated interface uses to the generated symbol |
 | [cross-project-interface-generic-type-parameters](../items/cross-project-interface-generic-type-parameters.md) | Medium / M | — | Preserve generic parameters in extracted interfaces |
 | [cross-project-interface-signature-dependencies](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2030) (shipped, PR #2030) | High / M | — | Validate emitted interface signature dependencies |
-| [extract-and-wire-semantic-registration-rewrite](../items/extract-and-wire-semantic-registration-rewrite.md) | Medium / M | — | Rewrite bound DI registrations semantically |
+| `extract-and-wire-semantic-registration-rewrite` (closed) | Medium / M | — | Rewrite bound DI registrations semantically |
 | `file-move-namespace-text-encoding` (shipped, PR 1862) | High / S | — | Preserve encoding during moved namespace rewrites |
 | `refactoring-rebase-source-kind-preservation` (shipped, #1908) | High / M | — | Preserve reviewed document source kind during replay |
 | `automatic-reload-analyzer-reader-lifetime` (shipped, #1909) | High / M | — | Exclude readers before automatic reload retires providers |
@@ -72,7 +72,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | [compile-check-diagnostic-suppressor-parity](../items/compile-check-diagnostic-suppressor-parity.md) | Medium / S | — | Investigate suppressor parity with native compiler results |
 | [workspace-cache-retention-policy](../items/workspace-cache-retention-policy.md) | Low / M | — | Decide bounded persisted cache retention |
 | [analyzer-shadow-sweep-path-authority](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1923) | High / M | — | Keep analyzer sweeping inside owned no-follow paths (closed by PR #1923) |
-| [central-package-query-evaluated-policy](../items/central-package-query-evaluated-policy.md) | Medium / M | — | Read central package versions from the active evaluated context |
+| `central-package-query-evaluated-policy` (closed) | Medium / M | — | Read central package versions from the active evaluated context |
 | [central-package-mutation-evaluated-owner](../items/central-package-mutation-evaluated-owner.md) | Medium / M | central-package-query-evaluated-policy | Bind central-package edits to their effective authored owner |
 | [restore-package-root-authoritative-read-fail-closed](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1924) | High / M | — | Keep unreadable assets distinct from an absent recorded root (closed by PR #1924) |
 | `cross-project-interface-parameter-semantics` (closed by PR 1995) | High / M | — | Preserve emitted interface parameter semantics |

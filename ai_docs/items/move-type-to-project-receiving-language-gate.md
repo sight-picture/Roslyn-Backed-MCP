@@ -1,6 +1,6 @@
 # move-type-to-project-receiving-language-gate — move_type_to_project_preview stores tokens for types the receiving project's language version cannot compile
 
-**row:** `move-type-to-project-receiving-language-gate` · **pri:** `Medium` · **size:** `M`
+**row:** `move-type-to-project-receiving-language-gate` · **pri:** `Medium` · **size:** `M` · **verified:** `dca570640b18f3ac7ae4b660f5fd75e0ce08cd91`
 
 ## Anchors
 

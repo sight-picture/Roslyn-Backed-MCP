@@ -1,6 +1,6 @@
 # interface-extraction-receiving-language-reference-view — Language parity check over union receiving+source references
 
-**row:** `interface-extraction-receiving-language-reference-view` · **pri:** `Medium` · **size:** `M`
+**row:** `interface-extraction-receiving-language-reference-view` · **pri:** `Medium` · **size:** `M` · **verified:** `dca570640b18f3ac7ae4b660f5fd75e0ce08cd91`
 
 ## Anchors
 
