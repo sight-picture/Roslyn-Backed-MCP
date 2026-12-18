@@ -574,4 +574,89 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
             return Task.FromCanceled<TestRunResultDto>(ct);
         }
     }
+
+    [TestMethod]
+    [DataRow("added", null)]
+    [DataRow("added", "")]
+    [DataRow("added", "   ")]
+    [DataRow("changed", null)]
+    [DataRow("changed", "")]
+    [DataRow("changed", "   ")]
+    public async Task WorkspaceForkApply_NullOrWhitespaceDocumentFilePath_RefusesBeforeCreatingForkAndPreservesToken(
+        string changeKind,
+        string? invalidPath)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var current = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var sampleLib = current.Projects.Single(project => project.Name == "SampleLib");
+        var cat = sampleLib.Documents.Single(document => document.Name == "Cat.cs");
+        var dog = sampleLib.Documents.Single(document => document.Name == "Dog.cs");
+        var siblingEditText = SourceText.From((await cat.GetTextAsync(CancellationToken.None)).ToString() + "\n// fork sibling edit\n");
+
+        var modified = changeKind == "added"
+            ? current
+                .WithDocumentText(cat.Id, siblingEditText)
+                .AddDocument(
+                    DocumentId.CreateNewId(sampleLib.Id, "ForkPathlessAdded.cs"),
+                    "ForkPathlessAdded.cs",
+                    SourceText.From("namespace SampleLib; public class ForkPathlessAdded { }\n"),
+                    filePath: invalidPath)
+            : current
+                .WithDocumentText(cat.Id, siblingEditText)
+                .WithDocumentFilePath(dog.Id, invalidPath)
+                .WithDocumentText(dog.Id, SourceText.From("namespace SampleLib; public class Dog { public int Fork => 1; }\n"));
+
+        var token = PreviewStore.Store(
+            workspace.WorkspaceId,
+            modified,
+            WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId),
+            $"workspace_fork_apply null filepath {changeKind}");
+
+        var forksRoot = Path.Combine(workspace.RootPath, ".roslynmcp", "forks");
+        await using var service = CreateForkApplyService(CreateValidationService());
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.ApplyAsync(
+            workspace.WorkspaceId,
+            token,
+            "keep",
+            false,
+            null,
+            null,
+            CancellationToken.None));
+
+        Assert.IsInstanceOfType<IPublicMessageException>(exception);
+        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        var json = envelope.RootElement.GetRawText();
+        Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
+        Assert.IsFalse(json.Contains(workspace.WorkspaceId, StringComparison.Ordinal), json);
+        Assert.IsFalse(json.Contains(token, StringComparison.Ordinal), json);
+        Assert.IsFalse(json.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase), json);
+        Assert.IsFalse(Directory.Exists(forksRoot), "Refusal must occur before creating the fork directory.");
+        Assert.IsNotNull(PreviewStore.Retrieve(token), "Refusal must preserve the original preview token.");
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("   ")]
+    public async Task WorkspaceForkApply_RemovedDocumentWithNullOrWhitespaceFilePath_RefusesReplay(string? invalidPath)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var baseSolution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var sampleLib = baseSolution.Projects.Single(project => project.Name == "SampleLib");
+        var pathlessId = DocumentId.CreateNewId(sampleLib.Id, "ForkPathlessRemoved.cs");
+        var original = baseSolution.AddDocument(
+            pathlessId,
+            "ForkPathlessRemoved.cs",
+            SourceText.From("namespace SampleLib; public class ForkPathlessRemoved { }\n"),
+            filePath: invalidPath);
+        var modified = original.RemoveDocument(pathlessId);
+
+        var method = typeof(WorkspaceForkApplyService).GetMethod(
+            "EnsurePreviewDocumentPathsReplayable",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+
+        var tie = Assert.Throws<System.Reflection.TargetInvocationException>(() => method.Invoke(null, [original, modified]));
+        Assert.IsInstanceOfType<PublicInvalidOperationException>(tie.InnerException);
+    }
 }

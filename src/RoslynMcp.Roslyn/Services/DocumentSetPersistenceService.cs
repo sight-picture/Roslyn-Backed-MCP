@@ -45,6 +45,15 @@ internal sealed class DocumentSetPersistenceService
 
         try
         {
+            if (!TryValidateDocumentFilePaths(currentSolution, modifiedSolution, solutionChanges, out var invalidPathReason))
+            {
+                _logger.LogWarning(
+                    "Refusing to persist changes for workspace {WorkspaceId}: {Reason}",
+                    workspaceId,
+                    invalidPathReason);
+                return (false, []);
+            }
+
             // PersistCoreAsync writes document bytes before TryApplyChanges. Reject linked
             // document paths before the first snapshot or write, including imported files.
             WorkspacePhysicalPathGuard.EnsureChangedDocumentPathsArePhysical(currentSolution, modifiedSolution);
@@ -307,20 +316,17 @@ internal sealed class DocumentSetPersistenceService
         foreach (var documentId in addedDocuments)
         {
             var document = modifiedSolution.GetDocument(documentId);
-            if (document?.FilePath is null)
-            {
-                continue;
-            }
+            var filePath = RequireDocumentFilePath(document, documentId, "added");
 
-            var directory = Path.GetDirectoryName(document.FilePath);
+            var directory = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrWhiteSpace(directory))
             {
                 _fileSystem.CreateDirectory(directory);
             }
 
-            var text = (await document.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            await WriteOwnedTextAsync(persistenceState, document.FilePath, text, ct).ConfigureAwait(false);
-            persistenceState.AppliedFiles.Add(document.FilePath);
+            var text = (await document!.GetTextAsync(ct).ConfigureAwait(false)).ToString();
+            await WriteOwnedTextAsync(persistenceState, filePath, text, ct).ConfigureAwait(false);
+            persistenceState.AppliedFiles.Add(filePath);
         }
     }
 
@@ -333,14 +339,11 @@ internal sealed class DocumentSetPersistenceService
         foreach (var documentId in changedDocuments)
         {
             var document = modifiedSolution.GetDocument(documentId);
-            if (document?.FilePath is null)
-            {
-                continue;
-            }
+            var filePath = RequireDocumentFilePath(document, documentId, "changed");
 
-            var text = (await document.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            await WriteOwnedTextAsync(persistenceState, document.FilePath, text, ct).ConfigureAwait(false);
-            persistenceState.AppliedFiles.Add(document.FilePath);
+            var text = (await document!.GetTextAsync(ct).ConfigureAwait(false)).ToString();
+            await WriteOwnedTextAsync(persistenceState, filePath, text, ct).ConfigureAwait(false);
+            persistenceState.AppliedFiles.Add(filePath);
         }
     }
 
@@ -352,18 +355,97 @@ internal sealed class DocumentSetPersistenceService
         foreach (var documentId in removedDocuments)
         {
             var document = currentSolution.GetDocument(documentId);
-            if (document?.FilePath is null)
+            var filePath = RequireDocumentFilePath(document, documentId, "removed");
+
+            if (_fileSystem.FileExists(filePath))
             {
-                continue;
+                await DeleteOwnedFileAsync(persistenceState, filePath).ConfigureAwait(false);
             }
 
-            if (_fileSystem.FileExists(document.FilePath))
-            {
-                await DeleteOwnedFileAsync(persistenceState, document.FilePath).ConfigureAwait(false);
-            }
-
-            persistenceState.AppliedFiles.Add(document.FilePath);
+            persistenceState.AppliedFiles.Add(filePath);
         }
+    }
+
+    private static bool TryValidateDocumentFilePaths(
+        Solution currentSolution,
+        Solution modifiedSolution,
+        SolutionChanges solutionChanges,
+        out string? reason)
+    {
+        foreach (var addedProject in solutionChanges.GetAddedProjects())
+        {
+            foreach (var document in addedProject.Documents)
+            {
+                if (string.IsNullOrWhiteSpace(document.FilePath))
+                {
+                    reason = $"Added project '{addedProject.Name}' contains document '{document.Name}' with a null or empty file path.";
+                    return false;
+                }
+            }
+        }
+
+        foreach (var removedProject in solutionChanges.GetRemovedProjects())
+        {
+            foreach (var document in removedProject.Documents)
+            {
+                if (string.IsNullOrWhiteSpace(document.FilePath))
+                {
+                    reason = $"Removed project '{removedProject.Name}' contains document '{document.Name}' with a null or empty file path.";
+                    return false;
+                }
+            }
+        }
+
+        foreach (var projectChange in solutionChanges.GetProjectChanges())
+        {
+            foreach (var documentId in projectChange.GetAddedDocuments())
+            {
+                var document = modifiedSolution.GetDocument(documentId);
+                if (document is null || string.IsNullOrWhiteSpace(document.FilePath))
+                {
+                    reason = $"Added document '{document?.Name ?? documentId.Id.ToString()}' has a null or empty file path.";
+                    return false;
+                }
+            }
+
+            foreach (var documentId in projectChange.GetChangedDocuments())
+            {
+                var currentDocument = currentSolution.GetDocument(documentId);
+                var modifiedDocument = modifiedSolution.GetDocument(documentId);
+                if (currentDocument is null
+                    || modifiedDocument is null
+                    || string.IsNullOrWhiteSpace(currentDocument.FilePath)
+                    || string.IsNullOrWhiteSpace(modifiedDocument.FilePath))
+                {
+                    reason = $"Changed document '{modifiedDocument?.Name ?? currentDocument?.Name ?? documentId.Id.ToString()}' has a null or empty file path.";
+                    return false;
+                }
+            }
+
+            foreach (var documentId in projectChange.GetRemovedDocuments())
+            {
+                var document = currentSolution.GetDocument(documentId);
+                if (document is null || string.IsNullOrWhiteSpace(document.FilePath))
+                {
+                    reason = $"Removed document '{document?.Name ?? documentId.Id.ToString()}' has a null or empty file path.";
+                    return false;
+                }
+            }
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private static string RequireDocumentFilePath(Document? document, DocumentId documentId, string operation)
+    {
+        if (document is null || string.IsNullOrWhiteSpace(document.FilePath))
+        {
+            throw InvalidOperationErrors.Internal(
+                $"Cannot persist {operation} document '{document?.Name ?? documentId.Id.ToString()}' without a file path.");
+        }
+
+        return document.FilePath;
     }
 
     private async Task ApplyChangesAsync(
