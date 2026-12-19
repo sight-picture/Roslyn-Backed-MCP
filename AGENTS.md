@@ -43,15 +43,6 @@ Read these files in order before doing work:
 
 After the required reads, use `ai_docs/planning_index.md` for next-step routing and `ai_docs/README.md` for task-specific documents.
 
-## Observability
-
-| Need | Contract |
-|---|---|
-| Sink | `ROSLYNMCP_OBSERVABILITY_SINK`. See [sink modes](docs/stdio-client-integration.md#operator-observability). |
-| Active log | Read `server_info.observability.logFile` for the file sink. See [path and rotation](docs/stdio-client-integration.md#operator-observability). |
-| Events | Read the [event ID catalog](docs/stdio-client-integration.md#event-id-catalog). |
-| Recipes | [Correlate one request](docs/stdio-client-integration.md#correlate-one-request) or [check connection health](docs/stdio-client-integration.md#connection-health). |
-
 ## Conflict Precedence
 
 The Standing Engineering Directives govern this chain, and repo documents are claims to verify (global rule). Between this repo's files:
@@ -74,6 +65,15 @@ Hosted topology remains owned by `CI_POLICY.md`.
 | gate | command | typical duration (measured 2026-10-15) | Bash timeout / background | hooks (pre-commit/pre-push + runtime) | CI-equivalent filter | regen companions | flake registry | parallelSafe |
 |---|---|---|---|---|---|---|---|---|
 | Local PR-equivalent aggregate | `just ci` | 36m21s (observed head8c303620) | Run in background | No Git pre-commit/pre-push hooks; Claude `PreToolUse`: `eng/guard-release-managed-files.ps1`, 10 s cap, 0.4 s measured 2026-09-29; Claude `PostToolUse`: `eng/verify-skills-on-edit.ps1`, 10 s cap, 0.7 s measured; Codex publication-boundary `PreToolUse`: `eng/verify-changelog-fragments.ps1`, 30 s cap, 0.8 s measured 2026-10-01 (includes the release-lag guard's one `git log`) | Required check `validate` on the PR head (`ci.yml` `validate-gate`; `TestCategory!=Benchmark&TestCategory!=Network`, coverage disabled) is the merge proof: ship `--ci-proof=validate`, local `just ci` optional. Route coverage: `CI_POLICY.md` § Merge Proof | — | `ai_docs/known-flakes.md` | false |
+
+## Observability
+
+| Need | Contract |
+|---|---|
+| Sink | `ROSLYNMCP_OBSERVABILITY_SINK`. See [sink modes](docs/stdio-client-integration.md#operator-observability). |
+| Active log | Read `server_info.observability.logFile` for the file sink. See [path and rotation](docs/stdio-client-integration.md#operator-observability). |
+| Events | Read the [event ID catalog](docs/stdio-client-integration.md#event-id-catalog). |
+| Recipes | [Correlate one request](docs/stdio-client-integration.md#correlate-one-request) or [check connection health](docs/stdio-client-integration.md#connection-health). |
 
 ## Planning Scope
 
