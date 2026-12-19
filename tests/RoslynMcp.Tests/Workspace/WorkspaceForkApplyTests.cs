@@ -199,16 +199,16 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
                 workspace = await CreateIsolatedWorkspaceAsync();
                 var token = await StoreForkProbePreviewAsync(workspace);
                 service = CreateBlockingForkApplyService(entered, release);
-                cancellation.CancelAfter(TimeSpan.FromSeconds(60));
+                cancellation.CancelAfter(HangBackstop);
                 forkTask = StartForkProbe(service, workspace, token, explicitFilter, cancellation.Token);
-                await entered.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                await WaitForRunnerEnteredAsync(entered.Task, forkTask, cancellation.Token);
                 var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
                 writeTask = WorkspaceExecutionGate.RunWriteAsync(workspace.WorkspaceId, async ct =>
                 {
                     await File.AppendAllTextAsync(dogPath, "\n// source write during fork tests\n", ct);
                     return true;
                 }, cancellation.Token, applyStalenessPolicy: false);
-                Assert.IsTrue(await writeTask.WaitAsync(TimeSpan.FromSeconds(2)),
+                Assert.IsTrue(await writeTask.WaitAsync(cancellation.Token),
                     "Source writes must complete while fork tests are still blocked.");
                 Assert.IsFalse(forkTask.IsCompleted);
             },
@@ -229,7 +229,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var primaryFailure = new InvalidOperationException("scenario failed");
         var forkFailure = new InvalidOperationException("fork runner failed");
         var writerFailure = new InvalidOperationException("admitted source writer failed");
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cancellation = new CancellationTokenSource(HangBackstop);
         IsolatedWorkspaceScope? workspace = null;
         WorkspaceForkApplyService? service = null;
         Task<string>? forkTask = null;
@@ -242,7 +242,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
                 var token = await StoreForkProbePreviewAsync(workspace);
                 service = CreateBlockingForkApplyService(runnerEntered, releaseRunner);
                 forkTask = StartForkProbe(service, workspace, token, explicitFilter: true, cancellation.Token);
-                await runnerEntered.Task.WaitAsync(TimeSpan.FromSeconds(45), cancellation.Token);
+                await WaitForRunnerEnteredAsync(runnerEntered.Task, forkTask, cancellation.Token);
 
                 var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
                 writeTask = WorkspaceExecutionGate.RunWriteAsync<bool>(workspace.WorkspaceId, async ct =>
@@ -452,6 +452,24 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
             retention: "drop-always", runTests: true,
             testFilter: explicitFilter ? "FullyQualifiedName=ForkProbe" : null,
             ct: ct);
+
+    // Liveness backstop only: a lost event must fail the test eventually. It is never the assertion, because how long
+    // the fork takes to reach the runner depends on machine load (workspace copy and load run before the runner).
+    private static readonly TimeSpan HangBackstop = TimeSpan.FromMinutes(5);
+
+    // Readiness signal: the blocking runner was entered, or the fork ended first and its own failure is surfaced.
+    private static async Task WaitForRunnerEnteredAsync(Task entered, Task<string> forkTask, CancellationToken ct)
+    {
+        var first = await Task.WhenAny(entered, forkTask).WaitAsync(ct);
+        if (first == entered)
+        {
+            await entered;
+            return;
+        }
+
+        await forkTask;
+        Assert.Fail("The fork completed before the blocking test runner was entered.");
+    }
 
     private static ValueTask DrainForkAndWriterAsync(
         TaskCompletionSource release, Task? forkTask, Task? writeTask) =>
