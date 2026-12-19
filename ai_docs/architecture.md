@@ -18,28 +18,28 @@
 | Domain / Feature | Source path(s) | Key types | Tests |
 |------------------|----------------|-----------|-------|
 | Host / Transport | `src/RoslynMcp.Host.Stdio/` | `Program`, `StructuredCallToolFilter`, `*Tools.cs` partials | `tests/RoslynMcp.Tests/` (host/filter tests) |
-| Core Contracts | `src/RoslynMcp.Core/` | DTOs, preview store, gate contracts | `tests/RoslynMcp.Tests/` |
-| Roslyn Services | `src/RoslynMcp.Roslyn/` | `WorkspaceManager`, analysis/refactor services | `tests/RoslynMcp.Tests/` |
+| Core Contracts | `src/RoslynMcp.Core/` | DTOs, preview-store contracts (`ICompositePreviewStore`, `IProjectMutationPreviewStore`), gate contracts | `tests/RoslynMcp.Tests/` |
+| Roslyn Services | `src/RoslynMcp.Roslyn/` | `WorkspaceManager`, `PreviewStore` / `CompositePreviewStore` / `ProjectMutationPreviewStore`, analysis/refactor services | `tests/RoslynMcp.Tests/` |
 | Plugin Skills (shipped) | `skills/` | `skills/*/SKILL.md` workflows | `eng/verify-skills-are-generic.ps1` (genericity guard), `tests/RoslynMcp.Tests/Skills/` |
 | Release/CI Automation | `eng/` | `verify-registry-readiness.ps1`, `aggregate-promotion-scorecards.ps1`, `process-audit-reports.ps1`, `verify-*.ps1` | `tests/RoslynMcp.Tests/Skills/` |
 | Roslyn analyzers | `analyzers/ServerSurfaceCatalogAnalyzer/` | `ServerSurfaceCatalogAnalyzer` (catalog vs `[McpServer*]` parity), `StdoutWriteAnalyzer` (RMCP010) | `tests/RoslynMcp.Tests/` |
 | Repo agents | `agents/` | `audit-phase-runner.md` | `tests/RoslynMcp.Tests/Skills/AuditPhaseRunnerHandoffTests.cs` |
 | Fixture solutions | `samples/` | `SampleSolution/`, `BuildFailureSolution/`, `GeneratedDocumentSolution/`, `SecurityTestProject/` | Loaded by `tests/RoslynMcp.Tests/` |
 | Repo scripts | `scripts/` | `seed-issue-labels.ps1` | — |
-| Plugin runtime | `hooks/`, `.claude-plugin/` | `hooks/hooks.json`, `plugin.json`, `marketplace.json`, `mcp.json` | See Claude Code Plugin Layer |
+| Plugin runtime | `hooks/`, `.claude-plugin/`, `manifest.json` | `hooks/hooks.json`, `plugin.json`, `marketplace.json`, `mcp.json`, `server.json`, root `manifest.json` | See Claude Code Plugin Layer |
 | Codex publication boundary | `.codex/` | `.codex/hooks.json`, `.codex/hooks/pre-publish-changelog.ps1` | — |
 | Reference-pack restore | `tests/ReferencePackRestore/` | `ReferencePackRestore.csproj` (restore-only `netstandard2.0` project holding the `Microsoft.NETCore.App.Ref [8.0.0]` download) | Referenced by `tests/RoslynMcp.Tests/RoslynMcp.Tests.csproj`; guarded by `ServerSurfaceCatalogAnalyzerTests.cs` |
 | Shard-discovery fixtures | `tests/RoslynMcp.ShardDiscoveryFixtures/` | `DiscoveryFixtures.cs` | Exercised by `tests/RoslynMcp.Tests/TestShardPlanContractTests.cs` |
 | Test probe executables | `tests/GitFixtureWorkerProbe/`, `tests/InotifyWatcherProbe/`, `tests/ProcessPipeWorkerProbe/` | `Program.cs` (child-process and watcher probes) | Launched by `tests/RoslynMcp.Tests/` (`FileWatcherSharedWatcherTests.cs`, `ProcessProbeOutputTests.cs`, `Helpers/PwshScriptRunnerTests.cs`) |
-| CI workflows | `.github/workflows/` | `ci.yml` (PR validation), `publish-nuget.yml` (release publish) | Policy: `CI_POLICY.md` |
+| CI workflows | `.github/workflows/` | `ci.yml` (PR validation), `dependency-review.yml` (dependency review), `verify-release-base.yml` (reusable release-verify base), `publish-nuget.yml` (release publish) | Policy: `CI_POLICY.md` |
 
 ## Layer Map
 
 | Layer | Project | Responsibility |
 |-------|---------|----------------|
 | Host | `src/RoslynMcp.Host.Stdio/` | MCP protocol transport, tool/resource/prompt wiring, DI startup |
-| Core | `src/RoslynMcp.Core/` | DTOs, request/response contracts, shared abstractions, preview store |
-| Roslyn | `src/RoslynMcp.Roslyn/` | MSBuildWorkspace, semantic navigation, analysis, refactoring |
+| Core | `src/RoslynMcp.Core/` | DTOs, request/response contracts, shared abstractions, preview-store contracts |
+| Roslyn | `src/RoslynMcp.Roslyn/` | MSBuildWorkspace, semantic navigation, analysis, refactoring, preview-store implementations |
 | Tests | `tests/RoslynMcp.Tests/` | Integration and behavior validation against real workspaces |
 
 ## Dependency Graph
@@ -104,6 +104,8 @@ The server is also distributed as a Claude Code plugin. Plugin artifacts live ou
 |-----------|---------|
 | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Shipped plugin and marketplace manifests |
 | `.claude-plugin/mcp.json` | Shipped plugin MCP descriptor; launches the release-matched `Darylmcd.RoslynMcp` package for plugin installs |
+| `.claude-plugin/server.json` | MCP Registry manifest (`dnx` launch of `Darylmcd.RoslynMcp`) |
+| `manifest.json` (repo root) | Legacy DXT-style manifest; version mirror only, not read by the Claude Code plugin loader (`docs/release-policy.md`) |
 | `skills/` | 32 SKILL.md skill definitions composing Roslyn MCP tools into guided workflows (shipped with the plugin). Repo-only maintainer skills live in `.claude/skills/` and are not shipped. |
 | `hooks/` | `hooks.json` with advisory PostToolUse hooks that never end the agent turn (update status via a `continueOnBlock` prompt hook; post-refactoring compile-check reminder via a command hook emitting `additionalContext`) |
 | User/session MCP client config | External registration for the `roslynmcp` stdio host; not shipped from this repository |
@@ -112,7 +114,8 @@ The shipped `.claude-plugin/mcp.json` descriptor is distinct from external user/
 
 ## Known Gaps
 
-- IDE and CA analyzers not loaded in MSBuildWorkspace — only SDK-implicit diagnostics active at runtime (AUDIT-21).
+- Host IDE analyzers (`Microsoft.CodeAnalysis.[CSharp.]Features` IDE0xxx) are not injected into MSBuildWorkspace compilations; only project-declared `AnalyzerReferences` run (AUDIT-21, parked; row `audit-21-analyzer-plan-defer-or-retire`).
+- Stale root sample duplicate (`SampleSolution.slnx`, `SampleApp/`, `SampleLib*/`) mirrors `samples/SampleSolution/`; tracked by row `root-sample-solution-duplicates-removal`.
 
 ## Deep Material
 
