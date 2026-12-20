@@ -11,7 +11,7 @@
 ## Acceptance
 
 - [ ] Preview an added required parameter before existing required parameters with a caller expression such as `Directory.CreateDirectory`. The preview leaves the declaration required, updates every existing caller, and compiles.
-- [ ] Keep established optional-parameter behavior for existing callers of the stable tool. Make the declaration and caller-expression contracts explicit.
+- [ ] Keep established optional-parameter behavior for existing callers of `change_signature_preview` (currently `experimental`). Make the declaration and caller-expression contracts explicit.
 
 ## Evidence
 
