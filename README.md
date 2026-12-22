@@ -1,11 +1,22 @@
 # Roslyn-Backed MCP Server
 
 [![CI](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/sight-picture/Roslyn-Backed-MCP/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/Darylmcd.RoslynMcp.svg)](https://www.nuget.org/packages/Darylmcd.RoslynMcp)
+[![NuGet Downloads](https://img.shields.io/nuget/dt/Darylmcd.RoslynMcp.svg)](https://www.nuget.org/packages/Darylmcd.RoslynMcp)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-listed-blue)](https://registry.modelcontextprotocol.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Local-first MCP (Model Context Protocol) server for semantic C# analysis, navigation, validation, and refactoring on real `.sln` / `.slnx` / `.csproj` workspaces. It uses Roslyn and `MSBuildWorkspace`, runs over stdio, and does not require Visual Studio. Refactoring tools follow a preview → apply discipline: previews return short-lived tokens, so agents can dry-run multi-file edits before mutating the workspace. It ships as a .NET global tool, a Claude Code plugin, and a source-buildable stdio host.
+Give Claude Code, Cursor, VS Code, and other MCP coding agents compiler-accurate C# refactoring, semantic navigation, diagnostics, and targeted test execution on real `.sln` / `.slnx` / `.csproj` workspaces — powered by Roslyn and `MSBuildWorkspace`, over stdio, without Visual Studio.
 
-> **Correct package ID:** `Darylmcd.RoslynMcp` &nbsp;·&nbsp; **CLI:** `roslynmcp` &nbsp;·&nbsp; **Plugin:** `roslyn-mcp@roslyn-mcp-marketplace`
+> **Package ID:** `Darylmcd.RoslynMcp` &nbsp;·&nbsp; **CLI:** `roslynmcp` &nbsp;·&nbsp; **Plugin:** `roslyn-mcp@roslyn-mcp-marketplace`
+
+## Why Roslyn-Backed MCP?
+
+- **Server-enforced preview → apply safety:** Mutating tools never rely on an LLM remembering an optional `preview: true` flag; `*_preview` returns a short-lived token rebased onto workspace state, and `*_apply` enforces token validity server-side.
+- **Full `MSBuildWorkspace` fidelity without Visual Studio:** Evaluates real `.sln`, `.slnx`, and `.csproj` graphs (including source generators and analyzers) across Windows, macOS, and Linux.
+- **Context-window control (`ROSLYNMCP_TOOL_TIERS=stable`):** Expose the full catalog to lazy-loading clients, or restrict registration to the closed stable workflow for clients that load every schema up front.
+- **Turnkey Claude Code plugin:** Ships 32 skills and advisory post-apply hooks via `dnx`, with zero global shim setup.
+- **Concurrent read fan-out & ReadyToRun cold start:** Overlapping read-only queries run concurrently on a loaded workspace (with `_meta.elapsedMs`, `_meta.queuedMs`, and `_meta.heldMs` telemetry), and `PublishReadyToRun` precompiles native code for fast stdio startup.
 
 ## Quick Start
 
@@ -54,6 +65,14 @@ The plugin bundles 32 skills and advisory reminder hooks, then launches the exac
 ### Per-Client Config
 
 The JSON shape is the same across MCP clients (VS Code uses a top-level `"servers"` key); only the config file path differs. See the [compatibility matrix](docs/compatibility.md) for per-client paths and a health-check prompt, and [`docs/mcp-json-examples/`](docs/mcp-json-examples/README.md) for copy-ready snippets.
+
+### Verify And Try It
+
+Ask your agent:
+
+- **Health check:** *"Check `server_info` and load `/path/to/MySolution.slnx` with `workspace_load`."*
+- **Safe refactoring:** *"Preview renaming `OrderProcessor` to `OrderHandler` with `rename_preview`, show me the diff, then apply it and run `compile_check`."*
+- **Impact & targeted tests:** *"Run `find_references` and `impact_analysis` on `OrderService.SubmitAsync`, then run only the tests covering changed files via `test_related_files` and `test_run`."*
 
 ## Live Surface
 
