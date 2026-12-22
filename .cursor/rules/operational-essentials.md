@@ -46,7 +46,7 @@ All commands are available as `just` recipes (`just --list` for the full menu).
 ## Merge-Ready Handoff
 
 - Follow `CI_POLICY.md` before merge handoff.
-- Run the commands in `CI_POLICY.md` § Local Validation (docs route for doc-only changes, one release shard for code changes).
+- Run the commands in `CI_POLICY.md` § Local Validation that match the change (AI-doc check for doc changes; `just verify-changed-format` before pushing C# changes). The hosted `validate` check is the merge proof.
 - Sync with base branch if repository settings require it.
 
 ## Ownership
