@@ -255,6 +255,8 @@
 | `moved-type-projection-gate-compiler-project-detail` | Medium | — | **Redact caller project and file names from MovedTypeProjectionGate compiler refusals** — align with `interface-preview-compiler-project-detail`. [type: bug] [source: remediation 2026-12-17] | S | items/moved-type-projection-gate-compiler-project-detail.md |
 | `restore-required-hint-error-severity-filter` | Medium | — | **Filter HasRestoreRequiredWorkspaceDiagnostics and BuildRestoreHint to Error severity** — ignore Warning/Info diagnostics toward the 3-diagnostic threshold. [type: bug] [source: remediation 2026-12-17] | M | items/restore-required-hint-error-severity-filter.md |
 | `change-signature-required-callsite-expression` | Medium | — | **Separate callsite expressions from declaration defaults.** Support required added parameters with explicit caller arguments and preserve existing optional behavior. [type: bug] [source: remediation 2026-12-20] | M | items/change-signature-required-callsite-expression.md |
+| `docs-leg-formatter-baseline-consumer` | Medium | — | **Stop running the formatter baseline tests on docs-only PRs.** Move the class to nonConsumers with a reason. [type: ops] [source: gate-speed find 2026-12-21] | S | items/docs-leg-formatter-baseline-consumer.md |
+| `ci-windows-shard-count-raise` | Medium | ci-shard-duration-profile-hosted | **BLOCKED: operator decision on raising Windows PR shards 6 to 8.** Then update router, pinned test and policy. [type: ops] [source: gate-speed find 2026-12-21] | M | items/ci-windows-shard-count-raise.md |
 
 ## Low
 
@@ -559,6 +561,7 @@
 | `enclosing-symbol-field-returns-containing-type` | Low | — | **Return the field from enclosing_symbol** — field and field-like event declarations bind no symbol, so the containing type is reported. [type: bug] [source: remediation 2026-12-16] | S | items/enclosing-symbol-field-returns-containing-type.md |
 | `extract-method-refusals-reach-client-as-generic-text` | Low | — | **BLOCKED: next major — publishes new refusal text on a stable route.** Give extract_method selection refusals actionable messages. [type: bug] [source: remediation 2026-12-16] | S | items/extract-method-refusals-reach-client-as-generic-text.md |
 | `move-type-destination-links-source-refused` | Low | — | **Ignore the destination's linked copy that the move removes** — the move is refused as a duplicate type. [type: bug] [source: remediation 2026-12-16] | M | items/move-type-destination-links-source-refused.md |
+| `cursor-merge-ready-local-shard-redundant` | Low | — | **Drop the redundant local gate from the Cursor merge-ready handoff.** Point at hosted validate. [type: docs] [source: gate-speed find 2026-12-21] | S | items/cursor-merge-ready-local-shard-redundant.md |
 
 ## Defer
 
