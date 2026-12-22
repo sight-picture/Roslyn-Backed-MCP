@@ -154,7 +154,7 @@ Decision 2026-12-22 (closes `ci-linux-calibration-sibling-wait-coupling`; eviden
 | Inputs of a leg's shard | The commit only: compiled test metadata and `eng/shard-duration-profile.json` |
 | Forbidden | A step in the `validate` matrix that reads, waits for, or depends on another leg of the run (Jobs API read, shared output, per-run runner measurement). `CiRunnerParityContractTests` fails on the former calibration inputs |
 | Why | A consistent partition from per-run data needs every leg to see the same data, so one late or failed leg fails its siblings; no fallback keeps the partition consistent |
-| Evidence of one partition | Every hosted sharded leg logs `Shard partition SHA-256 (<image>, <n> shards)`; the legs of one image in one run must log the same hash |
+| Evidence of one partition | Every hosted sharded leg logs `Shard partition SHA-256 (<image>, <n> shards)`. Equal hashes across the legs of one image in one run show one partition; no job compares them, so it is a manual check |
 | Cost accepted | A slow hosted runner gets the same share as a fast one. Re-check: a Linux code leg exceeds 25 minutes in two runs within 14 days |
 
 ### Linux Shard Count Decision

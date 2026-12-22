@@ -12,7 +12,7 @@ Newest first. Each entry is a snapshot at its date; none describes current state
 | 2026-11-28 | Retain six Windows shards and hosted duration weights after remeasurement | none |
 | 2026-11-20 | Duration profile regenerated from five 6 + 5 runs (19 unprofiled classes, including the largest, were on the static fallback) | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement) |
 | 2026-11-17 | Policy-docs route runs one leg with docs-tier consumer classes only | none |
-| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement), `ci-linux-calibration-sibling-wait-coupling`, `ci-restore-linux-leg-timeout-30-after-rebalance` |
+| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement), `ci-restore-linux-leg-timeout-30-after-rebalance` (calibration coupling closed 2026-12-22) |
 | 2026-11-08 | Linux shards 3 to 4 (legs hit the 30-minute cap) | closed by the entry above |
 | 2026-10-29 | Case-count weighting replaced by a hosted duration profile | `ci-shard-duration-profile-hosted` |
 | 2026-10-26 | Linux shards 2 to 3 | closed by the entries above |
