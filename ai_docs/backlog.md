@@ -256,6 +256,8 @@
 | `restore-required-hint-error-severity-filter` | Medium | — | **Filter HasRestoreRequiredWorkspaceDiagnostics and BuildRestoreHint to Error severity** — ignore Warning/Info diagnostics toward the 3-diagnostic threshold. [type: bug] [source: remediation 2026-12-17] | M | items/restore-required-hint-error-severity-filter.md |
 | `change-signature-required-callsite-expression` | Medium | — | **Separate callsite expressions from declaration defaults.** Support required added parameters with explicit caller arguments and preserve existing optional behavior. [type: bug] [source: remediation 2026-12-20] | M | items/change-signature-required-callsite-expression.md |
 | `ci-windows-shard-count-raise` | Medium | ci-shard-duration-profile-hosted | **BLOCKED: operator decision on raising Windows PR shards 6 to 8.** Then update router, pinned test and policy. [type: ops] [source: gate-speed find 2026-12-21] | M | items/ci-windows-shard-count-raise.md |
+| `publish-registry-nuget-wait-too-short` | Medium | — | **Outlast NuGet indexing before registry publish** — the README wait gives up after 20 min; 5.5.1 took about 48 min and needed a manual re-run. [type: bug] [source: release-cut 5.5.1] | S | items/publish-registry-nuget-wait-too-short.md |
+| `release-cut-canary-stale-nuget-http-cache` | Medium | — | **Bypass the NuGet HTTP cache in the release install canary** — an early lookup makes later dnx runs report the published version as missing. [type: bug] [source: release-cut 5.5.1] | S | items/release-cut-canary-stale-nuget-http-cache.md |
 
 ## Low
 
