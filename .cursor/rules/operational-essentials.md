@@ -10,7 +10,8 @@ All commands are available as `just` recipes (`just --list` for the full menu).
 |--------|--------|-------------|
 | Build | `just build` | `dotnet build RoslynMcp.slnx --nologo` |
 | Test | `just test` | `dotnet test RoslynMcp.slnx --nologo` |
-| Full validation | `just ci` | docs, shipped skills, changed-file formatter gate, actionlint, PR-equivalent release validation, vulnerability audit (see `CI_POLICY.md`) |
+| Pre-push formatter gate (C# changes) | `just verify-changed-format` | `./eng/verify-changed-format.ps1` |
+| Optional local aggregate (the merge proof is the hosted `validate` check) | `just ci` | docs, shipped skills, changed-file formatter gate, actionlint, PR-equivalent release validation, vulnerability audit (see `CI_POLICY.md`) |
 | AI-doc validation | `just verify-docs` | `./eng/verify-ai-docs.ps1` |
 | Run host | `just run` | `dotnet run --project src/RoslynMcp.Host.Stdio` |
 

@@ -12,13 +12,14 @@ This document is the canonical runtime and execution-context reference for AI ag
 
 ## Task Runner
 
-Use `just --list` for the full recipe menu. `just ci` is the canonical local CI mirror; its measured cost, timeout/background mode, hook runtime, exact test filter, regeneration companions, flake registry, and concurrency safety live in [AGENTS.md § Validation runtime](../AGENTS.md#validation-runtime).
+Use `just --list` for the full recipe menu. Local validation is scoped: run the checks that match the change ([CI_POLICY.md § Local Validation](../CI_POLICY.md#local-validation)); the hosted `validate` check on the PR head is the merge proof. `just ci` is an optional local aggregate, not a required step; its measured cost, timeout/background mode, hook runtime, exact test filter, regeneration companions, flake registry, and concurrency safety live in [AGENTS.md § Validation runtime](../AGENTS.md#validation-runtime).
 
 | Recipe | What it does |
 |--------|--------------|
 | `just build` | Debug build |
 | `just test` | Full test suite |
 | `just validate` | Fast local check (build + test) |
+| `just verify-changed-format` | Pre-push check for any change that touches C# files: the changed-file formatter gate that the hosted `quality` job runs |
 | `just ci` | Optional local PR-equivalent aggregate (the merge proof is the hosted `validate` check on the PR head; `CI_POLICY.md` § Merge Proof): docs + shipped skills + changed-file formatter gate + actionlint gate + unsharded release validation without coverage/network tests + vulnerability audit |
 | `just full` | Informational full lane: coverage + live network tests + publish/hash checks + docs/skills + vulnerability audit |
 | `just run` | Start the stdio host process |
@@ -33,7 +34,7 @@ See `justfile` for the full recipe list, including packaging, Docker, and securi
 
 - .NET SDK: `11.0.100` (`rollForward: latestFeature`) — see `global.json`; the target framework stays `net10.0`, so the .NET 10 runtime must also be installed to build and to run the in-process tests; the server itself rolls forward to the newest installed GA runtime (10 or later; `RollForward=LatestMajor`, opt-out `DOTNET_ROLL_FORWARD=Minor`, [ADR 0052](../docs/decisions/0052-host-rolls-forward-to-newest-runtime.md)), and so do spawned-host and `evaluate_csharp` script-worker tests; CI also runs an exact-floor build/workspace probe with bounded native fork admission late-child metadata/copy cases.
 - Primary v1 OS target: Windows. macOS and Linux are supported wherever the .NET 10 SDK or a later SDK is available.
-- Main local validation entry point: `just ci`; use the canonical runtime row in [AGENTS.md § Validation runtime](../AGENTS.md#validation-runtime) before invoking it. Use `just full` only when the informational coverage/live-network lane is required.
+- Local validation entry points: the scoped checks in [CI_POLICY.md § Local Validation](../CI_POLICY.md#local-validation) (before pushing C# changes: `just verify-changed-format`); the hosted `validate` check is the merge proof. `just ci` is optional: read its row in [AGENTS.md § Validation runtime](../AGENTS.md#validation-runtime) before invoking it. Use `just full` only when the informational coverage/live-network lane is required.
 - Test framework: MSTest (`[TestClass]`, `[TestMethod]`)
 - Fast raw commands:
   - `dotnet build RoslynMcp.slnx --nologo`
