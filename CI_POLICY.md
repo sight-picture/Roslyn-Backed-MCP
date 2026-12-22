@@ -179,11 +179,13 @@ Combine filters with `&` (AND) or `|` (OR) per `dotnet test` syntax.
 
 ## Local Validation
 
+Run the scoped rows that match the change before pushing. The hosted `validate` check is the merge proof (§ Merge Proof); the local aggregate is optional.
+
 | Scope | Command |
 |---|---|
 | AI-doc changes | `pwsh -NoProfile -File ./eng/verify-ai-docs.ps1` |
 | Optional local PR-equivalent aggregate (the merge proof is the hosted `validate` check, § Merge Proof) | `just ci` |
-| Formatter debt on touched C# files | `pwsh -NoProfile -File ./eng/verify-changed-format.ps1` |
+| Formatter debt on touched C# files; run before every push that touches `*.cs` | `pwsh -NoProfile -File ./eng/verify-changed-format.ps1` (`just verify-changed-format`) |
 | GitHub Actions workflow YAML/expression lint | `pwsh -NoProfile -File ./eng/verify-actionlint.ps1` |
 | Informational coverage/live-network gate | `just full` |
 | One release shard | `pwsh -NoProfile -File ./eng/verify-release.ps1 -NoCoverage -ExcludeNetworkTests -TestShardIndex <zero-based> -TestShardCount <count>` |
