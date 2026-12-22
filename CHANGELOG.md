@@ -16,6 +16,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Maintenance
 
+## [5.5.1] - 2026-12-22
+
+### Changed
+
+- **Changed:** Upgraded `Darylmcd.RoslynMcp` NuGet discovery metadata (`Title`, `PackageDescription`, `PackageTags`), replaced `icon.png` with a square transparent 256×256 badge, and restructured the packed NuGet and repository READMEs with outcome-first onboarding, example prompts, and synced `ROSLYNMCP_TOOL_TIERS` configuration guidance.
+
+### Maintenance
+
+- **Maintenance:** The docs-only pull-request route no longer runs `FormatterBaselineContractTests`, whose inputs are all code-tier files; code pull requests still run it. Closes `docs-leg-formatter-baseline-consumer`.
+- **Maintenance:** `WorkspaceForkApply_TestsDoNotBlockSourceWrite` and the fork-fault drain test now wait on the blocking runner's readiness signal (or the fork's own failure) instead of a 45 s wall-clock deadline that flaked on loaded Windows shards (CI run 49298621528); the 2 s source-write deadline is gone and only a 5 min liveness backstop remains. Part of `full-suite-load-sensitive-timeout-family`.
+- **Maintenance:** Doc audit 2026-12-19 — `AGENTS.md` moves `## Observability` below the required `## Validation runtime` block; `ai_docs/architecture.md` corrects the workflow list, preview-store layer split, AUDIT-21 gap wording and plugin manifests; two shipped plans (`20261015-test-integrity-15`, `remediate/bulk-low-roslyn-a-plan`) are retired; duplicate row `root-sample-solution-tree-duplicate` is merged into `root-sample-solution-duplicates-removal`.
+
 ## [5.5.0] - 2026-12-18
 
 ### Fixed
