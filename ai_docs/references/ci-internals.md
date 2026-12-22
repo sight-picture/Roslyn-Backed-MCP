@@ -2,7 +2,7 @@
 
 <!-- purpose: Maintenance checklists and invariants for editing ci.yml, the shard planner and the duration profile; read only when changing those. Rules and routing live in CI_POLICY.md; history in ci-topology-decision-log.md. -->
 
-Verified against `.github/workflows/ci.yml`, `eng/get-test-shard-plan.ps1`, `eng/resolve-linux-shard-build-times.ps1` and `eng/initialize-pwsh-startup-cache.sh` on 2026-11-17.
+Verified against `.github/workflows/ci.yml`, `eng/get-test-shard-plan.ps1` and `eng/initialize-pwsh-startup-cache.sh` on 2026-11-17; shard-planner sections re-verified 2026-12-22.
 
 ## Shard planner
 
@@ -11,18 +11,20 @@ Verified against `.github/workflows/ci.yml`, `eng/get-test-shard-plan.ps1`, `eng
 | Plan source | `eng/get-test-shard-plan.ps1` reads compiled MSTest metadata; exact `ClassName=` predicates |
 | Fail-closed | Invalid index/count, missing assembly, unreadable metadata, unsafe class name, zero classes, empty shard, overlap, incomplete assignment |
 | Weighting | Hosted legs: duration profile (below). Local and unsharded runs: static case weight |
-| Assignment | Greedy: classes sorted by balance weight descending (ties by ordinal class name), each placed on the lowest-score shard (cumulative weight; with Linux build times, `log(weight + class weight)` plus a build-time offset); every shard must end non-empty |
-| Windows partition | Fixed by `eng/shard-duration-profile.json` |
-| Linux partition | Profile weights scaled per run by the calibration builds (next section) |
+| Assignment | Greedy: classes sorted by balance weight descending (ties by ordinal class name), each placed on the lowest-score shard (cumulative weight); every shard must end non-empty |
+| Windows and Linux partitions | Fixed by `eng/shard-duration-profile.json` and the commit's compiled test metadata; the workflow passes no per-run input (next section) |
 | Docs route | No plan: the leg uses `eng/docs-tier-test-consumers.json` |
 
-## Linux runner capacity (calibration)
+## Cross-leg independence (no per-run calibration)
 
-1. Each sharded Linux matrix leg (`test_shard_count > 1`) times the same checked Release build with the release verifier's build-server settings. The docs-route leg is unsharded and skips this.
-2. `eng/resolve-linux-shard-build-times.ps1` reads each sibling's build-step duration from the run's Jobs API (read-only, run-scoped) and orders them by shard index.
-3. The planner gives faster runners more work using each shard's build duration as a relative speed multiplier.
-4. Every leg needs the complete vector and logs the partition hash. A partial rerun uses the earliest successful build duration per index from the same run, preserving the partition other jobs already used.
-5. Failure mode: the resolver polls until every sibling build completes and throws after 3 minutes (the step cap is 4 minutes). One late or failed sibling fails every Linux leg; rerunning the failed jobs recovers. Row: `ci-linux-calibration-sibling-wait-coupling` (it records the decision here when made).
+Rule and reasons: `CI_POLICY.md` § Cross-leg independence. Decision 2026-12-22.
+
+| Fact | Detail |
+|---|---|
+| Workflow | `ci.yml` passes `-HostedImage` only. It runs no calibration build, reads no sibling job and holds no `actions: read` permission on the matrix |
+| Partition evidence | `verify-release.ps1` logs `Shard partition SHA-256 (<image>, <n> shards): <hash>` on every hosted sharded leg; compare the legs of one image in one run |
+| Partial rerun | A rerun leg recomputes the same partition from the same commit |
+| Unused code, removal tracked | `eng/resolve-linux-shard-build-times.ps1`, `verify-release.ps1 -CalibrateLinuxShardBuild` / `-ShardBuildSeconds`, `get-test-shard-plan.ps1 -ShardBuildSeconds` and their tests: row `ci-linux-calibration-unused-code-removal` |
 
 ## Duration-profile refresh
 
