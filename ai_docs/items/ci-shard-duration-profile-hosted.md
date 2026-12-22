@@ -30,3 +30,5 @@
 ## Notes
 
 2026-11-14 canonical non-ProfileJson report for 43320130733, 43368083735, 43450662803, 43462870516 and 43517237201. Four Ubuntu 26.04 legs: mean critical path 1,493.0 s, achievable gain 333.0 s, wall-time noise band 327.1 s, within-leg case-duration swing 2.07x vs across-leg 1.17x. Four Windows legs: 1,917.8 s, 293.6 s, 327.5 s and 1.62x vs 1.10x. Collector flags cumulative case time as an unreliable wall-time predictor on both images. Topology and Ubuntu image differ from the October 29 baseline. This measurement does not qualify closing the row or changing shard policy.
+
+2026-12-21 gate-speed find: run 50536353697 planner reported 433 profiled and 147 fallback classes of 580; the profile holds 528 entries, so some are stale. Windows per-shard summed test seconds 2244..3900. 117 green first-attempt code runs (2026-11-27..2026-12-21): slowest minus mean Windows leg about 265 s. Refresh the profile first, then re-measure.

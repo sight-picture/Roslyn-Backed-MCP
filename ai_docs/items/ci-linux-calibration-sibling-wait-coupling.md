@@ -33,3 +33,5 @@
 ## Notes
 
 2026-12-05 run 47480794673 (head 49c09f4e, attempt 1) is another failed-sibling instance: linux-5-of-5 failed in Validate AI docs before its calibration build, and linux-1..4-of-5 each failed in Resolve Linux shard build times (throw at eng/resolve-linux-shard-build-times.ps1:79), so no other Linux leg reported test results.
+
+2026-12-21 gate-speed find: runs 50857960177 and 49347791140 show the same cascade (artifact-owner leg fails a cheap check before build, the other Linux legs fail resolving build times). The 40-concurrent-job account limit cited above predates the org transfer (ADR 0048); the org plan is now enterprise.
