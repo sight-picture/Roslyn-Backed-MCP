@@ -105,6 +105,11 @@ internal sealed class DispatchPreviewStore : IPreviewStore
     public string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes)
         => throw new NotSupportedException();
 
+    public string StoreRename(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint)
+        => throw new NotSupportedException();
+
+    public PostApplyRenameHint? PeekRenameHint(string token) => throw new NotSupportedException();
+
     public (string WorkspaceId, Solution OriginalSolution, Solution ModifiedSolution, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
         => throw new NotSupportedException();
 

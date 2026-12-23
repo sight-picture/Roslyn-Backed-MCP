@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Contracts;
@@ -6,52 +5,18 @@ using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
-/// <inheritdoc />
-public sealed class PostApplySymbolResolver : IPostApplySymbolResolver
+/// <summary>
+/// Rebuilds the <see cref="SymbolDto"/> of a renamed symbol after apply, for
+/// <see cref="ApplyResultDto.MutatedSymbol"/>.
+/// </summary>
+internal static class PostApplySymbolResolver
 {
-    private readonly ConcurrentDictionary<string, PostApplyRenameHint> _hints = new(StringComparer.Ordinal);
-
-    private readonly IWorkspaceManager _workspaceManager;
-
-    public PostApplySymbolResolver(IWorkspaceManager workspaceManager)
+    /// <summary>
+    /// Returns the symbol at the hint's declaration position in <paramref name="appliedSolution"/>,
+    /// or null if nothing resolves there or it does not carry the expected new name.
+    /// </summary>
+    public static async Task<SymbolDto?> ResolveAsync(PostApplyRenameHint hint, Solution appliedSolution, CancellationToken ct)
     {
-        _workspaceManager = workspaceManager;
-        _workspaceManager.WorkspaceClosed += DropWorkspaceHints;
-    }
-
-    /// <summary>Number of unconsumed rename hints. Test observation seam.</summary>
-    internal int PendingHintCount => _hints.Count;
-
-    /// <inheritdoc />
-    public void RegisterRename(string previewToken, PostApplyRenameHint hint)
-    {
-        _hints[previewToken] = hint;
-        // Checked after the store: a close that lands first is seen here, a later one by the event.
-        if (!_workspaceManager.ContainsWorkspace(hint.WorkspaceId))
-        {
-            _hints.TryRemove(new KeyValuePair<string, PostApplyRenameHint>(previewToken, hint));
-        }
-    }
-
-    public void Invalidate(string previewToken)
-        => _hints.TryRemove(previewToken, out _);
-
-    private void DropWorkspaceHints(string workspaceId)
-    {
-        foreach (var pair in _hints)
-        {
-            if (string.Equals(pair.Value.WorkspaceId, workspaceId, StringComparison.Ordinal))
-            {
-                _hints.TryRemove(pair);
-            }
-        }
-    }
-
-    public async Task<SymbolDto?> ConsumeAsync(string previewToken, Solution appliedSolution, CancellationToken ct)
-    {
-        if (!_hints.TryRemove(previewToken, out var hint))
-            return null;
-
         var symbol = await SymbolResolver.ResolveAtPositionAsync(
             appliedSolution,
             hint.DeclarationFilePath,
