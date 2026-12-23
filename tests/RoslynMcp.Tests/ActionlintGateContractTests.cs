@@ -434,7 +434,8 @@ public sealed class ActionlintGateContractTests
             const string harness = """
                 $ErrorActionPreference = 'Stop'
                 function global:Invoke-WebRequest {
-                    param($Uri, $Headers, $OutFile, [switch]$UseBasicParsing)
+                    [CmdletBinding()]
+                    param($Uri, $Headers, $OutFile, [switch]$UseBasicParsing, [switch]$PreserveAuthorizationOnRedirect)
                     if ($Uri -like 'https://github.com/*') {
                         $sent = $null -ne $Headers -and $Headers.ContainsKey('Authorization')
                         [Console]::Out.WriteLine("primary-authorization=$sent")
