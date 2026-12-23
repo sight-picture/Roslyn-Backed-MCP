@@ -402,6 +402,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
+        // Ignores case on every platform: `Foo` and `foo` would both declare the facade field `_foo` (CS0102).
         var claimedPartitionFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var partition in partitions)
         {
@@ -1258,33 +1259,29 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var fullPath = Path.GetFullPath(partitionFilePath);
         if (claimedPartitionFiles.TryGetValue(fullPath, out var earlier))
         {
-            throw InvalidOperationErrors.Internal(
-                $"Partitions '{earlier}' and '{partitionTypeName}' would both be written to '{fullPath}'. Give each partition a distinct TypeName.");
+            throw new PublicInvalidOperationException(
+                $"Partitions '{earlier}' and '{partitionTypeName}' would both be written to the same file name (compared ignoring case). " +
+                "Give each partition a distinct TypeName.");
         }
 
         claimedPartitionFiles[fullPath] = partitionTypeName;
 
         var sourcePath = context.Document.FilePath;
-        if (sourcePath is not null && string.Equals(Path.GetFullPath(sourcePath), fullPath, StringComparison.OrdinalIgnoreCase))
+        if (sourcePath is not null && string.Equals(Path.GetFullPath(sourcePath), fullPath, FileSystemPath.Comparison))
         {
-            throw InvalidOperationErrors.Internal(
-                $"Partition '{partitionTypeName}' would be written to the source file '{fullPath}', which the facade rewrite also targets. " +
+            throw new PublicInvalidOperationException(
+                $"Partition '{partitionTypeName}' would be written to the source file, which the facade rewrite also targets. " +
                 "Choose a partition TypeName that differs from the source file name.");
         }
 
-        var inWorkspace = context.Document.Project.Solution.Projects
-            .SelectMany(project => project.Documents)
-            .Any(candidate => candidate.FilePath is not null
-                && string.Equals(Path.GetFullPath(candidate.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
         // A write destination outside the roots is refused here, before the disk is probed.
         await _validatePath(workspaceId, fullPath, ct).ConfigureAwait(false);
 
-        if (inWorkspace || File.Exists(fullPath))
-        {
-            throw InvalidOperationErrors.Internal(
-                $"Partition '{partitionTypeName}' would overwrite the existing file '{fullPath}'. " +
-                "Choose an unused partition TypeName or remove the file, then split.");
-        }
+        DestinationFileCollision.ThrowIfOccupied(
+            context.Document.Project.Solution,
+            fullPath,
+            $"Partition '{partitionTypeName}' would overwrite the existing file '{partitionTypeName}.cs'. " +
+            "Choose an unused partition TypeName or remove the file, then split.");
     }
 
     /// <summary>

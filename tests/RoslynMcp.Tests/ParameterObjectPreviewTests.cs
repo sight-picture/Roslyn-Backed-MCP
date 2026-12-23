@@ -2173,14 +2173,15 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     loadResult.WorkspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs"),
                     CancellationToken.None));
-            StringAssert.Contains(ex.Message, "already contains a document");
+            StringAssert.Contains(ex.Message, "already exists at the DTO destination");
             StringAssert.Contains(ex.Message, "SumArgs.cs");
+            Assert.IsFalse(ex.Message.Contains(libDir, StringComparison.OrdinalIgnoreCase), ex.Message);
         }
         finally
         {
@@ -2201,13 +2202,15 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs"),
                     CancellationToken.None));
-            StringAssert.Contains(ex.Message, "already exists on disk");
+            StringAssert.Contains(ex.Message, "already exists at the DTO destination");
+            StringAssert.Contains(ex.Message, "SumArgs.cs");
+            Assert.IsFalse(ex.Message.Contains(fixtureDir, StringComparison.OrdinalIgnoreCase), ex.Message);
             Assert.AreEqual(strayContent, await File.ReadAllTextAsync(strayPath),
                 "the pre-existing file must be untouched by a refused preview");
         }
@@ -2237,7 +2240,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 7, column: 16),

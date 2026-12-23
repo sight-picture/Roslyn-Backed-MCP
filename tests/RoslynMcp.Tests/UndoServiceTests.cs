@@ -5,6 +5,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -2201,6 +2202,134 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         Assert.IsNull(manager.AppliedSolution, "A refused revert must not partially restore the workspace.");
         Assert.AreEqual("// applied\n", await File.ReadAllTextAsync(f.DogPath, CancellationToken.None),
             "A refused revert must not partially restore Dog.cs.");
+    }
+
+    /// <summary>
+    /// undo-reload-failure-reports-success: a file-snapshot undo whose workspace reload or version
+    /// restore fails must report failure and retain the target, and a retry through either entry point
+    /// must finish the sync, even when the first attempt already deleted the file the apply created.
+    /// </summary>
+    [TestMethod]
+    [DataRow("reload", true, false)]
+    [DataRow("restore-version", false, true)]
+    public async Task Revert_FileSnapshot_SyncFault_FailsRetainsAndRetryCompletes(
+        string fault, bool modifiesExisting, bool firstBySequence)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        var createdPath = workspace.GetPath("SampleLib", "CreatedByApply.cs");
+        var dogBytes = await File.ReadAllBytesAsync(dogPath, CancellationToken.None);
+        var dogText = await File.ReadAllTextAsync(dogPath, CancellationToken.None);
+        var preApplyVersion = WorkspaceManager.GetCurrentVersion(workspaceId);
+        var manager = new FaultingWorkspaceManager(WorkspaceManager);
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+        List<FileSnapshotDto> snapshots = [new(createdPath, OriginalText: null)];
+        if (modifiesExisting)
+            snapshots.Add(new(dogPath, dogText) { OriginalBytes = [.. dogBytes] });
+        var capture = undo.CaptureBeforeApply(workspaceId, "create file", preApplySolution: null, snapshots);
+        await File.WriteAllTextAsync(createdPath, "namespace SampleLib; public class CreatedByApply { }\n", CancellationToken.None);
+        if (modifiesExisting)
+            await File.WriteAllTextAsync(dogPath, "// applied\n" + dogText, CancellationToken.None);
+        await workspace.ReloadAsync(CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, [.. snapshots.Select(snapshot => snapshot.FilePath)], capture);
+        if (fault == "reload")
+            manager.Reload = _ => throw new IOException("Injected reload failure");
+        else
+            manager.Restore = (_, _) => throw new InvalidOperationException("Injected version restore failure");
+
+        await AssertFailsThenRetryCompletesAsync(undo, manager, workspaceId, firstBySequence,
+            retryBySequence: !firstBySequence, cancels: false);
+
+        CollectionAssert.AreEqual(dogBytes, await File.ReadAllBytesAsync(dogPath, CancellationToken.None));
+        Assert.IsFalse(File.Exists(createdPath));
+        var restored = WorkspaceManager.GetCurrentSolution(workspaceId);
+        Assert.IsTrue(restored.GetDocumentIdsWithFilePath(createdPath).IsEmpty, "The workspace must drop the created file.");
+        var dog = restored.GetDocument(restored.GetDocumentIdsWithFilePath(dogPath).Single())!;
+        Assert.AreEqual(dogText, (await dog.GetTextAsync(CancellationToken.None)).ToString());
+        Assert.AreEqual(preApplyVersion, WorkspaceManager.GetCurrentVersion(workspaceId));
+    }
+
+    /// <summary>
+    /// undo-reload-failure-reports-success, solution-snapshot path: the first attempt already rewrote the
+    /// in-memory solution and disk. A reload between the attempts (the stale-workspace auto-reload those
+    /// writes trigger) mints new ids and leaves nothing to diff, yet the retry must still finish the sync
+    /// and restore the version instead of failing forever.
+    /// </summary>
+    [TestMethod]
+    [DataRow("key-not-found", true, true, false, true)]
+    [DataRow("invalid-operation", false, false, false, false)]
+    [DataRow("canceled", true, false, true, true)]
+    public async Task Revert_SolutionSnapshot_SyncFault_FailsRetainsAndRetryCompletes(
+        string fault, bool committed, bool firstBySequence, bool retryBySequence, bool reloadsBetween)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        var dogBytes = await File.ReadAllBytesAsync(dogPath, CancellationToken.None);
+        var preApply = WorkspaceManager.GetCurrentSolution(workspaceId);
+        await MaterializeDocumentTextAsync(preApply, dogPath);
+        var dogId = preApply.GetDocumentIdsWithFilePath(dogPath).Single();
+        var dogText = (await preApply.GetDocument(dogId)!.GetTextAsync(CancellationToken.None)).ToString();
+        var preApplyVersion = WorkspaceManager.GetCurrentVersion(workspaceId);
+        var manager = new FaultingWorkspaceManager(WorkspaceManager);
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+        var capture = undo.CaptureBeforeApply(workspaceId, "edit dog", preApply, fileSnapshots: null);
+        Assert.IsTrue(WorkspaceManager.TryApplyChanges(workspaceId,
+            preApply.WithDocumentText(dogId, Microsoft.CodeAnalysis.Text.SourceText.From("// applied\n"))),
+            "Precondition: the synthetic apply lands.");
+        if (committed)
+            undo.CommitPendingCapture(workspaceId, 1, [dogPath], capture);
+        Exception injected = fault switch
+        {
+            "key-not-found" => new KeyNotFoundException("Injected reload failure"),
+            "invalid-operation" => new InvalidOperationException("Injected reload failure"),
+            _ => new OperationCanceledException("Injected reload cancellation"),
+        };
+        manager.Reload = _ => throw injected;
+
+        await AssertFailsThenRetryCompletesAsync(undo, manager, workspaceId, firstBySequence, retryBySequence,
+            cancels: fault == "canceled",
+            betweenAttempts: reloadsBetween ? () => workspace.ReloadAsync(CancellationToken.None) : null);
+
+        CollectionAssert.AreEqual(dogBytes, await File.ReadAllBytesAsync(dogPath, CancellationToken.None));
+        var restored = WorkspaceManager.GetCurrentSolution(workspaceId);
+        var dog = restored.GetDocument(restored.GetDocumentIdsWithFilePath(dogPath).Single())!;
+        Assert.AreEqual(dogText, (await dog.GetTextAsync(CancellationToken.None)).ToString());
+        Assert.AreEqual(preApplyVersion, WorkspaceManager.GetCurrentVersion(workspaceId));
+    }
+
+    /// <summary>Runs the faulted revert, removes the fault, retries, and checks the target is consumed exactly once.</summary>
+    private static async Task AssertFailsThenRetryCompletesAsync(
+        UndoService undo, FaultingWorkspaceManager manager, string workspaceId,
+        bool firstBySequence, bool retryBySequence, bool cancels, Func<Task>? betweenAttempts = null)
+    {
+        async Task<bool> RevertAsync(bool bySequence)
+        {
+            if (!bySequence)
+                return await undo.RevertAsync(workspaceId, CancellationToken.None);
+
+            var result = await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None);
+            if (!result.Reverted)
+                Assert.AreEqual("revert-failed", result.Reason);
+            return result.Reverted;
+        }
+
+        if (cancels)
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => RevertAsync(firstBySequence));
+        else
+            Assert.IsFalse(await RevertAsync(firstBySequence), "An unsynchronized workspace must not report success.");
+        Assert.IsNotNull(undo.GetLastOperation(workspaceId), "The failed revert must retain its target.");
+
+        manager.Reload = null;
+        manager.Restore = null;
+        if (betweenAttempts is not null)
+            await betweenAttempts();
+        Assert.IsTrue(await RevertAsync(retryBySequence), "The retry must complete the synchronization.");
+
+        Assert.AreEqual(2, manager.ReloadCount, "The retry must reload the workspace.");
+        Assert.IsNull(undo.GetLastOperation(workspaceId));
+        Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None), "The capture is consumed once.");
     }
 
     private sealed class RecordingApplyWorkspaceManager(IWorkspaceManager inner) : Helpers.DelegatingWorkspaceManager(inner)
