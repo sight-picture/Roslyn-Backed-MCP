@@ -553,7 +553,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         1, 4, "async Task Extracted(")]
     [DataRow(
         "await using var d = new AsyncDisposableProbe();\nSystem.Console.WriteLine(d);",
-        1, 1, "async Task<AsyncDisposableProbe> Extracted(")]
+        1, 2, "async Task Extracted(")]
     [DataRow(
         "await using (var d = new AsyncDisposableProbe())\n{\n    System.Console.WriteLine(d);\n}",
         1, 4, "async Task Extracted(")]
@@ -844,14 +844,60 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         }
     }
 
-    private async Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
+    [TestMethod]
+    public async Task ExtractMethod_UsingDeclarationWithLaterStatements_Refuses()
+    {
+        // Break it guards: moving the declaration alone disposes the resource when the new method returns,
+        // before the later statements that still run inside the original scope.
+        var source = Probe(
+            "    public void Run()",
+            "    {",
+            "        using var stream = new System.IO.MemoryStream();",
+            "        System.Console.WriteLine(1);",
+            "    }");
+
+        await AssertExtractionRefusedAsync(
+            source,
+            "using var stream = new System.IO.MemoryStream();",
+            "using var stream = new System.IO.MemoryStream();",
+            "'stream'");
+    }
+
+    private static string Probe(params string[] members) =>
+        string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
+
+    /// <summary>Selects from the line reading <paramref name="firstLine"/> through the next one reading <paramref name="lastLine"/>.</summary>
+    private async Task AssertExtractionRefusedAsync(string source, string firstLine, string lastLine, string expectedGuidance)
+    {
+        var lines = source.Split('\n');
+        var first = Array.FindIndex(lines, line => line.Trim() == firstLine);
+        Assert.IsTrue(first >= 0, $"Fixture has no line '{firstLine}'.");
+        var last = Array.FindIndex(lines, first, line => line.Trim() == lastLine);
+        Assert.IsTrue(last >= 0, $"Fixture has no line '{lastLine}'.");
+
+        var preview = await PreviewFixtureAsync(
+            "Probe.cs", source,
+            first + 1, lines[first].Length - lines[first].TrimStart().Length + 1,
+            last + 1, lines[last].Length + 1,
+            "Extracted",
+            (preview, _, _) => Task.FromResult(preview));
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken, string.Join('\n', preview.Changes.Select(c => c.UnifiedDiff)));
+        Assert.AreEqual(0, preview.Changes.Count);
+        Assert.IsNotNull(preview.GuidanceMessage);
+        StringAssert.Contains(preview.GuidanceMessage, expectedGuidance);
+    }
+
+    /// <summary>Previews an extraction over <paramref name="source"/> in an isolated solution copy that stays loaded for <paramref name="inspect"/>.</summary>
+    private async Task<TResult> PreviewFixtureAsync<TResult>(
         string fileName,
         string source,
         int startLine,
         int startColumn,
         int endLine,
         int endColumn,
-        string methodName)
+        string methodName,
+        Func<RefactoringPreviewDto, string, string, Task<TResult>> inspect)
     {
         var solutionPath = CreateSampleSolutionCopy();
         var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", fileName);
@@ -864,21 +910,36 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
                 loadResult.WorkspaceId, fixturePath,
                 startLine, startColumn, endLine, endColumn,
                 methodName, CancellationToken.None);
-            var diff = preview.Changes.Single().UnifiedDiff;
-
-            var applyResult = await RefactoringService.ApplyRefactoringAsync(
-                preview.PreviewToken, "test_apply", CancellationToken.None);
-            Assert.IsTrue(applyResult.Success, "Apply must succeed.");
-
-            var compileResult = await CompileCheckService.CheckAsync(
-                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
-            return (diff, compileResult);
+            return await inspect(preview, loadResult.WorkspaceId, fixturePath);
         }
         finally
         {
             WorkspaceManager.Close(loadResult.WorkspaceId);
         }
     }
+
+    private Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
+        string fileName,
+        string source,
+        int startLine,
+        int startColumn,
+        int endLine,
+        int endColumn,
+        string methodName) =>
+        PreviewFixtureAsync(
+            fileName, source, startLine, startColumn, endLine, endColumn, methodName,
+            async (preview, workspaceId, fixturePath) =>
+            {
+                var diff = preview.Changes.Single().UnifiedDiff;
+
+                var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+
+                var compileResult = await CompileCheckService.CheckAsync(
+                    workspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+                return (diff, compileResult);
+            });
 
     private static string FormatDiagnostics(CompileCheckDto compileResult)
         => string.Join("; ", compileResult.Diagnostics?.Select(d => $"{d.Id}: {d.Message}") ?? []);

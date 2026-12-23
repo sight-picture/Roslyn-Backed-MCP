@@ -51,6 +51,9 @@ public sealed class ExtractMethodService : IExtractMethodService
         var (enclosingMember, statementsInSelection, parentBlock) =
             FindEnclosingMethodAndStatements(root, selectionSpan);
 
+        if (ExtractMethodSafety.FindUsingDeclarationRefusal(statementsInSelection, parentBlock) is { } usingRefusal)
+            return Refused(methodName, usingRefusal);
+
         var (parameters, flowsOut, variablesDeclaredInRegion, isStatic) =
             AnalyzeFlowAndInferSignature(
                 semanticModel, statementsInSelection, enclosingMember,
@@ -155,6 +158,10 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         return new RefactoringPreviewDto(token, description, changes, null);
     }
+
+    /// <summary>The empty-token envelope: nothing is stored and <paramref name="reason"/> says why.</summary>
+    private static RefactoringPreviewDto Refused(string methodName, string reason) =>
+        new(string.Empty, $"Cannot extract method '{methodName}'", [], null, GuidanceMessage: reason);
 
     private async Task<(CompilationUnitSyntax Root, SemanticModel Model, Microsoft.CodeAnalysis.Text.SourceText Text, Document Document, Solution Solution)>
         ResolveDocumentAsync(string workspaceId, string filePath, CancellationToken ct)
