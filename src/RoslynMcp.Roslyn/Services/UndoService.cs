@@ -36,6 +36,9 @@ namespace RoslynMcp.Roslyn.Services;
 /// silently wins). It reports failure, retaining the snapshot, when a committed snapshot restored
 /// nothing, and FAILS CLOSED when the apply also added/removed documents or projects or changed
 /// references or options, which it cannot undo.
+///
+/// A restore whose workspace reload or version restore does not complete reports failure and retains
+/// the snapshot; the retry finishes the sync (the solution path replays the restore set it recorded).
 /// </summary>
 public sealed class UndoService : IUndoService, IDisposable
 {
@@ -582,7 +585,7 @@ public sealed class UndoService : IUndoService, IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (snapshot.RecoveryMode == UndoRecoveryMode.ReloadOnly)
-            return ReloadForRecoveryAsync(workspaceId, cancellationToken);
+            return ReloadForRecoveryAsync(workspaceId, restoreVersion: null, cancellationToken);
 
         // No solution plus an explicitly empty file capture owns no effects. Missing
         // captures and solution-backed empty lists retain their existing restore paths.
@@ -594,27 +597,33 @@ public sealed class UndoService : IUndoService, IDisposable
         }
 
         return snapshot.FileSnapshots is { Count: > 0 }
-            ? RevertFromFileSnapshotsAsync(workspaceId, _workspaceManager, snapshot, cancellationToken)
+            ? RevertFromFileSnapshotsAsync(workspaceId, snapshot, cancellationToken)
             : RevertFromSolutionSnapshotAsync(workspaceId, _workspaceManager, snapshot, cancellationToken);
     }
 
-    private async Task<bool> ReloadForRecoveryAsync(string workspaceId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reloads the workspace and, when <paramref name="restoreVersion"/> is given, lowers the workspace
+    /// version back to it so preview tokens created before the reverted apply stay valid. False when
+    /// either step failed: the workspace is not synchronized and the caller must retain the snapshot.
+    /// </summary>
+    private async Task<bool> ReloadForRecoveryAsync(string workspaceId, int? restoreVersion, CancellationToken cancellationToken)
     {
         try
         {
             await _workspaceManager.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
+            if (restoreVersion is { } version)
+                _workspaceManager.RestoreVersion(workspaceId, version);
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or KeyNotFoundException)
         {
-            _logger.LogWarning(ex, "Undo recovery reload failed for {WorkspaceId}", workspaceId);
+            _logger.LogWarning(ex, "Undo workspace reload or version restore failed for {WorkspaceId}", workspaceId);
             return false;
         }
     }
 
     private async Task<bool> RevertFromFileSnapshotsAsync(
         string workspaceId,
-        IWorkspaceManager workspace,
         UndoSnapshot snapshot,
         CancellationToken cancellationToken)
     {
@@ -683,33 +692,18 @@ public sealed class UndoService : IUndoService, IDisposable
             }
         }
 
-        if (snapshot.RecoveryMode != UndoRecoveryMode.Full)
-        {
-            if ((restoredAny || diskOk) && !await ReloadForRecoveryAsync(workspaceId, cancellationToken).ConfigureAwait(false))
-                return false;
+        // Full recovery restores the pre-apply version even after a partial disk restore; owned-file
+        // recovery only when every owned file was restored; foreign changes never lower the version.
+        var restoreVersion = snapshot.RecoveryMode == UndoRecoveryMode.Full
+            || (snapshot.RecoveryMode == UndoRecoveryMode.OwnedFiles && diskOk)
+            ? snapshot.PreApplyWorkspaceVersion
+            : (int?)null;
 
-            if (diskOk && snapshot.RecoveryMode == UndoRecoveryMode.OwnedFiles)
-                workspace.RestoreVersion(workspaceId, snapshot.PreApplyWorkspaceVersion);
-            return diskOk;
-        }
-
-        if (restoredAny)
+        // `|| diskOk`: a retry finds a file the apply created already deleted, and must still reload.
+        if ((restoredAny || diskOk)
+            && !await ReloadForRecoveryAsync(workspaceId, restoreVersion, cancellationToken).ConfigureAwait(false))
         {
-            try
-            {
-                await workspace.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
-                // Restore the workspace version to the pre-apply value so that preview tokens
-                // created before the reverted operation remain valid. The workspace state has
-                // been restored to its pre-apply form, so the pre-apply version is correct.
-                workspace.RestoreVersion(workspaceId, snapshot.PreApplyWorkspaceVersion);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or KeyNotFoundException)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "UndoService.RevertAsync (file-snapshot): workspace reload after disk restore failed for {WorkspaceId}",
-                    workspaceId);
-            }
+            return false;
         }
 
         return diskOk;
@@ -731,6 +725,14 @@ public sealed class UndoService : IUndoService, IDisposable
         }
 
         var currentSolution = workspace.GetCurrentSolution(workspaceId);
+
+        // An earlier attempt already started persisting: its in-memory and disk changes leave nothing
+        // reliable to diff (a reload in between mints new ids), so finish the recorded restore set.
+        if (snapshot.PendingDiskRestores is { } pending)
+        {
+            return await PersistRevertChangesAsync(
+                workspaceId, workspace, snapshot, currentSolution, pending, cancellationToken).ConfigureAwait(false);
+        }
 
         // The restore below rewrites document text only. Fail closed (snapshot retained by the
         // caller) rather than report success while added/removed documents or projects, reference
@@ -1090,7 +1092,9 @@ public sealed class UndoService : IUndoService, IDisposable
     /// the workspace if any disk write succeeded, and restores the pre-apply workspace
     /// version. Returns <c>diskOk &amp;&amp; (workspaceApplied || anyDiskWrite)</c> — i.e.
     /// success requires every queued disk write to succeed AND at least one of the two
-    /// state pathways (workspace apply / disk write) to land.
+    /// state pathways (workspace apply / disk write) to land — and false when that reload
+    /// or its version restore fails. A non-empty restore set is recorded on the snapshot
+    /// before anything changes, so a retry after any failure or cancellation replays it.
     /// </summary>
     private async Task<bool> PersistRevertChangesAsync(
         string workspaceId,
@@ -1104,6 +1108,10 @@ public sealed class UndoService : IUndoService, IDisposable
         {
             WorkspacePhysicalPathGuard.EnsurePhysicalPath(filePath);
         }
+
+        // Never record an empty set: replaying it would report success having restored nothing.
+        if (diskRestores.Count > 0)
+            snapshot.PendingDiskRestores = diskRestores;
 
         var workspaceApplied = workspace.TryApplyChanges(workspaceId, targetSolution);
         if (!workspaceApplied)
@@ -1138,24 +1146,17 @@ public sealed class UndoService : IUndoService, IDisposable
             }
         }
 
-        if (anyDiskWrite)
-        {
-            try
-            {
-                await workspace.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException)
-            {
-                _logger.LogWarning(ex, "UndoService.RevertAsync: workspace reload after disk restore failed for {WorkspaceId}", workspaceId);
-            }
-        }
-
         // Restore the workspace version to the pre-apply value so that preview tokens
         // created before the reverted operation remain valid. The workspace state has
         // been restored to its pre-apply form, so the pre-apply version is correct — but only
         // when something was actually restored; lowering the version under live version-keyed
         // caches for a revert that did nothing would let them serve stale entries.
-        if (workspaceApplied || anyDiskWrite)
+        if (anyDiskWrite)
+        {
+            if (!await ReloadForRecoveryAsync(workspaceId, snapshot.PreApplyWorkspaceVersion, cancellationToken).ConfigureAwait(false))
+                return false;
+        }
+        else if (workspaceApplied)
         {
             workspace.RestoreVersion(workspaceId, snapshot.PreApplyWorkspaceVersion);
         }
@@ -1213,5 +1214,12 @@ public sealed class UndoService : IUndoService, IDisposable
         int SequenceNumber,
         IReadOnlyList<string> AffectedFiles,
         UndoCaptureId CaptureId,
-        UndoRecoveryMode RecoveryMode);
+        UndoRecoveryMode RecoveryMode)
+    {
+        /// <summary>
+        /// Solution-path restore set of an attempt that started persisting. Written and read only by the
+        /// holder of the exclusive claim (the instance is out of the slot and history then).
+        /// </summary>
+        public IReadOnlyList<(string FilePath, string Text, Encoding? Encoding)>? PendingDiskRestores { get; set; }
+    }
 }

@@ -27,7 +27,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
         var cat = fixture.GetPath("SampleLib", "Cat.cs");
         var before = await File.ReadAllBytesAsync(cat);
-        var manager = new FaultingManager(Services.WorkspaceManager);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
         manager.Apply = (_, _) => false;
         var edit = CreateEdit(manager, Services.CompileCheckService);
         if (route == "single")
@@ -65,7 +65,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var text = await GetWorkspaceTextAsync(id, cat);
         var target = Services.WorkspaceManager.GetCurrentSolution(id).Projects.Single().Documents
             .Single(document => document.FilePath == cat).Id;
-        var manager = new FaultingManager(Services.WorkspaceManager);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
         var applied = 0;
         manager.Apply = (workspace, modified) =>
         {
@@ -124,7 +124,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var original = await File.ReadAllBytesAsync(cat);
         var target = Services.WorkspaceManager.GetCurrentSolution(id).Projects.SelectMany(project => project.Documents)
             .Single(document => document.FilePath == cat).Id;
-        var manager = new FaultingManager(Services.WorkspaceManager);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
         manager.Apply = (workspace, modified) =>
         {
             Assert.IsTrue(Services.WorkspaceManager.TryApplyChanges(workspace, modified));
@@ -163,7 +163,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var cat = fixture.GetPath("SampleLib", "Cat.cs");
         var original = await File.ReadAllBytesAsync(cat);
         var laterBefore = await File.ReadAllBytesAsync(later);
-        var manager = new FaultingManager(Services.WorkspaceManager);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
         var issued = 0;
         manager.Apply = (workspace, modified) =>
         {
@@ -255,7 +255,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var project = Services.WorkspaceManager.GetCurrentSolution(id).Projects.Single().FilePath!;
         var original = await File.ReadAllBytesAsync(project);
         var content = (await File.ReadAllTextAsync(project)).Replace("</Project>", "  <!-- B -->\n</Project>", StringComparison.Ordinal);
-        var manager = new FaultingManager(Services.WorkspaceManager);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
         manager.Reload = _ => cancel
             ? throw new OperationCanceledException("Diagnostic cancellation after verified replacement")
             : throw new IOException("Diagnostic reload failure after verified replacement");
@@ -286,7 +286,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
         var cat = fixture.GetPath("SampleLib", "Cat.cs");
         var original = await File.ReadAllBytesAsync(cat);
-        var manager = new FaultingManager(Services.WorkspaceManager)
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager)
         {
             Apply = (_, _) => false,
             Reload = reloadFails ? _ => throw new IOException("Diagnostic compensating reload failure") : null,
@@ -339,7 +339,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var added = DocumentId.CreateNewId(project.Id);
         var accepted = false;
         var blockReload = true;
-        var manager = new FaultingManager(Services.WorkspaceManager)
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager)
         {
             Apply = (workspaceId, solution) => accepted = Services.WorkspaceManager.TryApplyChanges(workspaceId, solution),
             Reload = workspaceId => blockReload
@@ -436,7 +436,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             : null;
         if (outcome == "reload-foreign")
         {
-            manager = new FaultingManager(manager)
+            manager = new FaultingWorkspaceManager(manager)
             {
                 Reload = async workspaceId =>
                 {
@@ -646,27 +646,6 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
     private static TextEditDto Insert(string text) => new(1, 1, 1, 1, text);
 
     private sealed record PriorApply(string Path, byte[] Original, byte[] Applied, int BeforeVersion, int AfterVersion);
-
-    private sealed class FaultingManager(IWorkspaceManager inner) : DelegatingWorkspaceManager(inner), IWorkspaceReloader
-    {
-        public Func<string, Solution, bool>? Apply { get; set; }
-        public Func<Solution, Solution>? NextSolutionRead { get; set; }
-        public Func<string, Task<WorkspaceStatusDto>>? Reload { get; set; }
-
-        public override bool TryApplyChanges(string workspaceId, Solution newSolution) =>
-            Apply?.Invoke(workspaceId, newSolution) ?? base.TryApplyChanges(workspaceId, newSolution);
-
-        public override Solution GetCurrentSolution(string workspaceId)
-        {
-            var solution = base.GetCurrentSolution(workspaceId);
-            var transform = NextSolutionRead;
-            NextSolutionRead = null;
-            return transform?.Invoke(solution) ?? solution;
-        }
-
-        Task<WorkspaceStatusDto> IWorkspaceReloader.ReloadAsync(string workspaceId, CancellationToken ct) =>
-            Reload?.Invoke(workspaceId) ?? base.ReloadAsync(workspaceId, ct);
-    }
 
     private sealed class AppearingCompileError(string path) : ICompileCheckService
     {
