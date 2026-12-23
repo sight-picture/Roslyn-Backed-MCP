@@ -47,7 +47,7 @@ public sealed class TestCoverageErrorWireTests
         var tool = McpServerTool.Create(
             (string workspaceId, string? projectName = null, CancellationToken ct = default) =>
                 TestCoverageTools.RunTestCoverage(gate, workspace, executor, options,
-                    new ServerObservabilityReporter(new DisabledServerObservabilitySink()), workspaceId, projectName, ct: ct),
+                    new ServerObservabilityReporter(new DisabledServerObservabilitySink()), msbuildEvaluation: null!, workspaceId, projectName, ct: ct),
             new McpServerToolCreateOptions { Name = ToolName });
         await using var harness = await CreateHarnessAsync(tool);
 

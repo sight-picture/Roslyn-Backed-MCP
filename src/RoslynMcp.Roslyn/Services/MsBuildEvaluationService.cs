@@ -77,6 +77,20 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
             items));
     }
 
+    Task<MsBuildItemEvaluationDto> IMsBuildEvaluationService.EvaluateItemsAsync(
+        string workspaceId, string projectName, string projectFilePath, string itemType, CancellationToken ct)
+    {
+        // Name and path are matched with the same resolvers that build ProjectStatusDto.
+        var projects = _workspace.GetCurrentSolution(workspaceId).Projects.ToList();
+        var project = projects.FirstOrDefault(p =>
+                string.Equals(ProjectMetadataParser.ResolveProjectName(p), projectName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(ProjectMetadataParser.ResolveProjectPath(p), projectFilePath, StringComparison.Ordinal))
+            ?? throw WorkspaceProjectResolver.NotFound(projects.Select(p => p.Name).ToList());
+        var items = GetEvaluatedProject(workspaceId, project, ct).Items[itemType].ToList();
+
+        return Task.FromResult(new MsBuildItemEvaluationDto(project.Name, project.FilePath!, itemType, items));
+    }
+
     public Task<MsBuildPropertiesDumpDto> GetEvaluatedPropertiesAsync(
         string workspaceId,
         string projectName,
