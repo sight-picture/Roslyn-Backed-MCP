@@ -217,6 +217,18 @@ public sealed class TypeExtractionService : ITypeExtractionService
         // Compute diff
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Extract {membersToExtract.Count} member(s) from '{sourceTypeName}' into new type '{newTypeName}'";
+        // Checked after the compile gate, so inputs that already throw keep their refusal.
+        if (DestinationFileCollision.IsOccupied(solution, resolvedTargetPath))
+        {
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot extract type '{newTypeName}'",
+                [],
+                Warnings: null,
+                GuidanceMessage: "Cannot extract: the new type's target file already exists on disk or in the workspace. " +
+                    "Choose a different newTypeName or newFilePath and preview again.");
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,

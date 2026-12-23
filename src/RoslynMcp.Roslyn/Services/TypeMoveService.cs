@@ -38,6 +38,18 @@ public sealed class TypeMoveService : ITypeMoveService
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         var description = $"Move type '{typeName}' to {targetFileName}";
+        // ResolveTargetPath already threw for a workspace document; this covers a file only on disk.
+        if (DestinationFileCollision.IsOccupied(solution, targetPath))
+        {
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot move type '{typeName}'",
+                [],
+                Warnings: null,
+                GuidanceMessage: "Cannot move: the target file already exists on disk. " +
+                    "Choose a different targetFilePath and preview again.");
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
