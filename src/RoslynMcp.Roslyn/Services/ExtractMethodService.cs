@@ -147,6 +147,10 @@ public sealed class ExtractMethodService : IExtractMethodService
         var formattedRoot = await formattedDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Formatted document produced no syntax root.");
         var newSolution = solution.WithDocumentSyntaxRoot(document.Id, formattedRoot);
+        if (await ExtractMethodSafety.FindIntroducedDiagnosticRefusalAsync(solution, newSolution, document.Project.Id, ct)
+                .ConfigureAwait(false) is { } diagnosticRefusal)
+            return Refused(methodName, diagnosticRefusal);
+
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Extract {statementsInSelection.Count} statement(s) into method '{methodName}'";
         var token = _previewStore.Store(

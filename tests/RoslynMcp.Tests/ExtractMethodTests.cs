@@ -863,6 +863,28 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "'stream'");
     }
 
+    [TestMethod]
+    public async Task ExtractMethod_GuardedMemberOutsideSelection_Refuses()
+    {
+        // Break it guards: the null guard stays in the caller, so the moved dereference of the field
+        // compiles in the new method with a new CS8602.
+        var source = Probe(
+            "#nullable enable",
+            "    private string? _name;",
+            "",
+            "    public void Run()",
+            "    {",
+            "        if (_name is null) return;",
+            "        System.Console.WriteLine(_name.Length);",
+            "    }");
+
+        await AssertExtractionRefusedAsync(
+            source,
+            "System.Console.WriteLine(_name.Length);",
+            "System.Console.WriteLine(_name.Length);",
+            "CS8602");
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 

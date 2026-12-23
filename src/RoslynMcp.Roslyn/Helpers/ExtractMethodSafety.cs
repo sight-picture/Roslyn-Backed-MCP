@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -27,4 +28,29 @@ internal static class ExtractMethodSafety
             "would be disposed when the extracted method returns, before the statements that follow the selection. " +
             "Extend the selection to the end of the block, or convert the declaration to a using statement.";
     }
+
+    /// <summary>
+    /// Compiles the projected solution and refuses any new error or nullable warning, so a preview never stores a
+    /// result that breaks the build or loses state the compiler had proven at the original position.
+    /// </summary>
+    public static async Task<string?> FindIntroducedDiagnosticRefusalAsync(
+        Solution baseline, Solution pending, ProjectId changedProject, CancellationToken ct)
+    {
+        var introduced = await PreviewCompilationDelta.IntroducedDiagnosticsAsync(
+            baseline, pending, [changedProject], PreviewCompilationDelta.DocumentKey, BreaksTheOriginal, ct).ConfigureAwait(false);
+        if (introduced.Count == 0) return null;
+
+        var findings = introduced
+            .Select(finding => $"{finding.Diagnostic.Id}: {finding.Diagnostic.GetMessage(CultureInfo.InvariantCulture)}")
+            .Distinct(StringComparer.Ordinal);
+        return "Cannot extract: the result would add compiler diagnostics the original does not have (" +
+            string.Join("; ", findings) + ").";
+    }
+
+    // CS86xx and CS87xx are the nullable-analysis warnings.
+    private static bool BreaksTheOriginal(Diagnostic diagnostic) =>
+        InterfaceNullableProjection.IsError(diagnostic)
+        || (diagnostic.Severity == DiagnosticSeverity.Warning
+            && (diagnostic.Id.StartsWith("CS86", StringComparison.Ordinal)
+                || diagnostic.Id.StartsWith("CS87", StringComparison.Ordinal)));
 }
