@@ -340,18 +340,26 @@ public sealed class CiRunnerParityContractTests
         StringAssert.Contains(releaseStep, "$parameters.DocsTierConsumerTests = $true");
         StringAssert.Contains(releaseStep, "throw \"Unknown test scope '$env:TEST_SCOPE'.\"");
 
-        // The docs leg is unsharded, so the per-shard build calibration (and the Jobs API read it
-        // needs) must not run for it.
-        foreach (var calibrationStep in new[]
+        // No leg of any route waits for or reads a sibling job: every leg derives its shard from
+        // the commit (compiled test metadata plus the committed duration profile). A per-run
+        // cross-leg input would let one late or failed leg fail its siblings
+        // (ci-linux-calibration-sibling-wait-coupling).
+        foreach (var crossLegInput in new[]
         {
-            "Restore Linux calibration build inputs",
-            "Measure Linux Release build",
-            "Resolve Linux shard build times",
+            "- name: Restore Linux calibration build inputs",
+            "- name: Measure Linux Release build",
+            "- name: Resolve Linux shard build times",
+            "resolve-linux-shard-build-times.ps1",
+            "CalibrateLinuxShardBuild",
+            "ShardBuildSeconds",
+            "LINUX_SHARD_BUILD_SECONDS",
+            "GH_TOKEN",
+            "actions: read",
         })
         {
-            StringAssert.Contains(
-                GetNamedStepBlock(validate, calibrationStep),
-                "if: runner.os == 'Linux' && matrix.leg.test_shard_count > 1");
+            Assert.IsFalse(
+                validate.Contains(crossLegInput, StringComparison.Ordinal),
+                $"The validate matrix must not carry the cross-leg input '{crossLegInput}'.");
         }
 
         Assert.IsFalse(

@@ -73,7 +73,6 @@ Operator decision 2026-11-17; evidence in the decision log. A policy-only docume
 | Topology | One leg, `docs-linux-1-of-1`: `ubuntu-latest`, artifact owner, 30-minute cap, `test_shard_count` 1, `test_scope` `docs-consumers` |
 | Non-test gates | `verify-ai-docs.ps1`, `verify-actionlint.ps1`, and every gate of `verify-release.ps1` (package family, version drift, shipped skills, package allowlist, changelog fragments, breaking version, registry readiness, restored licenses, Release build, publish/hash) |
 | Tests | Exactly the classes under `consumers` in `eng/docs-tier-test-consumers.json`, as an exact `ClassName=` filter with the same category filter as every pull-request leg (`eng/verify-release.ps1 -DocsTierConsumerTests`) |
-| Calibration | Skipped: the Linux build-calibration steps require `test_shard_count > 1` |
 | Required check | `validate-gate` still requires the validate matrix (this leg) to succeed |
 
 Fail-closed rules of the verifier (each fails the leg; none can pass with fewer tests):
@@ -138,8 +137,7 @@ Standing decision (history: decision log). Hosted shard weighting is the per-ima
 
 | Rule | Detail |
 |---|---|
-| Windows partition | Fixed by the profile |
-| Linux partition | The profile, additionally scaled per run by the calibration build of each Linux leg (`ai_docs/references/ci-internals.md` § Linux runner capacity) |
+| Windows and Linux partitions | Fixed by the profile and the commit's compiled test metadata. No leg reads or waits for a sibling job (§ Cross-leg independence) |
 | Local and unsharded runs | Static case weighting |
 | Profile source | Five complete green first-attempt hosted PR code runs; never a local measurement or a red/cancelled run |
 | Hand edits | Never. Regenerate by the refresh checklist (`ci-internals.md` § Duration-profile refresh) after material test-class or hosted-image changes |
@@ -147,9 +145,17 @@ Standing decision (history: decision log). Hosted shard weighting is the per-ima
 | Re-check trigger | The shard count changes, non-test work moves between legs, or a hosted image's achievable gain exceeds its single-leg noise band across at least five complete green runs |
 | Fallback weighting | A class absent from the profile or with a changed static weight is weighted by static cases times the image's mean seconds per case, so it can mis-weight a leg until the next refresh (see the [2026-11-28 remeasurement](ai_docs/references/ci-topology-decision-log.md#2026-11-28-windows-shard-balance-remeasurement)) |
 
-### Linux runner capacity
+### Cross-leg independence
 
-Each sharded Linux leg times the same checked Release build; the planner gives faster runners more work. Every leg waits for all sibling calibration builds under a 3-minute resolver limit, so one late or failed sibling fails every Linux leg until rerun (`ci-linux-calibration-sibling-wait-coupling`). Mechanics: `ai_docs/references/ci-internals.md`.
+Decision 2026-12-22 (closes `ci-linux-calibration-sibling-wait-coupling`; evidence: [decision log](ai_docs/references/ci-topology-decision-log.md#2026-12-22-linux-partition-fixed-by-the-profile)).
+
+| Rule | Detail |
+|---|---|
+| Inputs of a leg's shard | The commit only: compiled test metadata and `eng/shard-duration-profile.json` |
+| Forbidden | A step in the `validate` matrix that reads, waits for, or depends on another leg of the run (Jobs API read, shared output, per-run runner measurement). `CiRunnerParityContractTests` fails on the former calibration inputs |
+| Why | A consistent partition from per-run data needs every leg to see the same data, so one late or failed leg fails its siblings; no fallback keeps the partition consistent |
+| Evidence of one partition | Every hosted sharded leg logs `Shard partition SHA-256 (<image>, <n> shards)`. Equal hashes across the legs of one image in one run show one partition; no job compares them, so it is a manual check |
+| Cost accepted | A slow hosted runner gets the same share as a fast one. Re-check: a Linux code leg exceeds 25 minutes in two runs within 14 days |
 
 ### Linux Shard Count Decision
 

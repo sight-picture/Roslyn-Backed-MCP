@@ -8,14 +8,35 @@ Newest first. Each entry is a snapshot at its date; none describes current state
 
 | Date | Decision | Open follow-up row |
 |---|---|---|
+| 2026-12-22 | Linux partition fixed by the profile; per-run build calibration removed from the workflow | `ci-linux-calibration-unused-code-removal`, `ci-shard-duration-profile-hosted` |
 | 2026-11-28 | Retain six Windows shards and hosted duration weights after remeasurement | none |
 | 2026-11-20 | Duration profile regenerated from five 6 + 5 runs (19 unprofiled classes, including the largest, were on the static fallback) | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement) |
 | 2026-11-17 | Policy-docs route runs one leg with docs-tier consumer classes only | none |
-| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement), `ci-linux-calibration-sibling-wait-coupling`, `ci-restore-linux-leg-timeout-30-after-rebalance` |
+| 2026-11-17 | Code route runs 6 Windows + 5 Linux shards | [2026-11-28 remeasurement](#2026-11-28-windows-shard-balance-remeasurement), `ci-restore-linux-leg-timeout-30-after-rebalance` (calibration coupling closed 2026-12-22) |
 | 2026-11-08 | Linux shards 3 to 4 (legs hit the 30-minute cap) | closed by the entry above |
 | 2026-10-29 | Case-count weighting replaced by a hosted duration profile | `ci-shard-duration-profile-hosted` |
 | 2026-10-26 | Linux shards 2 to 3 | closed by the entries above |
 | 2026-08-24 | Baseline before sharding; repository-level runner retired | none |
+
+## 2026-12-22: Linux partition fixed by the profile
+
+Closes `ci-linux-calibration-sibling-wait-coupling`. Current contract: `CI_POLICY.md` § Cross-leg independence.
+
+| Item | Value |
+|---|---|
+| Removed from `ci.yml` | Steps `Restore Linux calibration build inputs`, `Measure Linux Release build`, `Resolve Linux shard build times`; the `ShardBuildSeconds` input; matrix permission `actions: read` |
+| Origin of the removed mechanism | PR #2097 (2026-11-15), added with a profile refresh; no operator decision recorded |
+| Failure it caused | One late or failed Linux leg failed its siblings in `Resolve Linux shard build times`: runs 43918494434, 44182325844, 44384144078, 47480794673, 49347791140, 50857960177 (evidence of the closed row) |
+| Why no fallback | A partition from per-run data is consistent only if every leg sees the same data. A leg that timed out and fell back to the profile would run a different partition than its siblings: classes skipped or run twice |
+| Sample | 78 green first-attempt five-Linux-leg PR runs (390 legs), newest 51114952770, Jobs API step times |
+| Calibration cost per leg | Mean 89 s, p95 109 s, max 243 s (three steps). The Release build inside it (mean 60 s) still has to run once, so the net saving is about 29 s per Linux leg |
+| Build seconds, slowest over fastest leg of a run | About 2x in every run. Build time did track runner pace: legs with slower builds received less work and still ran longer (correlation of log build seconds with log release-step seconds 0.29) |
+| Linux leg seconds, measured (calibrated) | Mean 858, p95 1052, max 1186; slowest leg per run mean 962 |
+| Linux leg seconds, estimate for equal shares | Upper bound, scaling the whole release step by `0.2 / calibrated share`: mean 852, p95 1153, max 1440; slowest leg per run mean 1087, max 1440. Cap 1800 |
+| Effect on run wall time | Estimated none: the Windows critical path (1402.6 s over the five profile source runs) exceeds the estimated Linux one |
+| Local partition proof | Planner run once per leg in separate processes, twice, on the built test assembly at f3d9badd plus this change: Linux 5 shards and Windows 6 shards each select 580 of 580 classes, none missing or repeated, one partition hash per image |
+
+Not measured: the real Linux leg times after the change. Measure them with the five green runs that `ci-shard-duration-profile-hosted` already requires. Re-check trigger: `CI_POLICY.md` § Cross-leg independence.
 
 ## 2026-11-28: Windows shard balance remeasurement
 

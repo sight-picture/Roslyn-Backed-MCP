@@ -253,8 +253,7 @@ public sealed class VerifyReleaseChildScriptTests
                 testScope: "full",
                 shardIndex: shardIndex,
                 shardCount: 2,
-                artifactOwner: shardIndex == 0,
-                linuxShardBuildSeconds: "[52,68]");
+                artifactOwner: shardIndex == 0);
 
             var result = await RunVerifyReleaseAsync(fixture, false, trxMode: produceTrx ? null : "missing");
             var diagnostic = $"shard={shardIndex} trx={produceTrx} stdout={result.StdOut} stderr={result.StdErr}";
@@ -267,7 +266,15 @@ public sealed class VerifyReleaseChildScriptTests
                 : "ClassName=RoslynMcp.Tests.ShardSentinel1";
             Assert.AreEqual($"({expectedClasses})&TestCategory!=Benchmark&TestCategory!=Network", calls[0][filterIndex + 1], diagnostic);
             StringAssert.Contains(result.StdOut, "Test shard weighting: hosted-duration", diagnostic);
-            StringAssert.Contains(result.StdOut, "Linux shard partition SHA-256:", diagnostic);
+            // Legs exchange no data, so the logged partition hash is the cross-leg evidence that
+            // every leg of a run planned the same partition. SHA-256 of the fake planner's two
+            // filters joined by a line feed.
+            var partitionHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(
+                    "ClassName=RoslynMcp.Tests.DocumentationContract|ClassName=RoslynMcp.Tests.ShardSentinel0\n" +
+                    "ClassName=RoslynMcp.Tests.ShardSentinel1")));
+            StringAssert.Contains(result.StdOut,
+                $"Shard partition SHA-256 (ubuntu-latest, 2 shards): {partitionHash}", diagnostic);
             if (produceTrx)
             {
                 Assert.AreEqual(0, result.ExitCode, diagnostic);
@@ -323,8 +330,7 @@ public sealed class VerifyReleaseChildScriptTests
                 testScope: "docs-consumers",
                 shardIndex: 0,
                 shardCount: 1,
-                artifactOwner: true,
-                linuxShardBuildSeconds: string.Empty);
+                artifactOwner: true);
 
             var result = await RunVerifyReleaseAsync(
                 fixture,
@@ -406,8 +412,7 @@ public sealed class VerifyReleaseChildScriptTests
                 testScope: testScope,
                 shardIndex: 0,
                 shardCount: 1,
-                artifactOwner: artifactOwner,
-                linuxShardBuildSeconds: string.Empty);
+                artifactOwner: artifactOwner);
 
             var result = await RunVerifyReleaseAsync(
                 fixture,
@@ -453,8 +458,7 @@ public sealed class VerifyReleaseChildScriptTests
                 testScope: "docs-consumers",
                 shardIndex: 0,
                 shardCount: 2,
-                artifactOwner: true,
-                linuxShardBuildSeconds: string.Empty);
+                artifactOwner: true);
 
             var result = await RunVerifyReleaseAsync(fixture, false);
             var diagnostic = $"stdout={result.StdOut} stderr={result.StdErr}";
@@ -1203,8 +1207,7 @@ public sealed class VerifyReleaseChildScriptTests
         string testScope,
         int shardIndex,
         int shardCount,
-        bool artifactOwner,
-        string linuxShardBuildSeconds)
+        bool artifactOwner)
     {
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "ci.yml")).Replace("\r\n", "\n");
         var stepStart = workflow.IndexOf("- name: Verify release build (pull request)", StringComparison.Ordinal);
@@ -1224,7 +1227,6 @@ public sealed class VerifyReleaseChildScriptTests
         File.WriteAllText(wrapper,
             "$ErrorActionPreference = 'Stop'\n" +
             "$env:HOSTED_IMAGE = 'ubuntu-latest'\n" +
-            $"$env:LINUX_SHARD_BUILD_SECONDS = '{linuxShardBuildSeconds}'\n" +
             $"$env:TEST_SHARD_INDEX = '{shardIndex.ToString(invariant)}'\n" +
             $"$env:TEST_SHARD_COUNT = '{shardCount.ToString(invariant)}'\n" +
             $"$env:TEST_SCOPE = '{testScope}'\n" +
@@ -1298,8 +1300,8 @@ public sealed class VerifyReleaseChildScriptTests
                 (Split-Path -Leaf $DurationProfilePath) -cne 'shard-duration-profile.json')) {
                 throw 'Unexpected hosted duration profile selection.'
             }
-            if ($HostedImage -ceq 'ubuntu-latest' -and ($ShardBuildSeconds -join ',') -cne '52,68') {
-                throw 'The workflow must supply both measured Linux build times in shard order.'
+            if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
+                throw 'The workflow must not supply per-run build times: every leg derives the partition from the commit alone.'
             }
 
             $filters = @(

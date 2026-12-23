@@ -659,10 +659,12 @@ else {
         }
         $planJson = & (Join-Path $PSScriptRoot 'get-test-shard-plan.ps1') @planParameters
         $testShardPlan = $planJson | ConvertFrom-Json
-        if ($PSBoundParameters.ContainsKey('ShardBuildSeconds')) {
+        if (-not [string]::IsNullOrWhiteSpace($HostedImage)) {
+            # Hosted legs of one image never exchange data: each derives the partition from the
+            # commit. Equal hashes across the legs of a run show they ran one partition.
             $partition = [Text.Encoding]::UTF8.GetBytes(($testShardPlan.Shards.Filter -join [char]10))
             $partitionHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($partition))
-            Write-Host "Linux shard partition SHA-256: $partitionHash"
+            Write-Host "Shard partition SHA-256 ($HostedImage, $TestShardCount shards): $partitionHash"
         }
         if ([string]::IsNullOrWhiteSpace($testShardPlan.SelectedFilter)) {
             throw "Test shard $TestShardIndex produced an empty class filter."
