@@ -485,6 +485,159 @@ public sealed class FileWatcherSharedWatcherTests
         }
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void WatcherError_MarksEverySubscriberStaleAndBlocksTheClear(bool sharedWatcher)
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, parent, a, b) =>
+        {
+            (sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root)).RaiseError();
+
+            Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
+            Assert.AreEqual(sharedWatcher, watcher.IsStale(b.Id), "Only subscribers of the faulted watcher lose coverage.");
+            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsTrue(watcher.IsStale(a.Id));
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void WatchAgainAfterError_RearmsAndKeepsOwnershipExact(bool sharedWatcher)
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, parent, a, b) =>
+        {
+            var faulted = sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root);
+            faulted.RaiseError();
+
+            watcher.Watch(a.Id, a.Solution);
+
+            var replacement = sharedWatcher ? factory.LatestShared(parent) : factory.LatestTree(a.Root);
+            Assert.AreNotSame(faulted, replacement);
+            // The other workspace still holds a faulted shared watcher; a faulted tree has one owner.
+            Assert.AreEqual(sharedWatcher ? 0 : 1, faulted.DisposeCalls);
+            Assert.IsTrue(watcher.IsStale(a.Id), "Rearming restores coverage; only a reload clears the flag.");
+            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+
+            if (!sharedWatcher)
+            {
+                faulted.RaiseError();
+                Assert.IsFalse(watcher.IsStale(a.Id), "A retired watcher must not fault the new registration.");
+            }
+
+            replacement.RaiseChanged(sharedWatcher ? ".editorconfig" : "Real.cs");
+            Assert.IsTrue(watcher.IsStale(a.Id));
+
+            if (sharedWatcher)
+            {
+                Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(b.Id, DateTime.MaxValue));
+                watcher.Watch(b.Id, b.Solution);
+                Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(b.Id, DateTime.MaxValue));
+                Assert.AreSame(replacement, factory.LatestShared(parent), "Both workspaces share the replacement.");
+                Assert.AreEqual(1, faulted.DisposeCalls);
+            }
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RearmFailure_KeepsTheWorkspaceStaleUntilALaterRearm(bool sharedWatcher)
+    {
+        string? failingDirectory = null;
+        var factory = new RaisableWatcherFactory((_, directory) =>
+            directory == failingDirectory ? new IOException("watch limit reached") : null);
+        WithTwoWorkspaces(factory, (watcher, parent, a, _) =>
+        {
+            (sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root)).RaiseError();
+            failingDirectory = sharedWatcher ? parent : a.Root;
+            var createdBefore = factory.Created.Count;
+
+            watcher.Watch(a.Id, a.Solution);
+
+            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsTrue(watcher.IsStale(a.Id));
+            foreach (var partial in factory.Created.Skip(createdBefore))
+                Assert.AreEqual(1, partial.DisposeCalls, $"{partial.Path} belongs to the failed attempt.");
+
+            failingDirectory = null;
+            watcher.Watch(a.Id, a.Solution);
+            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ErrorWhileRearming_KeepsCoverageLost(bool sharedWatcher)
+    {
+        RaisableWatcherFactory factory = null!;
+        string? raiseWhenCreating = null;
+        factory = new RaisableWatcherFactory((_, directory) =>
+        {
+            if (directory == raiseWhenCreating)
+            {
+                raiseWhenCreating = null;
+                // The watcher built just before this one is already subscribed and enabled.
+                factory.Created[^1].RaiseError();
+            }
+
+            return null;
+        });
+        WithTwoWorkspaces(factory, (watcher, parent, a, _) =>
+        {
+            var grandparent = Path.GetDirectoryName(parent)!;
+            factory.Shared(parent).RaiseError();
+            if (sharedWatcher)
+                factory.Shared(grandparent).RaiseError();
+            // Rearm order is tree, parent, grandparent.
+            raiseWhenCreating = sharedWatcher ? grandparent : parent;
+
+            watcher.Watch(a.Id, a.Solution);
+
+            Assert.IsNull(raiseWhenCreating, "The error must have been raised during the rearm.");
+            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            watcher.Watch(a.Id, a.Solution);
+            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+        });
+    }
+
+    private sealed record WatchedRoot(string Id, string Root)
+    {
+        public string Solution => Path.Combine(Root, "Sample.slnx");
+    }
+
+    /// <summary>Two workspaces side by side under one parent; asserts every watcher is released once.</summary>
+    private static void WithTwoWorkspaces(
+        RaisableWatcherFactory factory, Action<FileWatcherService, string, WatchedRoot, WatchedRoot> body)
+    {
+        var parent = NewTempRoot();
+        var a = new WatchedRoot(Guid.NewGuid().ToString("N"), Path.Combine(parent, "a"));
+        var b = new WatchedRoot(Guid.NewGuid().ToString("N"), Path.Combine(parent, "b"));
+        Directory.CreateDirectory(a.Root);
+        Directory.CreateDirectory(b.Root);
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+        try
+        {
+            watcher.Watch(a.Id, a.Solution);
+            watcher.Watch(b.Id, b.Solution);
+            body(watcher, parent, a, b);
+            watcher.Unwatch(a.Id);
+            watcher.Unwatch(b.Id);
+            Assert.AreEqual(0, watcher.SharedWatcherCountForTesting);
+            foreach (var created in factory.Created)
+                Assert.AreEqual(1, created.DisposeCalls, $"{created.Path} must be disposed exactly once.");
+        }
+        finally
+        {
+            watcher.Dispose();
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
     private static string NewTempRoot()
     {
         var path = Path.Combine(Path.GetTempPath(), $"roslyn-shared-watch-{Guid.NewGuid():N}");

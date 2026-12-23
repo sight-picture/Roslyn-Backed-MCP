@@ -524,6 +524,10 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         var slotTransferred = false;
         try
         {
+            // Watch before the load reads disk, so a change made while it reads marks the new workspace
+            // stale. The mark is never cleared here: a timestamp-preserving overwrite carries an old
+            // write time, so no time-based rule can tell it from a change the load already read.
+            _fileWatcher.Watch(workspaceId, fullPath);
             await LoadIntoSessionAsync(session, fullPath, globalProperties, onSwapCommitted: static () => { }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
@@ -549,7 +553,6 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
                         throw InvalidOperationErrors.Internal($"Generated workspace id '{workspaceId}' already exists.");
 
                     slotTransferred = true;
-                    _fileWatcher.Watch(workspaceId, session.LoadedPath!);
                     return (BuildStatus(session), false);
                 }
             }
@@ -559,6 +562,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
                 winnerId, fullPath, workspaceId);
             // The loser was never registered: a dispose failure must not fail the winner's successful status.
             var loserFailures = new List<Exception>();
+            AttemptCleanup(() => _fileWatcher.Unwatch(workspaceId), loserFailures);
             AttemptCleanup(session.Dispose, loserFailures);
             if (loserFailures.Count > 0)
                 _logger.LogError(new AggregateException(loserFailures),
@@ -589,6 +593,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             }
             else
             {
+                AttemptCleanup(() => _fileWatcher.Unwatch(workspaceId), cleanupFailures);
                 AttemptCleanup(session.Dispose, cleanupFailures);
             }
 
@@ -683,6 +688,17 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         // postdate the bytes the load reads, so it must outlive the post-load clear. Edits finished
         // earlier (including duplicate watcher events for them) are covered by the load.
         var loadStartUtc = DateTime.UtcNow;
+        // Restore lost watcher coverage before the load reads disk. Under the lifecycle lock, so a
+        // concurrent close cannot be followed by a re-created watch.
+        lock (_lifecycleSync)
+        {
+            if (session.LoadedPath is { } watchedPath && _sessions.TryGetValue(workspaceId, out var current) &&
+                ReferenceEquals(current, session))
+            {
+                _fileWatcher.Watch(workspaceId, watchedPath);
+            }
+        }
+
         var swapCommitted = false;
         try
         {
