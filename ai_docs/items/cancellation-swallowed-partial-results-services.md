@@ -18,3 +18,7 @@ Each traversal loop throws OperationCanceledException (ThrowIfCancellationReques
 
 ## Evidence
 Same mechanism as the closed consumer-analysis-cancellation-returns-partial; cold review listed `if (ct.IsCancellationRequested) break|return` sites in the files above.
+
+## Notes
+
+2026-12-23 (PR 2406): DiRegistrationService sites include CollectEnumerableConsumedServiceTypes and TryResolveLambdaReturnType; on the last syntax tree a partial DI result can be cached (P2, L2, pre-existing). Source reading only.
