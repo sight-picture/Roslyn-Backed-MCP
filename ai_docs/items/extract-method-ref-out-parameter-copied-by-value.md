@@ -1,6 +1,6 @@
 # extract-method-ref-out-parameter-copied-by-value — Carry ref/out parameters by reference in extract_method
 
-**row:** `extract-method-ref-out-parameter-copied-by-value` · **pri:** `High` · **size:** `S` · **verified:** `a3bd3a9b09dff3e618c4f0b7feebd2faa36722d4` · **deps:** `extract-method-outer-local-function-not-carried`
+**row:** `extract-method-ref-out-parameter-copied-by-value` · **pri:** `High` · **size:** `S` · **verified:** `a3bd3a9b09dff3e618c4f0b7feebd2faa36722d4`
 
 ## Anchors
 
