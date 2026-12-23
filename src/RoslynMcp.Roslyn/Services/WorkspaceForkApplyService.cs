@@ -871,7 +871,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                 if (!SourceFileEncoding.IsLosslessUnicode(bytes))
                 {
                     throw new PublicInvalidOperationException(
-                        $"Cannot replay preview into fork: '{docPath}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
+                        $"Cannot replay preview into fork: '{Path.GetFileName(docPath)}' is not valid UTF-8 and has no byte-order mark, so rewriting it would corrupt its text. Convert it to UTF-8 first.");
                 }
             }
         }

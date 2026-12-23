@@ -677,4 +677,45 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var tie = Assert.Throws<System.Reflection.TargetInvocationException>(() => method.Invoke(null, [original, modified]));
         Assert.IsInstanceOfType<PublicInvalidOperationException>(tie.InnerException);
     }
+
+    [TestMethod]
+    public async Task WorkspaceForkApply_NonUtf8Document_RefusalNamesFileWithoutServerPath()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var token = await StoreForkProbePreviewAsync(workspace);
+        var dogPath = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId).Projects
+            .SelectMany(project => project.Documents)
+            .First(document => document.Name == "Dog.cs")
+            .FilePath!;
+        await File.WriteAllBytesAsync(dogPath, [(byte)'/', (byte)'/', 0xE9, (byte)'\n']);
+
+        var message = await AssertForkRefusalAsync(workspace, token);
+
+        StringAssert.Contains(message, "'Dog.cs'");
+        StringAssert.Contains(message, "UTF-8");
+        Assert.IsFalse(message.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase), message);
+        Assert.IsFalse(message.Contains(Path.GetDirectoryName(dogPath)!, StringComparison.OrdinalIgnoreCase), message);
+    }
+
+    /// <summary>
+    /// Runs a fork apply that must refuse and returns the decoded wire message. Decoding matters:
+    /// the raw envelope escapes backslashes, so a Windows path would never match it.
+    /// </summary>
+    private static async Task<string> AssertForkRefusalAsync(IsolatedWorkspaceScope workspace, string token)
+    {
+        await using var service = CreateForkApplyService(CreateValidationService());
+
+        var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.ApplyAsync(
+            workspace.WorkspaceId, token, "keep", false, null, null, CancellationToken.None));
+
+        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
+        var message = envelope.RootElement.GetProperty("message").GetString()!;
+        Assert.IsFalse(message.Contains(token, StringComparison.Ordinal), message);
+        var forksRoot = Path.Combine(workspace.RootPath, ".roslynmcp", "forks");
+        Assert.IsFalse(Directory.Exists(forksRoot) && Directory.EnumerateDirectories(forksRoot).Any(),
+            "A refused fork apply must not leave a fork behind.");
+        Assert.IsNotNull(PreviewStore.Retrieve(token), "Refusal must preserve the preview token.");
+        return message;
+    }
 }
