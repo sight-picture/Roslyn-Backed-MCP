@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -406,6 +408,139 @@ public sealed class ActionlintGateContractTests
         finally
         {
             TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    // Guards the API asset fallback's token handling: the header reaches the API host only when a
+    // token is set, never the redirect target or the release URL, and a malformed value is never
+    // echoed. Offline: a shim function replaces the two pinned URLs; the request the script builds
+    // is then sent by the real Invoke-WebRequest to loopback listeners.
+    [TestMethod]
+    [TestCategory("Process")]
+    [DataRow("sentinel-token", null, "Bearer sentinel-token", DisplayName = "GH_TOKEN")]
+    [DataRow(null, "sentinel-token", "Bearer sentinel-token", DisplayName = "GITHUB_TOKEN")]
+    [DataRow(null, null, "", DisplayName = "no token")]
+    [DataRow("sentinel-token\nx", null, null, DisplayName = "malformed token")]
+    public async Task VerifyActionlint_ApiFallback_SendsTokenOnlyToApiHost(
+        string? ghToken,
+        string? githubToken,
+        string? expectedApiAuthorization)
+    {
+        var fixtureRoot = CreateFixtureRoot();
+        try
+        {
+            using var redirectTarget = new OneShotHttpServer(redirectTo: null);
+            using var apiHost = new OneShotHttpServer(redirectTo: redirectTarget.Url);
+            const string harness = """
+                $ErrorActionPreference = 'Stop'
+                function global:Invoke-WebRequest {
+                    [CmdletBinding()]
+                    param($Uri, $Headers, $OutFile, [switch]$UseBasicParsing, [switch]$PreserveAuthorizationOnRedirect)
+                    if ($Uri -like 'https://github.com/*') {
+                        $sent = $null -ne $Headers -and $Headers.ContainsKey('Authorization')
+                        [Console]::Out.WriteLine("primary-authorization=$sent")
+                        throw 'shim primary failure'
+                    }
+                    $PSBoundParameters['Uri'] = $env:SHIM_API_URL
+                    Microsoft.PowerShell.Utility\Invoke-WebRequest @PSBoundParameters
+                }
+                & $env:SHIM_SCRIPT -RepoRoot $env:SHIM_REPO_ROOT -PlatformForTest windows -ArchitectureForTest x64
+                """;
+
+            var result = await PwshScriptRunner.RunAsync(
+                ["-NoProfile", "-Command", harness],
+                environment: new Dictionary<string, string?>
+                {
+                    ["GH_TOKEN"] = ghToken,
+                    ["GITHUB_TOKEN"] = githubToken,
+                    ["ROSLYNMCP_ACTIONLINT_PATH"] = null,
+                    ["SHIM_API_URL"] = apiHost.Url,
+                    ["SHIM_SCRIPT"] = ResolveScriptPath(),
+                    ["SHIM_REPO_ROOT"] = fixtureRoot,
+                },
+                timeout: TimeSpan.FromSeconds(60),
+                description: "actionlint API fallback");
+
+            Assert.AreNotEqual(0, result.ExitCode, result.AllOutput);
+            StringAssert.Contains(result.AllOutput, "primary-authorization=False");
+            Assert.IsFalse(result.AllOutput.Contains("sentinel-token", StringComparison.Ordinal), result.AllOutput);
+            if (expectedApiAuthorization is null)
+            {
+                Assert.IsFalse(apiHost.Authorization.IsCompleted, "A malformed token must not be sent.");
+                return;
+            }
+
+            Assert.AreEqual(
+                expectedApiAuthorization,
+                await apiHost.Authorization.WaitAsync(TimeSpan.FromSeconds(5)),
+                result.AllOutput);
+            Assert.AreEqual(
+                string.Empty,
+                await redirectTarget.Authorization.WaitAsync(TimeSpan.FromSeconds(5)),
+                "The token must not follow the redirect.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    // Workflow wiring contract: each step that can reach the download supplies the job token.
+    [TestMethod]
+    [DataRow("ci.yml", "Lint GitHub Actions workflows")]
+    [DataRow("ci.yml", "Verify release build (dispatch / schedule)")]
+    [DataRow("verify-release-base.yml", "Verify release build (unsharded, no coverage, network)")]
+    public void Workflows_ProvideTokenToStepsThatReachActionlintDownload(string workflowName, string stepName)
+    {
+        var workflow = File.ReadAllText(Path.Combine(
+            TestFixtureFileSystem.FindRepositoryRoot(), ".github", "workflows", workflowName)).ReplaceLineEndings("\n");
+
+        StringAssert.Contains(
+            CiRunnerParityContractTests.GetNamedStepBlock(workflow, stepName),
+            "        env:\n          GH_TOKEN: ${{ github.token }}\n");
+    }
+
+    // Answers one request (a redirect, or a 200 with bytes that fail the archive hash) and
+    // yields the Authorization header it received.
+    private sealed class OneShotHttpServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+
+        public OneShotHttpServer(string? redirectTo)
+        {
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                Url = $"http://localhost:{((IPEndPoint)probe.LocalEndpoint).Port}/";
+            }
+
+            _listener.Prefixes.Add(Url);
+            _listener.Start();
+            Authorization = ServeAsync(redirectTo);
+        }
+
+        public string Url { get; }
+
+        public Task<string> Authorization { get; }
+
+        public void Dispose() => _listener.Close();
+
+        private async Task<string> ServeAsync(string? redirectTo)
+        {
+            var context = await _listener.GetContextAsync();
+            var authorization = context.Request.Headers["Authorization"] ?? string.Empty;
+            if (redirectTo is null)
+            {
+                context.Response.OutputStream.Write("not the pinned archive"u8);
+            }
+            else
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.Redirect;
+                context.Response.RedirectLocation = redirectTo;
+            }
+
+            context.Response.Close();
+            return authorization;
         }
     }
 
