@@ -17,9 +17,10 @@ namespace RoslynMcp.Roslyn.Services;
 ///         no-coverage-file, timeout).</item>
 /// </list>
 ///
-/// All members are pure (modulo Cobertura XML file reads); none of them
-/// touch the workspace gate, the workspace manager, or
-/// <c>IDotnetCommandRunner</c> — those stay in the orchestrator.
+/// None of the members touch the workspace gate, the workspace manager, or
+/// <c>IDotnetCommandRunner</c> — those stay in the orchestrator. The partition
+/// reads MSBuild evaluation through <see cref="IMsBuildEvaluationService"/>; the
+/// parser reads Cobertura XML files.
 /// </summary>
 public static class TestCoverageCoordinator
 {
@@ -27,7 +28,11 @@ public static class TestCoverageCoordinator
         IReadOnlyList<ProjectStatusDto> WithCoverlet,
         IReadOnlyList<string> WithoutCoverlet);
 
-    public static TestProjectPartition PartitionTestProjectsByCoverlet(WorkspaceStatusDto status, string? projectName)
+    public static async Task<TestProjectPartition> PartitionTestProjectsByCoverletAsync(
+        WorkspaceStatusDto status,
+        string? projectName,
+        IMsBuildEvaluationService msbuildEvaluation,
+        CancellationToken ct)
     {
         var candidates = status.Projects.Where(p =>
         {
@@ -43,8 +48,9 @@ public static class TestCoverageCoordinator
             if (string.IsNullOrWhiteSpace(project.FilePath) || !File.Exists(project.FilePath))
                 continue;
 
-            var text = File.ReadAllText(project.FilePath);
-            if (text.Contains("coverlet.collector", StringComparison.OrdinalIgnoreCase))
+            var references = await msbuildEvaluation.EvaluateItemsAsync(
+                status.WorkspaceId, project.Name, project.FilePath, "PackageReference", ct).ConfigureAwait(false);
+            if (references.Items.Any(i => string.Equals(i.Include, "coverlet.collector", StringComparison.OrdinalIgnoreCase)))
                 withCoverlet.Add(project);
             else
                 withoutCoverlet.Add(project.Name);

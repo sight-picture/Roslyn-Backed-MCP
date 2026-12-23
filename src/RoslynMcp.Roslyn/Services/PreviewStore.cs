@@ -120,6 +120,35 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
         string description,
         bool diffTruncated,
         PreviewKind kind)
+        => AddPreview(workspaceId, originalSolution, modifiedSolution, workspaceVersion, description, diffTruncated, kind, renameHint: null);
+
+    /// <inheritdoc />
+    public string StoreRename(
+        string workspaceId,
+        Solution modifiedSolution,
+        int workspaceVersion,
+        string description,
+        IReadOnlyList<FileChangeDto> changes,
+        PostApplyRenameHint renameHint)
+        => AddPreview(
+            workspaceId,
+            modifiedSolution.Workspace.CurrentSolution,
+            modifiedSolution,
+            workspaceVersion,
+            description,
+            diffTruncated: ContainsTruncatedSentinel(changes),
+            PreviewKind.SymbolRename,
+            renameHint);
+
+    private string AddPreview(
+        string workspaceId,
+        Solution originalSolution,
+        Solution modifiedSolution,
+        int workspaceVersion,
+        string description,
+        bool diffTruncated,
+        PreviewKind kind,
+        PostApplyRenameHint? renameHint)
         => StoreEntry(new PreviewEntry(
             workspaceId,
             originalSolution,
@@ -132,6 +161,7 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
             description,
             diffTruncated,
             kind,
+            renameHint,
             DateTime.UtcNow));
 
     /// <summary>
@@ -268,6 +298,9 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
         return entry?.Kind ?? PreviewKind.Unspecified;
     }
 
+    /// <inheritdoc />
+    public PostApplyRenameHint? PeekRenameHint(string token) => RetrieveEntry(token)?.RenameHint;
+
     private static void AddDocumentPath(List<string> paths, Document? document)
     {
         if (document?.FilePath is { Length: > 0 } filePath
@@ -302,5 +335,7 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
         // non-consumingly via PeekKind so apply routes can verify token provenance.
         // PreviewKind.Unspecified means "untagged producer" and stays permissive.
         PreviewKind Kind,
+        // Set only by StoreRename; kept in the entry so every removal path releases it.
+        PostApplyRenameHint? RenameHint,
         DateTime CreatedAt) : IBoundedStoreEntry;
 }

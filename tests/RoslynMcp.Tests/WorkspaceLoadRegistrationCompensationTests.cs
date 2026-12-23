@@ -906,6 +906,10 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         public (string WorkspaceId, Solution OriginalSolution, Solution ModifiedSolution, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token) => inner.Retrieve(token);
         public void Invalidate(string token) => inner.Invalidate(token);
         public void InvalidateAll(string? workspaceId = null) => inner.InvalidateAll(workspaceId);
+        public string StoreRename(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint) =>
+            inner.StoreRename(workspaceId, modifiedSolution, workspaceVersion, description, changes, renameHint);
+
+        public PostApplyRenameHint? PeekRenameHint(string token) => inner.PeekRenameHint(token);
         public string? PeekWorkspaceId(string token) => inner.PeekWorkspaceId(token);
         public IReadOnlyList<string>? PeekChangedPaths(string token) => inner.PeekChangedPaths(token);
         public PreviewKind PeekKind(string token) => inner.PeekKind(token);

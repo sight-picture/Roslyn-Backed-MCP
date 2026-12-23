@@ -440,27 +440,27 @@ public sealed class RestoreStalenessDetectorTests
     }
 
     [TestMethod]
-    public void HasRestoreRequiredWorkspaceDiagnostics_ThreeOrMoreSuspiciousDiagnostics_ReturnsTrue()
+    public void HasRestoreRequired_ThreeOrMoreSuspiciousDiagnostics_ReturnsTrue()
     {
         var diagnostics = new[]
         {
-            MakeDiagnostic("CS0234", "The type or namespace could not be found"),
-            MakeDiagnostic("CS0246", "The type or namespace name could not be found"),
-            MakeDiagnostic("CS0246", "The type or namespace name could not be found"),
+            MakeDiagnostic("CS0234", "Error", "The type or namespace could not be found"),
+            MakeDiagnostic("CS0246", "Error", "The type or namespace name could not be found"),
+            MakeDiagnostic("CS0246", "Error", "The type or namespace name could not be found"),
         };
 
-        Assert.IsTrue(RestoreStalenessDetector.HasRestoreRequiredWorkspaceDiagnostics(diagnostics));
+        Assert.IsTrue(WorkspaceDiagnosticClassifier.HasRestoreRequired(diagnostics));
     }
 
     [TestMethod]
-    public void HasRestoreRequiredWorkspaceDiagnostics_FewerThanThree_ReturnsFalse()
+    public void HasRestoreRequired_FewerThanThree_ReturnsFalse()
     {
         var diagnostics = new[]
         {
-            MakeDiagnostic("CS0234", "unrelated"),
+            MakeDiagnostic("CS0234", "Error", "unrelated"),
         };
 
-        Assert.IsFalse(RestoreStalenessDetector.HasRestoreRequiredWorkspaceDiagnostics(diagnostics));
+        Assert.IsFalse(WorkspaceDiagnosticClassifier.HasRestoreRequired(diagnostics));
     }
 
     [TestMethod]
@@ -468,7 +468,7 @@ public sealed class RestoreStalenessDetectorTests
     {
         var diagnostics = new[]
         {
-            MakeDiagnostic("WORKSPACE_UNRESOLVED_ANALYZER", "stripped"),
+            MakeDiagnostic("WORKSPACE_UNRESOLVED_ANALYZER", "Warning", "stripped"),
         };
 
         Assert.IsTrue(WorkspaceDiagnosticClassifier.HasBuildRequired(diagnostics));
@@ -479,7 +479,7 @@ public sealed class RestoreStalenessDetectorTests
     {
         var diagnostics = new[]
         {
-            MakeDiagnostic("CS0246", "unrelated"),
+            MakeDiagnostic("CS0246", "Warning", "unrelated"),
         };
 
         Assert.IsFalse(WorkspaceDiagnosticClassifier.HasBuildRequired(diagnostics));
@@ -779,8 +779,8 @@ public sealed class RestoreStalenessDetectorTests
         return (project, active, defaultPath, Path.Combine(directory, "active-packages"));
     }
 
-    private static DiagnosticDto MakeDiagnostic(string id, string message) =>
-        new(Id: id, Message: message, Severity: "Warning", Category: "Compiler",
+    private static DiagnosticDto MakeDiagnostic(string id, string severity, string message) =>
+        new(Id: id, Message: message, Severity: severity, Category: "Compiler",
             FilePath: null, Location: null);
 
     private static ProjectStatusDto MakeProjectStatus(string projectFilePath) =>

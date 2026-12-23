@@ -192,12 +192,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Host.Stdio/Tools/TestCoverageTools.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Tools.TestCoverageTools.PrepareCoverageRunAsync(RoslynMcp.Roslyn.Contracts.IWorkspaceManager,System.String,System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "4196282032CA183DBFD37978650B6D1C0F46A2863F7242431B4789150215C9DA",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Host.Stdio/Tools/ToolDispatch.cs",
     "Member": "M:RoslynMcp.Host.Stdio.Tools.ToolDispatch.RequireCompatibleProducer(RoslynMcp.Roslyn.Contracts.IPreviewStore,System.String,RoslynMcp.Core.Models.PreviewKind,System.String)",
     "Fingerprint": "101EFEC97F18027D3B6AC103ED626A576C2885DB8BA87A8113091C4510CA76A1",

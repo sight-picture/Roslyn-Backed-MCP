@@ -60,9 +60,7 @@ public static class AnalysisTools
 
             var restoreHint = allDiagnostics.Any(entry =>
                 entry.Bucket == DiagnosticBucket.Compiler &&
-                (entry.Diagnostic.Id == "CS0234" ||
-                 (entry.Diagnostic.Message?.Contains("could not be found", StringComparison.OrdinalIgnoreCase) == true) ||
-                 (entry.Diagnostic.Message?.Contains("does not exist in the namespace", StringComparison.OrdinalIgnoreCase) == true)));
+                WorkspaceDiagnosticClassifier.IsRestoreFailureSignal(entry.Diagnostic));
 
             var restoreHintText = restoreHint
                 ? "Many missing-type errors often mean NuGet restore has not been run. Run `dotnet restore` on the solution, then `workspace_reload`."

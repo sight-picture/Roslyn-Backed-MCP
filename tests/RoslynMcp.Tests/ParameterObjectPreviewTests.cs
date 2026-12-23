@@ -2486,6 +2486,11 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
         public string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes)
             => Store(workspaceId, modifiedSolution, workspaceVersion, description);
 
+        public string StoreRename(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint)
+            => Store(workspaceId, modifiedSolution, workspaceVersion, description);
+
+        public PostApplyRenameHint? PeekRenameHint(string token) => throw new AssertFailedException("a refusal must not inspect a preview");
+
         public (string WorkspaceId, Solution OriginalSolution, Solution ModifiedSolution, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
             => throw new AssertFailedException("a refusal must not retrieve a preview");
 
