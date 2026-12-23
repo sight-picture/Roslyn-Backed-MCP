@@ -16,7 +16,8 @@ public static class EditTools
     /// Each edit specifies a range (start/end line and column) and the replacement text. The
     /// workspace is updated in-place and a diff is returned. The undo snapshot is one slot per
     /// workspace, written once per call. When <c>verify</c> is true, <c>compile_check</c> runs
-    /// scoped to the owning project after the edit and the new-error set is attached as
+    /// after the edit — on the one affected project, or on the whole solution when linked sharers
+    /// or dependent projects exist — and the new-error set is attached as
     /// Verification (pre-existing errors are filtered out via a pre-vs-post fingerprint diff).
     /// When <c>autoRevertOnError</c> is true AND new errors appeared, the edit is rolled back
     /// through the same single-slot undo path this call just populated.
@@ -34,7 +35,7 @@ public static class EditTools
         [Description("Array of text edits. Each edit has startLine, startColumn, endLine, endColumn (1-based), and newText. Example: [{\"startLine\":10,\"startColumn\":5,\"endLine\":10,\"endColumn\":15,\"newText\":\"newValue\"}]. All positions are 1-based inclusive; non-overlapping edits are applied in the order given.")] TextEditDto[] edits,
         CancellationToken ct = default,
         [Description("When false (default), C# files are parsed after edits and lexer/parser errors block the apply. Set true only for intentional intermediate invalid states.")] bool skipSyntaxCheck = false,
-        [Description("When true, run compile_check scoped to the owning project after the edit and attach the result under Verification. Pre-existing errors are filtered out, so only NEW errors appear in the outcome.")] bool verify = false,
+        [Description("When true, run compile_check after the edit (the one affected project, or the whole solution when linked sharers or dependents exist) and attach the result under Verification. Pre-existing errors are filtered out, so only NEW errors appear in the outcome.")] bool verify = false,
         [Description("When true AND verify surfaces new compile errors, automatically revert the edit through the single-slot undo path this call populated. Single-shot per call - never touches prior-turn edits. Ignored when verify is false.")] bool autoRevertOnError = false)
     {
         return gate.RunWriteAsync(workspaceId, async c =>

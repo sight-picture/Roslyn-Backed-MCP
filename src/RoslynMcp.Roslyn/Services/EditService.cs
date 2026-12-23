@@ -78,7 +78,7 @@ public sealed class EditService : IEditService
         // NEW errors from pre-existing ones. Identity = id|file|line (see
         // DiagnosticIdentitySet). Lives outside ApplyTextEditsCoreAsync because
         // MultiFile runs the capture once at the batch boundary.
-        var projectFilter = verify ? document.Project.Name : null;
+        var projectFilter = verify ? ResolveVerifyProjectFilter(solution, [document]) : null;
         var preErrorBaseline = verify
             ? await CapturePreEditBaselineAsync(workspaceId, projectFilter, ct).ConfigureAwait(false)
             : null;
@@ -172,10 +172,12 @@ public sealed class EditService : IEditService
         }
 
         // semantic-edit-with-compile-check-wrapper: pre-edit baseline runs ONCE across
-        // the union of owning projects (project-level filter is still cheaper than a
+        // every project the batch can affect (a project-level filter is cheaper than a
         // full-solution compile). A null projectFilter means "compile every project"
-        // — required when the batch spans more than one project.
-        var batchProjectFilter = verify ? ResolveSingleProjectFilter(perFileSnapshots) : null;
+        // — required when owners, linked sharers and dependents number more than one.
+        var batchProjectFilter = verify
+            ? ResolveVerifyProjectFilter(initialSolution, perFileSnapshots.Select(snapshot => snapshot.Document).ToList())
+            : null;
         var preErrorBaseline = verify
             ? await CapturePreEditBaselineAsync(workspaceId, batchProjectFilter, ct).ConfigureAwait(false)
             : null;
@@ -269,16 +271,11 @@ public sealed class EditService : IEditService
         return snapshots;
     }
 
-    private static string? ResolveSingleProjectFilter(
-        IEnumerable<(Document Document, SourceText SourceText, FileEditsDto FileEdit)> snapshots)
-    {
-        var ownerProjects = snapshots
-            .Select(snapshot => snapshot.Document.Project.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(2)
-            .ToList();
-        return ownerProjects.Count == 1 ? ownerProjects[0] : null;
-    }
+    private static string? ResolveVerifyProjectFilter(Solution solution, IReadOnlyCollection<Document> editedDocuments) =>
+        VerifyProjectScope.ResolveSingleProject(
+            [solution],
+            editedDocuments.Select(document => document.Project.Id),
+            editedDocuments.Select(document => document.FilePath));
 
     private async Task<List<TextEditResultDto>> ApplyBatchFilesAsync(
         string workspaceId,

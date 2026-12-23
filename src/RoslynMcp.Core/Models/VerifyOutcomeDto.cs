@@ -5,10 +5,11 @@ namespace RoslynMcp.Core.Models;
 /// <c>apply_multi_file_edit</c> when callers pass <c>verify=true</c>.
 /// </summary>
 /// <remarks>
-/// The verify pass runs <c>compile_check</c> scoped to the owning project(s) of the
-/// edited file(s) AFTER the edit is applied and persisted to disk, then compares the
-/// resulting error diagnostics against a pre-edit baseline so pre-existing compile
-/// errors are not attributed to the current call.
+/// The verify pass runs <c>compile_check</c> AFTER the edit is applied and persisted to disk,
+/// then compares the resulting error diagnostics against a pre-edit baseline so pre-existing
+/// compile errors are not attributed to the current call. It covers the owners of the edited
+/// file(s), linked sharers included, and their transitive dependents: <c>ProjectFilter</c>
+/// names the project when that is exactly one, and is <c>null</c> (whole solution) otherwise.
 /// <para>
 /// Status values:
 /// <list type="bullet">
