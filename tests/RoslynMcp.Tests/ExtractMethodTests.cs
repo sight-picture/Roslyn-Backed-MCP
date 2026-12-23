@@ -1069,11 +1069,21 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("foreach (var item in new T[1]) {", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
     [DataRow("foreach (var item in new T[1]) { if (item.Get() > 9) continue;", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
     [DataRow("using (var item = new T()) {", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
+    // A closure that cannot exist or run while the selection executes does not share the copy.
+    [DataRow("int limit;", "limit = 5;", "return System.Array.FindAll(new[] { 1, 6, 7 }, x => x > limit).Length;", 2)]
+    [DataRow("int parsed;", "int.TryParse(\"5\", out parsed);", "return System.Array.FindAll(new[] { 6 }, x => x > parsed).Length;", 1)]
+    [DataRow("int total;", "total = seed + 3;", "System.Func<int> g = () => total; return g();", 3)]
+    [DataRow("int n; int Get() => n;", "n = 5;", "return Get();", 5)]
+    // A closure that can: created by a local function declared later, on an earlier loop pass, or run afterwards.
+    [DataRow("int n = 0; var g = Make();", "n = n + 5; _seen = g();", "return _seen; System.Func<int> Make() => () => n;", 5)]
+    [DataRow("System.Func<int> g = null; var n = 0; for (var i = 0; i < 2; i++) {", "n = n + 5; if (g != null) _seen = g();", "g ??= () => n; } return _seen;", 10)]
+    [DataRow("var s = new T(); int Get() => s.Get();", "s.Bump();", "return Get();", 1)]
     public async Task ExtractMethod_CapturedOrMutatedVariable_KeepsRuntimeBehavior(
         string before, string selectedLine, string after, int expected)
     {
         // Break it guards: a variable copied by value into the new method reads stale storage or drops a write. The
-        // last six rows guard the opposite break: refusing or re-wiring a copy that behaves like the original.
+        // rows for copies that cannot differ, and for closures that cannot run during the selection, guard the opposite
+        // break: refusing or re-wiring a copy that behaves like the original.
         var source = SharedStorageProbe("public static int Run() => Host<Counter>.M(0);", "int M(int seed)", before, selectedLine, after);
         var lines = source.Split('\n');
         var line = Array.FindIndex(lines, candidate => candidate.Trim() == selectedLine);

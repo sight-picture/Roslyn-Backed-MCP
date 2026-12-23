@@ -99,8 +99,9 @@ internal static class ExtractMethodSafety
 
     /// <summary>
     /// Whether a by-value copy of <paramref name="variable"/> can behave differently from the variable itself. A closure
-    /// shares its storage, so a write on either side of the copy is lost or missed. Without a closure, data flow returns
-    /// every write except a call through a type-parameter receiver, which mutates a value-type argument in place.
+    /// shares its storage: one created by the moved statements keeps the copy, and one that can run while they execute
+    /// reads or writes the original instead of it. Without either, data flow returns every write except a call through
+    /// a type-parameter receiver, which mutates a value-type argument in place.
     /// </summary>
     public static bool CopyCanDiverge(
         SemanticModel model,
@@ -111,29 +112,74 @@ internal static class ExtractMethodSafety
     {
         var declaration = variable.DeclaringSyntaxReferences[0].GetSyntax(ct);
         var uses = UsesOf(model, member, moved, variable, declaration, ct);
+        var ancestors = moved[0].Ancestors().TakeWhile(node => node != member).ToList();
         var hasGoto = member.DescendantNodes().OfType<GotoStatementSyntax>().Any();
-        var reusedByLoop = moved[0].Ancestors().TakeWhile(node => node != member)
-            .Any(loop => SharesAcrossIterations(loop, declaration));
+        var sharingLoops = ancestors.Where(node => SharesAcrossIterations(node, declaration)).ToList();
 
-        if (uses.Any(use => use.InFunction))
+        if (uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
         {
             // A write ahead of the selection finished before the copy was taken, unless control can come back to it.
-            var canRunAgain = hasGoto || reusedByLoop
-                || moved[0].Ancestors().TakeWhile(node => node != member).Any(node => node is LocalFunctionStatementSyntax);
-            return uses.Any(use => use.Writes && (use.InFunction || use.InMoved))
-                || (uses.Any(use => use.InFunction && use.InMoved)
-                    && uses.Any(use => use.Writes && (canRunAgain || use.Name.Span.End > moved[0].SpanStart)));
+            var canRunAgain = hasGoto || sharingLoops.Count > 0
+                || ancestors.Any(node => node is LocalFunctionStatementSyntax);
+            return uses.Any(use => use.Writes && (use.Function is not null || use.InMoved))
+                || uses.Any(use => use.Writes && (canRunAgain || use.Name.Span.End > moved[0].SpanStart));
         }
+
+        // A closure created at or past this position does not exist yet while the selection runs. A goto, or a
+        // selection that is itself inside a closure, can run the selection after any position in the member.
+        var horizon = hasGoto || ancestors.Any(node => IsFunction(node) && !node.Span.Contains(declaration.Span))
+            ? member.Span.End
+            : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
+        var running = uses
+            .Where(use => use.Function is { } function
+                && CanRunDuringSelection(model, member, moved, function, horizon, [], ct))
+            .ToHashSet();
+        if (running.Count > 0 && uses.Any(use => use.Writes && (use.InMoved || running.Contains(use)))) return true;
 
         var calls = uses.Where(use => use.InMoved).Select(use => use.TypeParameterCall).OfType<string>().ToList();
         if (calls.Count == 0) return false;
 
         // The mutation matters only where the variable is observed again; Dispose observes a using variable.
-        return hasGoto || reusedByLoop
-            || uses.Any(use => !use.InMoved && use.Name.SpanStart >= moved[^1].Span.End)
+        return hasGoto || sharingLoops.Count > 0
+            || uses.Any(use => !use.InMoved && (use.Function is not null || use.Name.SpanStart >= moved[^1].Span.End))
             || (variable is ILocalSymbol { IsUsing: true }
                 && calls.Any(call => call is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
     }
+
+    /// <summary>
+    /// Whether the closure <paramref name="function"/> can exist or run while the moved statements execute. A lambda or
+    /// query exists from where it is written; a local function is hoisted, so only its references say when it runs.
+    /// </summary>
+    private static bool CanRunDuringSelection(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        SyntaxNode function,
+        int horizon,
+        HashSet<SyntaxNode> visited,
+        CancellationToken ct)
+    {
+        if (function.Span.Contains(moved[0].Span)) return true;
+        if (!visited.Add(function)) return false;
+
+        // The closure around a node that does not also hold the selection: that node runs only when the closure does.
+        SyntaxNode? Enclosing(SyntaxNode node) => node.Ancestors().TakeWhile(ancestor => ancestor != member)
+            .FirstOrDefault(ancestor => IsFunction(ancestor) && !ancestor.Span.Contains(moved[0].Span));
+        bool Runs(SyntaxNode closure) => CanRunDuringSelection(model, member, moved, closure, horizon, visited, ct);
+
+        if (Enclosing(function) is { } outer) return Runs(outer);
+        if (function is not LocalFunctionStatementSyntax local) return function.SpanStart < horizon;
+
+        var symbol = model.GetDeclaredSymbol(local, ct);
+        return member.DescendantNodes().OfType<SimpleNameSyntax>()
+            .Where(name => name.Identifier.ValueText == local.Identifier.ValueText && !local.Span.Contains(name.Span)
+                && BoundSymbols(model, [name], ct).Contains(symbol, SymbolEqualityComparer.Default))
+            .Any(name => moved.Any(statement => statement.Span.Contains(name.Span))
+                || (Enclosing(name) is { } caller ? Runs(caller) : name.SpanStart < horizon));
+    }
+
+    private static bool IsFunction(SyntaxNode node) =>
+        node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax;
 
     /// <summary>
     /// A variable declared by the moved statements and returned is copied into the caller. A closure created by the
@@ -150,8 +196,8 @@ internal static class ExtractMethodSafety
         {
             if (IsDeclaredOutside(variable, member, moved)) return false;
             var uses = UsesOf(model, member, moved, variable, variable.DeclaringSyntaxReferences[0].GetSyntax(ct), ct);
-            return uses.Any(use => use.InFunction && use.InMoved)
-                && uses.Any(use => use.Writes && (use.InFunction || !use.InMoved));
+            return uses.Any(use => use.Function is not null && use.InMoved)
+                && uses.Any(use => use.Writes && (use.Function is not null || !use.InMoved));
         });
         return shared is null
             ? null
@@ -162,7 +208,7 @@ internal static class ExtractMethodSafety
 
     /// <summary>One reference to a variable inside the enclosing member.</summary>
     private sealed record VariableUse(
-        IdentifierNameSyntax Name, bool InMoved, bool InFunction, bool Writes, string? TypeParameterCall);
+        IdentifierNameSyntax Name, bool InMoved, SyntaxNode? Function, bool Writes, string? TypeParameterCall);
 
     private static List<VariableUse> UsesOf(
         SemanticModel model,
@@ -178,11 +224,10 @@ internal static class ExtractMethodSafety
             {
                 var (writes, typeParameterCall) = Mutation(name, model, ct);
                 // A function or query between the reference and the declaration captures the variable.
-                var inFunction = name.Ancestors().TakeWhile(node => node != member).Any(node =>
-                    node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax
-                    && !node.Span.Contains(declaration.Span));
+                var capturing = name.Ancestors().TakeWhile(node => node != member)
+                    .FirstOrDefault(node => IsFunction(node) && !node.Span.Contains(declaration.Span));
                 return new VariableUse(
-                    name, moved.Any(statement => statement.Span.Contains(name.Span)), inFunction, writes, typeParameterCall);
+                    name, moved.Any(statement => statement.Span.Contains(name.Span)), capturing, writes, typeParameterCall);
             })
             .ToList();
 
