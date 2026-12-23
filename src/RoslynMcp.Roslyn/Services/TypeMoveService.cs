@@ -11,9 +11,11 @@ public sealed class TypeMoveService : ITypeMoveService
 {
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
+    private readonly SanctionedPathValidator _validatePath;
 
-    public TypeMoveService(IWorkspaceManager workspace, IPreviewStore previewStore)
+    public TypeMoveService(IWorkspaceManager workspace, IPreviewStore previewStore, SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _previewStore = previewStore;
     }
@@ -39,7 +41,8 @@ public sealed class TypeMoveService : ITypeMoveService
         ct.ThrowIfCancellationRequested();
         var description = $"Move type '{typeName}' to {targetFileName}";
         // ResolveTargetPath already threw for a workspace document; this covers a file only on disk.
-        if (DestinationFileCollision.IsOccupied(solution, targetPath))
+        if (await DestinationFileCollision.IsOccupiedWithinRootsAsync(
+                _validatePath, workspaceId, solution, targetPath, ct).ConfigureAwait(false))
         {
             return new RefactoringPreviewDto(
                 string.Empty,

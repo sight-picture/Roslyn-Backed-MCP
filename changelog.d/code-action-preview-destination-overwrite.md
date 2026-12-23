@@ -2,4 +2,4 @@
 category: Fixed
 ---
 
-- **Fixed:** preview applies (`apply_code_action`, `code_fix_apply`, `fix_all_apply`, the other `*_apply` tools and `apply_with_verify`) now return `success:false` and write nothing when a new file's destination is occupied on disk or in the workspace, including a file created after the preview; before, the existing file was overwritten. Choose an unused destination and preview again. Closes `code-action-preview-destination-overwrite`.
+- **Fixed:** redeeming a solution preview whose new file's destination is occupied on disk or in the workspace, including a file created after the preview, now writes nothing; before, the existing file was overwritten. `apply_code_action` and the other `*_apply` routes for these previews return `success:false`; `apply_with_verify` returns `status:"apply_failed"` with `error` and an empty `appliedFiles`. `workspace_fork_apply` is unchanged: it replays into its fork copy without this check. Choose an unused destination and preview again. Closes `code-action-preview-destination-overwrite`.

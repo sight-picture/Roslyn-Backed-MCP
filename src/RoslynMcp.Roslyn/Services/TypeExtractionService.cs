@@ -14,9 +14,11 @@ public sealed class TypeExtractionService : ITypeExtractionService
 {
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
+    private readonly SanctionedPathValidator _validatePath;
 
-    public TypeExtractionService(IWorkspaceManager workspace, IPreviewStore previewStore)
+    public TypeExtractionService(IWorkspaceManager workspace, IPreviewStore previewStore, SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _previewStore = previewStore;
     }
@@ -218,7 +220,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Extract {membersToExtract.Count} member(s) from '{sourceTypeName}' into new type '{newTypeName}'";
         // Checked after the compile gate, so inputs that already throw keep their refusal.
-        if (DestinationFileCollision.IsOccupied(solution, resolvedTargetPath))
+        if (await DestinationFileCollision.IsOccupiedWithinRootsAsync(
+                _validatePath, workspaceId, solution, resolvedTargetPath, ct).ConfigureAwait(false))
         {
             return new RefactoringPreviewDto(
                 string.Empty,

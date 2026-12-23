@@ -96,6 +96,16 @@ public sealed class DestinationCollisionWireTests : IsolatedWorkspaceTestBase
         }, version);
         var applied = await CallPayloadAsync(harness, "apply_code_action",
             new() { ["previewToken"] = action["previewToken"]!.GetValue<string>() }, version);
+        var verifiedAction = await CallPayloadAsync(harness, "preview_code_action", new()
+        {
+            ["workspaceId"] = id,
+            ["filePath"] = sourcePath,
+            ["startLine"] = 1,
+            ["startColumn"] = 1,
+            ["actionIndex"] = 0,
+        }, version);
+        var verified = await CallPayloadAsync(harness, "apply_with_verify",
+            new() { ["previewToken"] = verifiedAction["previewToken"]!.GetValue<string>() }, version);
 
         foreach (var preview in new[] { extract, move })
         {
@@ -107,8 +117,83 @@ public sealed class DestinationCollisionWireTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(false, applied["success"]?.GetValue<bool>(), applied.ToJsonString());
         Assert.IsEmpty(applied["appliedFiles"]!.AsArray());
         StringAssert.Contains(applied["error"]!.GetValue<string>(), "already occupied");
+        Assert.AreEqual("apply_failed", verified["status"]?.GetValue<string>(), verified.ToJsonString());
+        Assert.IsEmpty(verified["appliedFiles"]!.AsArray());
+        StringAssert.Contains(verified["error"]!.GetValue<string>(), "already occupied");
         foreach (var path in occupied)
             Assert.AreEqual(Occupant, await File.ReadAllTextAsync(path), path);
+    }
+
+    /// <summary>A preview never tells whether a file exists outside the sanctioned roots.</summary>
+    [TestMethod]
+    public async Task OutOfRootDestination_ResponseDoesNotRevealWhetherTheFileExists()
+    {
+        const string Version = "2026-07-28";
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var hostPath = workspace.GetPath("SampleLib", "WireHost.cs");
+        await File.WriteAllTextAsync(hostPath,
+            "namespace SampleLib;\n\npublic class WireHost\n{\n    public int Keep() => 1;\n\n    public int Move() => 2;\n}\n");
+        var sourcePath = workspace.GetPath("SampleLib", "WireSource.cs");
+        await File.WriteAllTextAsync(sourcePath,
+            "namespace SampleLib;\n\npublic class WireStays { }\n\npublic class WireMoves { }\n");
+        var outside = Directory.CreateDirectory(
+            Path.Combine(TestTempRoot.Current, "collision-outside-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            await using var harness = await ProductionParityMcpHarness.CreateAsync(
+                "destination-collision-outside", Version,
+                services =>
+                {
+                    services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] });
+                    services.AddSingleton(new ExecutionGateOptions { OnStale = StalenessPolicy.Off });
+                });
+            var loaded = await harness.Client.CallToolAsync("workspace_load",
+                new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
+                cancellationToken: CancellationToken.None);
+            var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
+            var extractTarget = Path.Combine(outside, "Extracted.cs");
+            var moveTarget = Path.Combine(outside, "Moved.cs");
+
+            async Task<string[]> PreviewBothAsync()
+            {
+                var extract = await CallPayloadAsync(harness, "extract_type_preview", new()
+                {
+                    ["workspaceId"] = id,
+                    ["filePath"] = hostPath,
+                    ["typeName"] = "WireHost",
+                    ["memberNames"] = new[] { "Move" },
+                    ["newTypeName"] = "WireHelper",
+                    ["newFilePath"] = extractTarget,
+                }, Version);
+                var move = await CallPayloadAsync(harness, "move_type_to_file_preview", new()
+                {
+                    ["workspaceId"] = id,
+                    ["sourceFilePath"] = sourcePath,
+                    ["typeName"] = "WireMoves",
+                    ["targetFilePath"] = moveTarget,
+                }, Version);
+                return [WithoutTokenValue(extract), WithoutTokenValue(move)];
+            }
+
+            var absent = await PreviewBothAsync();
+            await File.WriteAllTextAsync(extractTarget, Occupant);
+            await File.WriteAllTextAsync(moveTarget, Occupant);
+            var present = await PreviewBothAsync();
+
+            CollectionAssert.AreEqual(absent, present);
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    // The token is random; only whether one was issued is part of the comparison.
+    private static string WithoutTokenValue(JsonObject preview)
+    {
+        preview.Remove("_meta"); // per-call timings
+        preview["previewToken"] = preview["previewToken"]!.GetValue<string>().Length == 0 ? "" : "<token>";
+        return preview.ToJsonString();
     }
 
     private static async Task<JsonObject> CallPayloadAsync(

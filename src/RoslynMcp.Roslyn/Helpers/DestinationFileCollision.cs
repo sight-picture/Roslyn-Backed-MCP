@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
@@ -16,6 +17,16 @@ internal static class DestinationFileCollision
             throw new PublicInvalidOperationException(errorMessage);
         }
     }
+
+    /// <summary>
+    /// <see cref="IsOccupied"/> for a caller-chosen destination on a stable preview: a path outside
+    /// the sanctioned roots is not probed, so the response cannot reveal whether it exists. Skipping
+    /// writes nothing: apply revalidates the write set and refuses an occupied destination.
+    /// </summary>
+    internal static async Task<bool> IsOccupiedWithinRootsAsync(
+        SanctionedPathValidator validatePath, string workspaceId, Solution solution, string path, CancellationToken ct) =>
+        await validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is not null &&
+        IsOccupied(solution, path);
 
     public static bool IsOccupied(Solution solution, string filePath) =>
         IsOccupiedAfterRemovals(solution, filePath, new HashSet<DocumentId>());
