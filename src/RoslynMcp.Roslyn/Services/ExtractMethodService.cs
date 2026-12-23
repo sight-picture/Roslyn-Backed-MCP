@@ -264,7 +264,8 @@ public sealed class ExtractMethodService : IExtractMethodService
     }
 
     /// <summary>A parameter of the extracted method; <see cref="Modifier"/> is absent for a by-value one.</summary>
-    private sealed record ExtractedParameter(string Name, ITypeSymbol? Type, SyntaxToken Modifier = default);
+    private sealed record ExtractedParameter(
+        string Name, ITypeSymbol? Type, SyntaxToken Modifier = default, bool SuppressNullArgument = false);
 
     private static (List<ExtractedParameter> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
         AnalyzeFlowAndInferSignature(
@@ -405,9 +406,20 @@ public sealed class ExtractMethodService : IExtractMethodService
             var modifier = SyntaxFactory.Token(isOut ? SyntaxKind.OutKeyword : SyntaxKind.RefKeyword);
             var index = signature.FindIndex(p => p.Name == parameter.Name);
             if (index < 0)
+            {
                 signature.Add(new ExtractedParameter(parameter.Name, parameter.Type, modifier));
+            }
+            else if (parameter.NullableAnnotation == NullableAnnotation.NotAnnotated
+                && signature[index].Type?.NullableAnnotation == NullableAnnotation.Annotated)
+            {
+                // A reference must match nullability both ways, so it cannot be widened like a value: keep the
+                // declared type and suppress the maybe-null state on the argument.
+                signature[index] = new ExtractedParameter(parameter.Name, parameter.Type, modifier, SuppressNullArgument: true);
+            }
             else
+            {
                 signature[index] = signature[index] with { Modifier = modifier };
+            }
             flowsOut.RemoveAll(output => output.Name == parameter.Name);
         }
 
@@ -510,8 +522,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         var arguments = SyntaxFactory.ArgumentList(
             SyntaxFactory.SeparatedList(
                 parameters.Select(p =>
-                    SyntaxFactory.Argument(SyntaxFactory.IdentifierName(p.Name))
-                        .WithRefKindKeyword(p.Modifier))));
+                {
+                    ExpressionSyntax value = SyntaxFactory.IdentifierName(p.Name);
+                    if (p.SuppressNullArgument)
+                        value = SyntaxFactory.PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value);
+                    return SyntaxFactory.Argument(value).WithRefKindKeyword(p.Modifier);
+                })));
 
         ExpressionSyntax callExpression = SyntaxFactory.InvocationExpression(
             SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(methodName)), arguments);

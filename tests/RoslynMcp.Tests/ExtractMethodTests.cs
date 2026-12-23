@@ -440,6 +440,10 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     // Oblivious (None) annotation is untouched even when null-tested.
     [DataRow("#nullable disable", "public class NullFlowProbe", "string s",
         "if (s is null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(s?.Length);", 2, 2, "string s", true)]
+    // By-reference, no widening: `ref` matches nullability both ways, so the declared type is kept and the argument
+    // suppressed; a `ref string? s` parameter raises CS8601 at the call.
+    [DataRow("#nullable enable", "public class NullFlowProbe", "ref string s",
+        "if (s == null) System.Console.WriteLine(\"n\");\nSystem.Console.WriteLine(s);", 2, 2, "ref string s", true)]
     // By-reference, narrowing kept: a guarded `ref string?` needs `ref string` or the moved dereference raises CS8602.
     [DataRow("#nullable enable", "public class NullFlowProbe", "ref string? s",
         "if (s is null) return;\nSystem.Console.WriteLine(s.Length);", 2, 2, "ref string s", true)]
