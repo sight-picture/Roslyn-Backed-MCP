@@ -94,7 +94,7 @@ builder.Services
         };
         options.ServerInstructions = ServerInstructions.For(toolTierSelection);
     })
-    // ModelContextProtocol 2.4.1 owns a BufferedStream over standard output and flushes after
+    // ModelContextProtocol 2.5.0 owns a BufferedStream over standard output and flushes after
     // every send. Keep Console.Out out of shutdown handling: it is a different writer and cannot
     // flush the SDK-owned transport buffer.
     .WithStdioServerTransport()
