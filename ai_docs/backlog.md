@@ -252,6 +252,9 @@
 | `ci-linux-calibration-unused-code-removal` | Medium | ci-shard-duration-profile-hosted | **Remove the unused Linux calibration code** — after five green runs confirm Linux leg times, delete the resolver script, the verifier and planner build-time parameters and the tests that cover only them. [type: tech-debt] [source: PR closing ci-linux-calibration-sibling-wait-coupling 2026-12-22] | M | items/ci-linux-calibration-unused-code-removal.md |
 | `codeql-push-main-and-python-scan-cost` | Medium | — | **BLOCKED: operator decision on CodeQL triggers.** Default setup scans every merge to main and one Python file; changing it may detach the org security configuration. Options and safe order in the item file. [type: decision] [source: CI audit 2026-12-22] | M | items/codeql-push-main-and-python-scan-cost.md |
 | `code-action-preview-destination-overwrite` | Medium | — | **Refuse occupied destinations for provider-added documents** — code action preview/apply can overwrite an existing file. [type: bug] [source: remediation 2026-12-23] | M | items/code-action-preview-destination-overwrite.md |
+| `test-run-mtp-detection-evaluated-metadata` | Medium | — | **Detect MTP/TUnit from evaluated metadata** — replace the raw csproj XML read in `TestRunnerService`. [type: bug] [source: remediation 2026-12-23] | S | items/test-run-mtp-detection-evaluated-metadata.md |
+| `experimental-preview-shape-refusals-swallowed` | Medium | — | **Surface shape-guard refusals in experimental split/parameter-object previews** — internal exceptions are masked at the wire. [type: bug] [source: remediation 2026-12-23] | M | items/experimental-preview-shape-refusals-swallowed.md |
+| `restore-required-missed-after-packages-purged` | Medium | — | **Flag restore when the packages folder was deleted after restore** — today `restoreRequired=false` with no hint. [type: bug] [source: remediation 2026-12-23] | S | items/restore-required-missed-after-packages-purged.md |
 
 ## Low
 
