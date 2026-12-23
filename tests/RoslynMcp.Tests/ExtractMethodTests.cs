@@ -978,6 +978,53 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, expectedGuidance);
     }
 
+    [TestMethod]
+    [DataRow("const int Limit = 5;", "const int Doubled = Limit * 2; System.Console.WriteLine(Doubled);")]
+    [DataRow("int Twice(int value) => value * 2;", "System.Console.WriteLine(Twice(1));")]
+    public async Task ExtractMethod_InnerDeclarationUsedOnlyAfter_StaysInCallerAndCompiles(string declaration, string laterUse)
+    {
+        // Break it guards: moving a local function that only later statements use leaves them unbound, and returning
+        // a moved constant turns it into a local that later constant expressions cannot use.
+        var source = Probe(
+            "    public void Run()",
+            "    {",
+            "        " + declaration,
+            "        System.Console.WriteLine(0);",
+            "        " + laterUse,
+            "    }");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 8, endColumn: 9 + "System.Console.WriteLine(0);".Length, "Extracted");
+
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    [DataRow(
+        "const int Limit = 5;\n        System.Console.WriteLine(Limit);\n        System.Console.WriteLine(Limit + 1);",
+        "const int Limit = 5;",
+        "System.Console.WriteLine(Limit);",
+        "declares 'Limit'")]
+    [DataRow(
+        "int total;\n        System.Console.WriteLine(0);\n        total = 1;",
+        "int total;",
+        "System.Console.WriteLine(0);",
+        "declares 'total'")]
+    [DataRow(
+        "const int Limit = 5;\n        System.Console.WriteLine(Limit);",
+        "const int Limit = 5;",
+        "const int Limit = 5;",
+        "only declarations")]
+    public async Task ExtractMethod_InnerDeclarationThatCannotMove_Refuses(
+        string body, string firstLine, string lastLine, string expectedGuidance)
+    {
+        // Break it guards: a declaration needed on both sides of the call, or a selection with nothing left to
+        // move, has no faithful extraction.
+        var source = Probe("    public void Run()", "    {", "        " + body, "    }");
+
+        await AssertExtractionRefusedAsync(source, firstLine, lastLine, expectedGuidance);
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 

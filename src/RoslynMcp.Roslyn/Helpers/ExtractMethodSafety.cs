@@ -6,8 +6,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
-/// The extractions <c>extract_method</c> must refuse because the result would not preserve the original.
-/// Every check returns the client-facing refusal reason, or <see langword="null"/> when the selection passes it.
+/// Keeps <c>extract_method</c> results faithful to the original: chooses the selected statements that can move, and
+/// finds the extractions that must be refused. Every <c>Find</c> check returns the client-facing refusal reason, or
+/// <see langword="null"/> when the selection passes it.
 /// </summary>
 internal static class ExtractMethodSafety
 {
@@ -27,6 +28,72 @@ internal static class ExtractMethodSafety
         return $"Cannot extract: the using declaration of '{usingDeclaration.Declaration.Variables[0].Identifier.ValueText}' " +
             "would be disposed when the extracted method returns, before the statements that follow the selection. " +
             "Extend the selection to the end of the block, or convert the declaration to a using statement.";
+    }
+
+    /// <summary>
+    /// The selected statements that move. A constant or local function that code outside the moved statements uses, and
+    /// no moved statement uses, stays in the caller.
+    /// </summary>
+    public static List<StatementSyntax> SelectMovedStatements(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> selection,
+        CancellationToken ct)
+    {
+        var moved = selection.ToList();
+        bool keptAny;
+        do
+        {
+            // Keeping one declaration can make another one used only by kept code, so repeat until stable.
+            keptAny = false;
+            foreach (var candidate in moved.ToArray())
+            {
+                var declared = DeclaredByKeepable(model, candidate, ct);
+                if (declared.Length == 0
+                    || ReferencedSymbols(model, moved.Where(statement => statement != candidate), ct).Any(declared.Contains)
+                    || !ReferencedOutside(model, member, moved, ct).Any(declared.Contains))
+                {
+                    continue;
+                }
+
+                moved.Remove(candidate);
+                keptAny = true;
+            }
+        }
+        while (keptAny);
+
+        return moved;
+    }
+
+    // Only declarations that can follow the call unchanged: a constant has no runtime effect, a local function is hoisted.
+    private static ISymbol[] DeclaredByKeepable(SemanticModel model, StatementSyntax statement, CancellationToken ct) => statement switch
+    {
+        LocalDeclarationStatementSyntax { IsConst: true } constant => constant.Declaration.Variables
+            .Select(variable => model.GetDeclaredSymbol(variable, ct)).OfType<ISymbol>().ToArray(),
+        LocalFunctionStatementSyntax function when model.GetDeclaredSymbol(function, ct) is { } symbol => [symbol],
+        _ => [],
+    };
+
+    /// <summary>
+    /// A local or local function that the moved statements declare and other code uses has no declaration left in the
+    /// caller, unless the call returns it.
+    /// </summary>
+    public static string? FindEscapingDeclarationRefusal(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        IReadOnlySet<ISymbol> carried,
+        CancellationToken ct)
+    {
+        var escaping = ReferencedOutside(model, member, moved, ct).FirstOrDefault(symbol =>
+            symbol is ILocalSymbol or IMethodSymbol { MethodKind: MethodKind.LocalFunction }
+            && !carried.Contains(symbol)
+            && symbol.DeclaringSyntaxReferences.Any(declaration =>
+                moved.Any(statement => statement.SyntaxTree == declaration.SyntaxTree && statement.Span.Contains(declaration.Span))));
+        return escaping is null
+            ? null
+            : $"Cannot extract: the selection declares '{escaping.Name}', which code outside the moved statements uses, so " +
+                "the declaration cannot move into the new method. Leave the declaration out of the selection, or include every use.";
     }
 
     /// <summary>
@@ -82,7 +149,18 @@ internal static class ExtractMethodSafety
     }
 
     private static IEnumerable<ISymbol> ReferencedSymbols(SemanticModel model, IEnumerable<SyntaxNode> nodes, CancellationToken ct) =>
-        nodes.SelectMany(node => node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+        BoundSymbols(model, nodes.SelectMany(node => node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()), ct);
+
+    private static IEnumerable<ISymbol> ReferencedOutside(
+        SemanticModel model, SyntaxNode member, IReadOnlyList<StatementSyntax> moved, CancellationToken ct) =>
+        BoundSymbols(
+            model,
+            member.DescendantNodes().OfType<SimpleNameSyntax>()
+                .Where(name => !moved.Any(statement => statement.Span.Contains(name.Span))),
+            ct);
+
+    private static IEnumerable<ISymbol> BoundSymbols(SemanticModel model, IEnumerable<SimpleNameSyntax> names, CancellationToken ct) =>
+        names
             // A named-argument label binds to a parameter of the callee; it is not a read of that parameter.
             .Where(name => name.Parent is not NameColonSyntax)
             .SelectMany(name =>

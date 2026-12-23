@@ -859,12 +859,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/ExtractMethodService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ExtractMethodService.ReplaceStatementsAndInsertMethod(Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax,Microsoft.CodeAnalysis.CSharp.Syntax.BlockSyntax,System.Collections.Generic.List{Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax},Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax,Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax,Microsoft.CodeAnalysis.CSharp.Syntax.MemberDeclarationSyntax)",
-    "Fingerprint": "3146B457E0DFB269F418B2FD77C61B084EC74EE349A56F69663E3CF05A236E1D",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ExtractMethodService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.ExtractMethodService.ResolveDocumentAsync(System.String,System.String,System.Threading.CancellationToken)",
     "Fingerprint": "5379C88A530A00476EA9333B95FCDBEB93F24125F9111C5DAD23BECADB1078B7",
     "Count": 1
