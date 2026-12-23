@@ -1291,25 +1291,16 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         string newTypeName,
         CancellationToken ct)
     {
-        var canonicalTarget = Path.GetFullPath(dtoFilePath);
-        var occupant = dtoProject.Solution.Projects.SelectMany(project => project.Documents).FirstOrDefault(d =>
-            d.FilePath is not null &&
-            string.Equals(Path.GetFullPath(d.FilePath), canonicalTarget, FileSystemPath.Comparison));
-        if (occupant is not null)
-            throw InvalidOperationErrors.Internal(
-                $"parameter_object_preview refuses: project '{occupant.Project.Name}' already contains a document at " +
-                $"'{canonicalTarget}'. Choose a different newTypeName or dtoFolders.");
-
-        if (File.Exists(canonicalTarget))
-            throw new InvalidOperationException(
-                $"parameter_object_preview refuses: a file already exists on disk at '{canonicalTarget}' and " +
-                "applying the preview would overwrite it with no rollback snapshot. " +
-                "Choose a different newTypeName or dtoFolders, or remove the file first.");
+        DestinationFileCollision.ThrowIfOccupied(
+            dtoProject.Solution,
+            dtoFilePath,
+            $"parameter_object_preview refuses: '{newTypeName}.cs' already exists at the DTO destination " +
+            "(on disk or in the workspace). Choose a different newTypeName or dtoFolders, or remove the file first.");
 
         var compilation = await dtoProject.GetCompilationAsync(ct).ConfigureAwait(false);
         var metadataName = $"{dtoNamespace}.{newTypeName}";
         if (compilation?.Assembly.GetTypeByMetadataName(metadataName) is not null)
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"parameter_object_preview refuses: type '{metadataName}' already exists in project " +
                 $"'{dtoProject.Name}'. Choose a different newTypeName or dtoNamespace.");
     }
