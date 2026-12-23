@@ -46,6 +46,10 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
     private const int MaxVulnCacheEntriesPerWorkspace = 4;
 
+    // VulnerabilityScanPlan.LockfileHash when the package inputs could not be hashed: nothing can
+    // show a cached result is current, so the scan neither reads nor writes the cache.
+    private const string UncacheableLockfileHash = "";
+
     /// <summary>Test seam: number of workspaces with a vulnerability-cache bucket. Production code must not read it.</summary>
     internal int CachedWorkspaceCount => _vulnCache.Count;
 
@@ -335,7 +339,8 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         // so external edits to Directory.Packages.props or packages.lock.json invalidate
         // cleanly even if the workspace version didn't tick.
         var version = _workspace.GetCurrentVersion(workspaceId);
-        var lockfileHash = ComputeLockfileHash(status.LoadedPath, status.Projects.Select(project => project.FilePath));
+        var lockfileHash = ComputeLockfileHash(status.LoadedPath, status.Projects.Select(project => project.FilePath))
+            ?? UncacheableLockfileHash;
         var projectFilterKey = projectFilter ?? "<all>";
         var cacheKey = new VulnCacheKey(projectFilterKey, includeTransitive, lockfileHash);
 
@@ -356,7 +361,11 @@ public sealed class NuGetDependencyService : INuGetDependencyService
                 : new VulnCacheEntry(version, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>());
         }
 
-        entry.ByKey.TryGetValue(cacheKey, out var cached);
+        NuGetVulnerabilityScanResultDto? cached = null;
+        if (lockfileHash != UncacheableLockfileHash)
+        {
+            entry.ByKey.TryGetValue(cacheKey, out cached);
+        }
 
         var args = new List<string> { "list", targetPath, "package", "--vulnerable", "--format", "json" };
         if (includeTransitive)
@@ -418,6 +427,8 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// </summary>
     private void StoreIfWorkspaceUnchanged(VulnerabilityScanPlan plan, NuGetVulnerabilityScanResultDto result)
     {
+        if (plan.LockfileHash == UncacheableLockfileHash) return;
+
         try
         {
             if (_workspace.GetCurrentVersion(plan.WorkspaceId) != plan.WorkspaceVersion)
@@ -453,15 +464,14 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// <paramref name="projectPaths"/> but <c>dotnet list</c> still scans them). Deliberately not
     /// narrowed by a project filter: a filtered project's transitive graph depends on the projects it
     /// references, so over-invalidating costs one rescan while under-invalidating serves stale results.
-    /// Returns <c>&lt;unreadable&gt;</c> when an input cannot be read, which still keys the cache (just
-    /// less precisely).
+    /// Returns <see langword="null"/> when the inputs cannot be located, enumerated or read.
     /// </summary>
-    private static string ComputeLockfileHash(string solutionOrProjectPath, IEnumerable<string> projectPaths)
+    private static string? ComputeLockfileHash(string solutionOrProjectPath, IEnumerable<string> projectPaths)
     {
         try
         {
             var rootDir = Path.GetDirectoryName(solutionOrProjectPath);
-            if (string.IsNullOrEmpty(rootDir)) return "<unknown>";
+            if (string.IsNullOrEmpty(rootDir)) return null;
 
             var directories = new HashSet<string>(StringComparer.Ordinal) { rootDir };
             var candidates = new SortedSet<string>(
@@ -501,7 +511,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return "<unreadable>";
+            return null;
         }
     }
 }
