@@ -118,10 +118,7 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
         _compileCheckService = compileCheckService;
         _undoService = undoService;
         _previewStore = previewStore;
-        var configuredRevertBudget = options?.ApplyRevertTimeout ?? TimeSpan.FromSeconds(30);
-        _revertBudget = configuredRevertBudget > TimeSpan.Zero
-            ? configuredRevertBudget
-            : TimeSpan.FromSeconds(30);
+        _revertBudget = ResolveRevertBudget(options);
         _logger = loggerFactory?.CreateLogger(typeof(ApplyUndoWorkflowService).FullName ?? nameof(ApplyUndoWorkflowService));
     }
 
@@ -131,9 +128,7 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
     /// token (the caller's own token is already cancelled and cannot drive the rollback). A revert
     /// failure — either a <see langword="false"/> result or a thrown exception — is logged at Error
     /// and never swallowed (Directive #3), and never masks the caller's cancellation, which the
-    /// caller rethrows after this returns. Shared by both the thrown-OperationCanceledException catch
-    /// path and the returned-Cancelled=true DTO check below so both cancellation-observation points
-    /// revert identically.
+    /// caller rethrows after this returns.
     /// </summary>
     private async Task BestEffortRevertAfterCancellationAsync(string workspaceId)
     {
@@ -166,7 +161,8 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
                 $"Preview token '{previewToken}' has expired or was invalidated: the workspace was reloaded after the preview was created, dropping the stored solution snapshot. Re-issue the paired *_preview call against the current workspace.");
 
         var projectFilter = ResolveProjectFilter(previewToken);
-        var preBaseline = await CapturePreApplyBaselineAsync(
+        var preBaseline = await CaptureCompleteSnapshotAsync(
+            _compileCheckService,
             workspaceId,
             projectFilter,
             ct).ConfigureAwait(false);
@@ -237,23 +233,36 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
         }
     }
 
-    private async Task<CompilationErrorSnapshot> CapturePreApplyBaselineAsync(
+    /// <summary>
+    /// Captures an error snapshot that covers the whole scope. A cancelled <c>compile_check</c>
+    /// returns a partial result, which must never stand in for a verification: it is surfaced
+    /// as cancellation instead.
+    /// </summary>
+    internal static async Task<CompilationErrorSnapshot> CaptureCompleteSnapshotAsync(
+        ICompileCheckService compileCheckService,
         string workspaceId,
         string? projectFilter,
         CancellationToken ct)
     {
-        var baseline = await CompilationVerification.CaptureAsync(
-            _compileCheckService,
+        var snapshot = await CompilationVerification.CaptureAsync(
+            compileCheckService,
             workspaceId,
             projectFilter,
             ct).ConfigureAwait(false);
-        if (!baseline.Cancelled)
+        if (!snapshot.Cancelled)
         {
-            return baseline;
+            return snapshot;
         }
 
         ct.ThrowIfCancellationRequested();
         throw new OperationCanceledException(ct);
+    }
+
+    /// <summary>The configured budget for a revert that runs after the caller's token is cancelled.</summary>
+    internal static TimeSpan ResolveRevertBudget(ValidationServiceOptions? options)
+    {
+        var configured = options?.ApplyRevertTimeout ?? TimeSpan.FromSeconds(30);
+        return configured > TimeSpan.Zero ? configured : TimeSpan.FromSeconds(30);
     }
 
     private async Task<ApplyVerifyOutcome> VerifyAppliedEditAsync(
@@ -264,21 +273,13 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
         bool rollbackOnError,
         CancellationToken ct)
     {
-        var revertedForCancelledDto = false;
         try
         {
-            var postCheck = await CompilationVerification.CaptureAsync(
+            var postCheck = await CaptureCompleteSnapshotAsync(
                 _compileCheckService,
                 workspaceId,
                 projectFilter,
                 ct).ConfigureAwait(false);
-            if (postCheck.Cancelled)
-            {
-                await BestEffortRevertAfterCancellationAsync(workspaceId).ConfigureAwait(false);
-                revertedForCancelledDto = true;
-                ct.ThrowIfCancellationRequested();
-                throw new OperationCanceledException(ct);
-            }
 
             var newErrors = CompilationVerification.FindIntroducedDiagnostics(
                 preBaseline,
@@ -302,11 +303,7 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
         }
         catch (OperationCanceledException)
         {
-            if (!revertedForCancelledDto)
-            {
-                await BestEffortRevertAfterCancellationAsync(workspaceId).ConfigureAwait(false);
-            }
-
+            await BestEffortRevertAfterCancellationAsync(workspaceId).ConfigureAwait(false);
             throw;
         }
     }

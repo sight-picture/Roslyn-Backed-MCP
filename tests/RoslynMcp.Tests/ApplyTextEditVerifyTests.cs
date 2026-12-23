@@ -462,6 +462,51 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
     }
 
     // ------------------------------------------------------------------
+    // A compile cut off by the request timeout returns a partial result: it
+    // must never verify an edit as clean.
+    // ------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow("post-edit", true)]
+    [DataRow("post-edit", false)]
+    [DataRow("baseline", true)]
+    public async Task ApplyTextEdit_VerifyCancelledCompile_PropagatesInsteadOfReportingClean(
+        string cancelledLeg,
+        bool autoRevertOnError)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
+        var originalText = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        var editService = new EditService(
+            WorkspaceManager,
+            NullLogger<EditService>.Instance,
+            UndoService,
+            ChangeTracker,
+            PreviewStore,
+            new CancellingCompileCheck(cancelledLeg == "baseline" ? 1 : 2, cancellation));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => editService.ApplyTextEditsAsync(
+            workspace.WorkspaceId,
+            dogFilePath,
+            [AppendCommentEdit(originalText, "// cancelled-verify probe")],
+            "apply_text_edit",
+            cancellation.Token,
+            verify: true,
+            autoRevertOnError: autoRevertOnError));
+
+        var after = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        if (cancelledLeg == "post-edit" && !autoRevertOnError)
+        {
+            StringAssert.Contains(after, "// cancelled-verify probe");
+        }
+        else
+        {
+            Assert.AreEqual(originalText, after, "An unverified edit must not remain.");
+        }
+    }
+
+    // ------------------------------------------------------------------
     // mutation-write-paths-drop-original-encoding: the on-disk write must
     // round-trip the source file's original BOM/encoding.
     // ------------------------------------------------------------------
@@ -574,6 +619,37 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
         }
 
         throw new InvalidOperationException("Could not locate Speak() expression body in test fixture.");
+    }
+
+    /// <summary>Cancels on the given 1-based call and returns the partial result <c>compile_check</c> reports.</summary>
+    private sealed class CancellingCompileCheck(int cancelledCall, CancellationTokenSource cancellation) : ICompileCheckService
+    {
+        private int _calls;
+
+        public Task<CompileCheckDto> CheckAsync(
+            string workspaceId,
+            CompileCheckOptions options,
+            CancellationToken ct)
+        {
+            var cancelled = ++_calls == cancelledCall;
+            if (cancelled)
+            {
+                cancellation.Cancel();
+            }
+
+            return Task.FromResult(new CompileCheckDto(
+                Success: !cancelled,
+                ErrorCount: 0,
+                WarningCount: 0,
+                TotalDiagnostics: 0,
+                ReturnedDiagnostics: 0,
+                Offset: options.Offset,
+                Limit: options.Limit,
+                HasMore: false,
+                Diagnostics: [],
+                ElapsedMs: 0,
+                Cancelled: cancelled));
+        }
     }
 
     private sealed class PaginatingCompileCheck(

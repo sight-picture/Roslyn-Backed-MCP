@@ -25,6 +25,7 @@ public sealed class EditService : IEditService
     private readonly IChangeTracker? _changeTracker;
     private readonly Contracts.IPreviewStore? _previewStore;
     private readonly ICompileCheckService? _compileCheckService;
+    private readonly TimeSpan _revertBudget;
 
     public EditService(
         IWorkspaceManager workspace,
@@ -32,7 +33,8 @@ public sealed class EditService : IEditService
         IUndoService? undoService = null,
         IChangeTracker? changeTracker = null,
         Contracts.IPreviewStore? previewStore = null,
-        ICompileCheckService? compileCheckService = null)
+        ICompileCheckService? compileCheckService = null,
+        ValidationServiceOptions? options = null)
     {
         _workspace = workspace;
         _logger = logger;
@@ -40,6 +42,7 @@ public sealed class EditService : IEditService
         _changeTracker = changeTracker;
         _previewStore = previewStore;
         _compileCheckService = compileCheckService;
+        _revertBudget = ApplyUndoWorkflowService.ResolveRevertBudget(options);
     }
 
     public async Task<TextEditResultDto> ApplyTextEditsAsync(
@@ -941,7 +944,7 @@ public sealed class EditService : IEditService
                 "Ensure RoslynMcp.Roslyn DI is configured (AddRoslynMcpCoreServices).");
         }
 
-        return await CompilationVerification.CaptureAsync(
+        return await ApplyUndoWorkflowService.CaptureCompleteSnapshotAsync(
             _compileCheckService,
             workspaceId,
             projectFilter,
@@ -961,8 +964,59 @@ public sealed class EditService : IEditService
     /// service is already single-slot per workspace, so the capture earlier in this
     /// method publishes only its own accepted changes. Reverting the matching capture restores the
     /// pre-edit state for this attempt, even if an earlier undo target exists.
+    /// <para>
+    /// A cancellation (request timeout included) leaves the edit unverified, so no outcome is
+    /// returned: with <paramref name="autoRevertOnError"/> the capture is reverted first, and the
+    /// cancellation then propagates.
+    /// </para>
     /// </remarks>
     private async Task<VerifyOutcomeDto> RunVerifyAndMaybeRevertAsync(
+        string workspaceId,
+        string? projectFilter,
+        CompilationErrorSnapshot preEditBaseline,
+        bool autoRevertOnError,
+        UndoCaptureId capture,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await VerifyAndMaybeRevertAsync(
+                workspaceId, projectFilter, preEditBaseline, autoRevertOnError, capture, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (autoRevertOnError)
+        {
+            await BestEffortRevertAfterCancellationAsync(workspaceId, capture).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reverts this call's capture on a fresh, budget-bounded token after cancellation. A failed
+    /// revert is logged and never masks the cancellation the caller rethrows.
+    /// </summary>
+    private async Task BestEffortRevertAfterCancellationAsync(string workspaceId, UndoCaptureId capture)
+    {
+        using var revertCts = new CancellationTokenSource(_revertBudget);
+        try
+        {
+            if (_undoService is null
+                || !await _undoService.RevertCaptureAsync(workspaceId, capture, revertCts.Token).ConfigureAwait(false))
+            {
+                _logger.LogError(
+                    "Verify was cancelled and the edit could not be reverted for workspace {WorkspaceId}; the applied edit may still be present.",
+                    workspaceId);
+            }
+        }
+        catch (Exception revertException)
+        {
+            _logger.LogError(
+                revertException,
+                "Verify was cancelled and the revert threw for workspace {WorkspaceId}; the applied edit may still be present.",
+                workspaceId);
+        }
+    }
+
+    private async Task<VerifyOutcomeDto> VerifyAndMaybeRevertAsync(
         string workspaceId,
         string? projectFilter,
         CompilationErrorSnapshot preEditBaseline,
@@ -975,7 +1029,7 @@ public sealed class EditService : IEditService
         // The CapturePreEditBaselineAsync path would have already thrown.
         ArgumentNullException.ThrowIfNull(_compileCheckService);
 
-        var postEditSnapshot = await CompilationVerification.CaptureAsync(
+        var postEditSnapshot = await ApplyUndoWorkflowService.CaptureCompleteSnapshotAsync(
             _compileCheckService,
             workspaceId,
             projectFilter,
