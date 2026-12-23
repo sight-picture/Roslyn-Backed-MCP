@@ -128,6 +128,7 @@ public sealed class AliasRemovalTests : SharedWorkspaceTestBase
             commandExecutor: GatedCommandExecutor,
             options: new ValidationServiceOptions(),
             exceptionReporter: new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+            msbuildEvaluation: MsBuildEvaluationService,
             workspaceId: WorkspaceId,
             projectName: "SampleLib.Tests",
             progress: null,
