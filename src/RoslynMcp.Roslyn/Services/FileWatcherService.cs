@@ -156,6 +156,12 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// apply paths must coordinate their own watcher events when attribution matters.
 /// </para>
 /// <para>
+/// <strong>Lost coverage</strong>: a watcher that raises <see cref="FileSystemWatcher.Error"/> may
+/// have dropped events. Every subscribed workspace is marked stale and cannot be cleared until a
+/// repeated <see cref="Watch"/> (a reload does this before reading disk) replaces its watchers. An
+/// unsuccessful replacement leaves the workspace stale.
+/// </para>
+/// <para>
 /// <strong>Ancestor registration policy</strong>: if any shared ancestor directory watcher cannot
 /// be created, <see cref="Watch"/> fails loudly and does not register a degraded partial watch —
 /// silently omitting an ancestor would miss external <c>.editorconfig</c> changes above the
@@ -218,58 +224,28 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
 
     private void WatchCore(string workspaceId, string workspacePath)
     {
+        // The same registration again keeps its stale state and only restores lost coverage.
+        if (_watchers.TryGetValue(workspaceId, out var existing) &&
+            FileSystemPath.Comparer.Equals(existing.WorkspacePath, workspacePath))
+        {
+            if (existing.CoverageLost)
+                Rearm(workspaceId, existing);
+            return;
+        }
+
         Unwatch(workspaceId);
 
         var directory = Path.GetDirectoryName(workspacePath);
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             return;
 
-        var entry = new WatcherEntry(directory);
+        var entry = new WatcherEntry(directory, workspacePath);
+        var registration = entry.BeginRegistration();
         _watchers[workspaceId] = entry;
 
         try
         {
-            // One recursive watcher covers source, project, solution and .editorconfig files under the
-            // root, plus deletion/rename of the loaded solution/project file itself.
-            var workspaceFilePath = Path.Combine(directory, Path.GetFileName(workspacePath));
-            var tree = _watcherFactory(directory);
-            // Owned by the entry before it is configured, so a failure below cannot leak it.
-            entry.AddWatcher(tree);
-            tree.IncludeSubdirectories = true;
-            tree.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName;
-            // Changed/Created carry the file's own write time; Deleted/Renamed do not (a rename keeps
-            // the old times), so those are timed by arrival.
-            tree.Changed += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
-            tree.Created += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
-            tree.Deleted += (_, args) =>
-            {
-                MarkTreeChange(entry, args.FullPath, contentEvent: false);
-                // Windows reports the file an overwriting rename replaced as Deleted; only a file that is
-                // still absent means the workspace file is really gone.
-                if (FileSystemPath.Comparer.Equals(args.FullPath, workspaceFilePath) && !File.Exists(workspaceFilePath))
-                    RaiseWorkspaceRootMissing(workspaceId);
-            };
-            tree.Renamed += (_, args) =>
-            {
-                MarkTreeChange(entry, args.FullPath, contentEvent: false);
-                MarkTreeChange(entry, args.OldFullPath, contentEvent: false);
-                if (FileSystemPath.Comparer.Equals(args.OldFullPath, workspacePath) ||
-                    FileSystemPath.Comparer.Equals(args.OldFullPath, workspaceFilePath))
-                    RaiseWorkspaceRootMissing(workspaceId);
-            };
-            tree.EnableRaisingEvents = true;
-
-            // A config above the solution directory also applies to its documents, and the root
-            // directory's own deletion or rename is only visible from its parent. Both are served by
-            // one non-recursive watcher per ancestor directory, shared by every workspace beneath it.
-            for (var ancestor = Path.GetDirectoryName(directory); ancestor is not null;
-                 ancestor = Path.GetDirectoryName(ancestor))
-            {
-                if (Directory.Exists(ancestor))
-                {
-                    entry.AddWatcher(Subscribe(ancestor, workspaceId, entry));
-                }
-            }
+            AttachWatchers(workspaceId, entry, registration, entry.AddWatcher);
         }
         catch (Exception ex)
         {
@@ -293,6 +269,99 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
     }
 
     /// <summary>
+    /// Creates the tree watcher and ancestor subscriptions of one registration, handing each to
+    /// <paramref name="own"/> before anything else can fail.
+    /// </summary>
+    private void AttachWatchers(string workspaceId, WatcherEntry entry, int registration, Action<IDisposable> own)
+    {
+        var directory = entry.RootDirectory;
+        var workspacePath = entry.WorkspacePath;
+
+        // One recursive watcher covers source, project, solution and .editorconfig files under the
+        // root, plus deletion/rename of the loaded solution/project file itself.
+        var workspaceFilePath = Path.Combine(directory, Path.GetFileName(workspacePath));
+        var tree = _watcherFactory(directory);
+        // Owned before it is configured, so a failure below cannot leak it.
+        own(tree);
+        tree.IncludeSubdirectories = true;
+        tree.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName;
+        // Changed/Created carry the file's own write time; Deleted/Renamed do not (a rename keeps
+        // the old times), so those are timed by arrival.
+        tree.Changed += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
+        tree.Created += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
+        tree.Deleted += (_, args) =>
+        {
+            MarkTreeChange(entry, args.FullPath, contentEvent: false);
+            // Windows reports the file an overwriting rename replaced as Deleted; only a file that is
+            // still absent means the workspace file is really gone.
+            if (FileSystemPath.Comparer.Equals(args.FullPath, workspaceFilePath) && !File.Exists(workspaceFilePath))
+                RaiseWorkspaceRootMissing(workspaceId);
+        };
+        tree.Renamed += (_, args) =>
+        {
+            MarkTreeChange(entry, args.FullPath, contentEvent: false);
+            MarkTreeChange(entry, args.OldFullPath, contentEvent: false);
+            if (FileSystemPath.Comparer.Equals(args.OldFullPath, workspacePath) ||
+                FileSystemPath.Comparer.Equals(args.OldFullPath, workspaceFilePath))
+                RaiseWorkspaceRootMissing(workspaceId);
+        };
+        tree.Error += (_, args) => ReportCoverageLost(workspaceId, entry, registration, args.GetException());
+        tree.EnableRaisingEvents = true;
+
+        // A config above the solution directory also applies to its documents, and the root
+        // directory's own deletion or rename is only visible from its parent. Both are served by
+        // one non-recursive watcher per ancestor directory, shared by every workspace beneath it.
+        for (var ancestor = Path.GetDirectoryName(directory); ancestor is not null;
+             ancestor = Path.GetDirectoryName(ancestor))
+        {
+            if (Directory.Exists(ancestor))
+            {
+                own(Subscribe(ancestor, workspaceId, entry, registration));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Replaces the watchers of a registration that lost coverage. The new set is complete before the
+    /// old one is released, and a failure leaves the workspace stale instead of propagating.
+    /// </summary>
+    private void Rearm(string workspaceId, WatcherEntry entry)
+    {
+        // Coverage is cleared only here, before the new watchers exist, so an error any of them
+        // raises while the set is being built is kept.
+        var registration = entry.BeginRegistration();
+        var replacements = new List<IDisposable>();
+        try
+        {
+            AttachWatchers(workspaceId, entry, registration, replacements.Add);
+        }
+        catch (Exception ex)
+        {
+            foreach (var replacement in replacements)
+                replacement.Dispose();
+            ReportCoverageLost(workspaceId, entry, registration, ex);
+            return;
+        }
+
+        entry.ReplaceWatchers(replacements);
+    }
+
+    private void ReportCoverageLost(string workspaceId, WatcherEntry entry, int registration, Exception failure)
+    {
+        if (!entry.MarkCoverageLost(registration))
+            return;
+
+        logger.LogWarning(
+            "File watcher coverage lost for workspace {WorkspaceId}; it stays stale until a reload restores the watchers. exceptionType={ExceptionType}{Remedy}",
+            workspaceId,
+            failure.GetType().FullName,
+            failure is IOException && OperatingSystem.IsLinux() ? " " + InotifyLimitRemedy : string.Empty);
+    }
+
+    private const string InotifyLimitRemedy =
+        "On Linux raise fs.inotify.max_user_instances (and fs.inotify.max_user_watches), or close unused workspaces.";
+
+    /// <summary>
     /// The exception to throw instead of <paramref name="failure"/> when a watcher start fails, or
     /// <see langword="null"/> to rethrow it unchanged. An <see cref="IOException"/> on Linux is the inotify
     /// limit, so the replacement names the settings that raise it.
@@ -301,8 +370,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         failure is IOException && isLinux
             ? new IOException(
                 $"Could not start file watchers for workspace '{workspaceId}': {failure.Message} " +
-                "On Linux raise fs.inotify.max_user_instances (and fs.inotify.max_user_watches), " +
-                "or close unused workspaces.", failure)
+                InotifyLimitRemedy, failure)
             : null;
 
     internal bool IsWatchedForTesting(string workspaceId) => _watchers.ContainsKey(workspaceId);
@@ -329,30 +397,50 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true, contentEvent);
     }
 
-    private Subscription Subscribe(string directory, string workspaceId, WatcherEntry entry)
+    private Subscription Subscribe(string directory, string workspaceId, WatcherEntry entry, int registration)
     {
         lock (_sharedSync)
         {
-            if (!_sharedWatchers.TryGetValue(directory, out var shared))
+            // A faulted watcher stays with its current subscribers; new registrations get a fresh one.
+            if (!_sharedWatchers.TryGetValue(directory, out var shared) || shared.Failure is not null)
             {
-                shared = new SharedDirectoryWatcher(directory, RaiseWorkspaceRootMissing, _watcherFactory);
+                shared = new SharedDirectoryWatcher(directory, RaiseWorkspaceRootMissing, FaultShared, _watcherFactory);
                 _sharedWatchers[directory] = shared;
             }
 
-            var subscription = new Subscription(this, directory, workspaceId, entry);
+            var subscription = new Subscription(this, shared, directory, workspaceId, entry, registration);
             shared.Add(subscription);
+            // Enabling the watcher can raise Error before this subscriber was added.
+            if (shared.Failure is { } failure)
+                ReportCoverageLost(workspaceId, entry, registration, failure);
             return subscription;
         }
+    }
+
+    private void FaultShared(SharedDirectoryWatcher shared, Exception failure)
+    {
+        Subscription[] subscribers;
+        lock (_sharedSync)
+        {
+            shared.Failure = failure;
+            subscribers = shared.Subscribers;
+        }
+
+        foreach (var subscriber in subscribers)
+            ReportCoverageLost(subscriber.WorkspaceId, subscriber.Entry, subscriber.Registration, failure);
     }
 
     private void Unsubscribe(Subscription subscription)
     {
         SharedDirectoryWatcher? orphaned = null;
+        var shared = subscription.Shared;
         lock (_sharedSync)
         {
-            if (_sharedWatchers.TryGetValue(subscription.Directory, out var shared) && shared.Remove(subscription) == 0)
+            if (shared.Remove(subscription) == 0)
             {
-                _sharedWatchers.Remove(subscription.Directory);
+                // A faulted watcher may already have been replaced for this directory.
+                if (_sharedWatchers.TryGetValue(subscription.Directory, out var current) && ReferenceEquals(current, shared))
+                    _sharedWatchers.Remove(subscription.Directory);
                 orphaned = shared;
             }
         }
@@ -362,10 +450,13 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
     }
 
     private sealed class Subscription(
-        FileWatcherService owner, string directory, string workspaceId, WatcherEntry entry) : IDisposable
+        FileWatcherService owner, SharedDirectoryWatcher shared, string directory, string workspaceId,
+        WatcherEntry entry, int registration) : IDisposable
     {
         private int _disposed;
 
+        public SharedDirectoryWatcher Shared { get; } = shared;
+        public int Registration { get; } = registration;
         public string Directory { get; } = directory;
         public string WorkspaceId { get; } = workspaceId;
         public WatcherEntry Entry { get; } = entry;
@@ -385,7 +476,8 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         private volatile Subscription[] _subscribers = [];
 
         public SharedDirectoryWatcher(
-            string directory, Action<string> raiseRootMissing, Func<string, FileSystemWatcher> watcherFactory)
+            string directory, Action<string> raiseRootMissing, Action<SharedDirectoryWatcher, Exception> fault,
+            Func<string, FileSystemWatcher> watcherFactory)
         {
             _raiseRootMissing = raiseRootMissing;
             _watcher = watcherFactory(directory);
@@ -406,6 +498,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                     MarkConfig(args.OldFullPath, contentEvent: false);
                     RootRemoved(args.OldFullPath);
                 };
+                _watcher.Error += (_, args) => fault(this, args.GetException());
                 _watcher.EnableRaisingEvents = true;
             }
             catch
@@ -414,6 +507,11 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                 throw;
             }
         }
+
+        // Set once under FileWatcherService._sharedSync when the watcher raised Error.
+        public Exception? Failure { get; set; }
+
+        public Subscription[] Subscribers => _subscribers;
 
         // Callers hold FileWatcherService._sharedSync.
         public void Add(Subscription subscription) => _subscribers = [.. _subscribers, subscription];
@@ -522,14 +620,23 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             return false;
         }
 
-        if (entry.ClearStaleIfNoExternalEditSince(sinceUtc, out var latestExternalEditUtc))
+        if (entry.ClearStaleIfNoExternalEditSince(sinceUtc, out var latestExternalEditUtc, out var coverageLost))
         {
             return true;
         }
 
-        logger.LogInformation(
-            "Kept workspace {WorkspaceId} stale after reload: external edit observed at {LatestExternalEditUtc:O} is not before the load start {SinceUtc:O}",
-            workspaceId, latestExternalEditUtc, sinceUtc);
+        if (coverageLost)
+        {
+            logger.LogInformation(
+                "Kept workspace {WorkspaceId} stale after reload: file watcher coverage is not restored", workspaceId);
+        }
+        else
+        {
+            logger.LogInformation(
+                "Kept workspace {WorkspaceId} stale after reload: external edit observed at {LatestExternalEditUtc:O} is not before the load start {SinceUtc:O}",
+                workspaceId, latestExternalEditUtc, sinceUtc);
+        }
+
         return false;
     }
 
@@ -623,9 +730,12 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             .Any(part => string.Equals(part, segment, StringComparison.OrdinalIgnoreCase));
     }
 
-    private sealed class WatcherEntry(string rootDirectory) : IDisposable
+    private sealed class WatcherEntry(string rootDirectory, string workspacePath) : IDisposable
     {
         private volatile bool _isStale;
+        // Both under _reasonLock. Only the current registration's watchers can report lost coverage.
+        private bool _coverageLost;
+        private int _registration;
         private string? _staleReason;
         // Newest observed instant (UTC) among ExternalEdit marks since the last clear, written under
         // _reasonLock. Lets a reload tell an edit made after its load began from one it already absorbed.
@@ -646,6 +756,65 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string RootDirectory { get; } = rootDirectory;
+
+        public string WorkspacePath { get; } = workspacePath;
+
+        public bool CoverageLost
+        {
+            get
+            {
+                lock (_reasonLock)
+                {
+                    return _coverageLost;
+                }
+            }
+        }
+
+        public int BeginRegistration()
+        {
+            lock (_reasonLock)
+            {
+                _coverageLost = false;
+                return ++_registration;
+            }
+        }
+
+        /// <returns><see langword="false"/> when <paramref name="registration"/> is retired.</returns>
+        public bool MarkCoverageLost(int registration)
+        {
+            lock (_reasonLock)
+            {
+                if (registration != _registration)
+                    return false;
+
+                _coverageLost = true;
+                // Events may have been dropped, so assume a change the server did not make.
+                MarkStaleWithReason(StaleReasons.ExternalEdit);
+                return true;
+            }
+        }
+
+        /// <summary>Swaps in a rearmed watcher set, or releases it when the entry was already disposed.</summary>
+        public void ReplaceWatchers(IReadOnlyList<IDisposable> replacements)
+        {
+            IDisposable[] retired;
+            lock (_resourceLock)
+            {
+                if (_resourcesDisposed)
+                {
+                    retired = [.. replacements];
+                }
+                else
+                {
+                    retired = [.. _watchers];
+                    _watchers.Clear();
+                    _watchers.AddRange(replacements);
+                }
+            }
+
+            foreach (var watcher in retired)
+                watcher.Dispose();
+        }
 
         public bool IsStale => _isStale;
 
@@ -932,17 +1101,19 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
 
         /// <summary>
-        /// Clears the slate unless an ExternalEdit was observed at or after
+        /// Clears the slate unless watcher coverage is lost or an ExternalEdit was observed at or after
         /// <paramref name="sinceUtc"/>. The check and the clear share one <c>_reasonLock</c>
         /// section, so a mark cannot slip between them. A skipped clear touches nothing: the
         /// signal stays completed (the entry is still stale), so no waiter is cancelled or leaked.
         /// </summary>
-        public bool ClearStaleIfNoExternalEditSince(DateTime sinceUtc, out DateTime latestExternalEditUtc)
+        public bool ClearStaleIfNoExternalEditSince(
+            DateTime sinceUtc, out DateTime latestExternalEditUtc, out bool coverageLost)
         {
             lock (_reasonLock)
             {
                 latestExternalEditUtc = _latestExternalEditUtc;
-                if (_latestExternalEditUtc >= sinceUtc)
+                coverageLost = _coverageLost;
+                if (_coverageLost || _latestExternalEditUtc >= sinceUtc)
                 {
                     return false;
                 }
