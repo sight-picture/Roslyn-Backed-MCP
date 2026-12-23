@@ -4,7 +4,7 @@
 - **Deciders:** repository maintainers
 - **Scope:** `ModelContextProtocol` 2.3.0 to 2.4.1 servicing and the public RoslynMcp transport/wire contract
 - **Supersedes:** the exact-2.3.0 version clause of ADR 0031 and ADR 0007's 2.3.0 / 2.3.0 pair clause; amends ADR 0003's non-object result-shape row
-- **Superseded by:** nothing
+- **Superseded by:** nothing; the exact-2.4.1 version clauses (Decisions 1 and 5) are amended by [ADR 0054](0054-modelcontextprotocol-2-5-servicing.md)
 
 ## Context
 

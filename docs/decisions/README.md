@@ -2,7 +2,7 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0053 with 45 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0054 with 46 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
@@ -12,7 +12,7 @@ Numbering runs 0001 to 0053 with 45 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0004](0004-public-command-diagnostic-path-projection.md) | Secret-safe projection of child-process diagnostic paths (Windows, UNC, POSIX) | Accepted 2026-08-22 |
 | [0005](0005-stable-profile-preview-apply-closure.md) | Stable-profile preview/apply closure, registration invariants, token redemption | Accepted 2026-08-22 |
 | [0006](0006-modelcontextprotocol-2-2-servicing.md) | ModelContextProtocol 2.1.0 to 2.2.0 servicing, stdio-only, non-breaking | Accepted 2026-08-24 |
-| [0007](0007-tasks-extension-compatibility.md) | Tasks extension: exact version-pair adoption, per-request opt-in, synchronous fallback, finite retention | Accepted 2026-09-04; version pair amended by 0031, 0051 (now 2.4.1) |
+| [0007](0007-tasks-extension-compatibility.md) | Tasks extension: exact version-pair adoption, per-request opt-in, synchronous fallback, finite retention | Accepted 2026-09-04; version pair amended by 0031, 0051, 0054 (now 2.5.0) |
 | [0008](0008-workspace-id-optional-adoption.md) | Optional `workspaceId` adoption, NO-GO expansion decision, recheck trigger | Accepted 2026-09-04 |
 | [0009](0009-tool-surface-policy.md) | Tool consolidation risk buckets and compatibility aliases | Accepted 2026-09-04; consolidation retired by 0050 |
 | [0010](0010-validation-verdict-completeness.md) | Incomplete compilation verdicts and retryable test-phase timeouts | Accepted 2026-09-15 |
@@ -51,3 +51,4 @@ Numbering runs 0001 to 0053 with 45 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0051](0051-modelcontextprotocol-2-4-servicing.md) | ModelContextProtocol 2.3.0 to 2.4.1 servicing, object-rooted output schemas, ADR 0007 pair amendment | Accepted 2026-12-05 |
 | [0052](0052-host-rolls-forward-to-newest-runtime.md) | The `net10.0` host rolls forward to the newest installed runtime; first MSBuild registration anchored at the workspace `global.json` | Accepted 2026-12-10 |
 | [0053](0053-out-of-root-inputs-skipped-with-warning.md) | A read input outside the configured roots is skipped with a warning in an existing field; generated write destinations are refused | Accepted 2026-12-15 |
+| [0054](0054-modelcontextprotocol-2-5-servicing.md) | ModelContextProtocol 2.4.1 to 2.5.0 servicing, 11.x dependency floors, malformed-input error code, ADR 0007 pair amendment | Accepted 2026-12-23 |

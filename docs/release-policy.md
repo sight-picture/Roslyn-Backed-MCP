@@ -79,9 +79,15 @@ A release is production-ready when all of the following are true:
   a non-object tool admits no `{ result: ... }` envelope, and both protocol eras are
   retained without a consumer migration. It moves ADR 0007's later Tasks adoption to the exact
   2.4.1 / 2.4.1 pair.
+- [ADR 0054](decisions/0054-modelcontextprotocol-2-5-servicing.md) records the
+  `ModelContextProtocol` 2.4.1→2.5.0 servicing review: the SDK's dependency floors move to the
+  11.x line, an unpaired surrogate escape in `requestState` or modern-era request metadata is now
+  refused with `InvalidParams` instead of `InternalError`, and both protocol eras are retained
+  without a consumer migration. It moves ADR 0007's later Tasks adoption to the exact
+  2.5.0 / 2.5.0 pair.
 - [ADR 0007](decisions/0007-tasks-extension-compatibility.md) adopts the exact
-  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.4.1 / 2.4.1
-  since ADR 0051).
+  `ModelContextProtocol.Extensions.Tasks` / core pair for later opt-in runtime delivery (2.5.0 / 2.5.0
+  since ADR 0054).
   It requires protocol 2026-07-28 plus per-request capability metadata, synchronous fallback, a
   host-owned allowlist, finite retention, process-lifetime handles, and secret-safe background
   failure handling. It does not promise that later extension and core releases remain in lockstep.
