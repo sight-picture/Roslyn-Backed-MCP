@@ -1060,6 +1060,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     // Mutation through a type-parameter receiver, which data flow does not report as an output.
     [DataRow("var s = new T(); System.Func<int> g = () => s.Get();", "s.Bump(); _seen = g();", "return _seen;", 1)]
     [DataRow("var s = new T();", "s.Bump();", "return s.Get();", 1)]
+    [DataRow("var s = new T();", "s?.Bump();", "return s.Get();", 1)]
     [DataRow("var s = new T(); for (var i = 0; i < 2; i++) {", "s.Bump(); _seen = s.Get();", "} return _seen;", 2)]
     // Copies that cannot differ keep extracting.
     [DataRow("int n = 1; n = 2;", "System.Func<int> g = () => n; _seen = g();", "return _seen;", 2)]
