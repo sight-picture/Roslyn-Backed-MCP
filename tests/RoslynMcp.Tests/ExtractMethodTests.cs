@@ -1,5 +1,6 @@
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -976,6 +977,68 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         // Four rows: write, ref readonly read, in parameter and flow-out are distinct input classes.
         var source = Probe("    private readonly int[] _values = new int[1];", "", "    " + method);
         await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow("ref int p", "", "_f++; _seen = p;", "_f = 1; Act(ref _f);", 2)]
+    [DataRow("ref int p", "", "p = 5; Record();", "_f = 1; Act(ref _f);", 5)]
+    [DataRow("out int p", "", "p = 5; Record();", "_f = 1; Act(out _f);", 5)]
+    [DataRow("out int p", "p = 1;", "p++; Record();", "Act(out _f);", 2)]
+    [DataRow("ref Counter p", "", "p.Bump(); Record();", "Act(ref _c);", 1)]
+    public async Task ExtractMethod_ByReferenceParameter_KeepsRuntimeBehavior(
+        string parameter, string before, string selectedLine, string call, int expected)
+    {
+        // Break it guards: a ref or out parameter copied by value reads the storage as it was before the call, or
+        // writes it late or never. Five rows: read, write-only, out, out read after write and struct mutation are
+        // distinct ways the new method has to receive the parameter.
+        var source = Probe(
+            "    private struct Counter { public int N; public void Bump() => N++; }",
+            "    private static Counter _c;",
+            "    private static int _f, _seen;",
+            "    private static void Record() => _seen = _f + _c.N;",
+            "    private static void Act(" + parameter + ")",
+            "    {",
+            "        " + before,
+            "        " + selectedLine,
+            "    }",
+            "    public static int Run()",
+            "    {",
+            "        " + call,
+            "        return _seen;",
+            "    }");
+        var lines = source.Split('\n');
+        var line = Array.FindIndex(lines, candidate => candidate.Trim() == selectedLine);
+
+        var actual = await PreviewFixtureAsync(
+            "Probe.cs", source, line + 1, 9, line + 1, lines[line].Length + 1, "Extracted",
+            async (preview, workspaceId, _) =>
+            {
+                Assert.AreNotEqual(string.Empty, preview.PreviewToken, preview.GuidanceMessage);
+                var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+                return await CompiledFixtureRunner.RunAsync(
+                    WorkspaceManager.GetCurrentSolution(workspaceId), "SampleLib.Probe");
+            });
+
+        Assert.AreEqual(expected, actual);
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_RefReassignedByReferenceParameter_Refuses()
+    {
+        // Break it guards: passed by reference, only the new method's alias would move; the result compiles while the
+        // caller keeps writing the old storage.
+        var source = Probe(
+            "    private static int _g;",
+            "",
+            "    public void Run(ref int p)",
+            "    {",
+            "        p = ref _g; p = 1;",
+            "        p = 2;",
+            "    }");
+
+        await AssertExtractionRefusedAsync(source, "p = ref _g; p = 1;", "p = ref _g; p = 1;", "ref-assigns the parameter 'p'");
     }
 
     [TestMethod]
