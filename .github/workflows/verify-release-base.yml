@@ -97,6 +97,8 @@ jobs:
       # base that still carries fragments; that check runs on the release tree instead.
       - name: Verify release build (unsharded, no coverage, network)
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./eng/verify-release.ps1 -Configuration Release -NoCoverage
 
       - name: Summarize test timings

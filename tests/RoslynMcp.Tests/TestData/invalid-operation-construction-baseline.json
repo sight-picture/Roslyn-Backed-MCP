@@ -1039,12 +1039,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.PreviewChangeTypeNamespaceAsync(System.String,System.String,System.String,System.String,System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "8010345512E6CA66C090F43167153CCCF6A28EC9702F0B0ACF172F124FCA7984",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.ResolveDestinationPath(System.String,System.String,Microsoft.CodeAnalysis.Project)",
     "Fingerprint": "820C5B79D6633A67438A9CA15B50C7BEE87420B12E13D01EB25DE2470CE567EC",
     "Count": 1
@@ -1699,12 +1693,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceForkApplyService.MapSourcePathToFork(System.String,System.String,System.String)",
-    "Fingerprint": "57B4F887AE8E61F65F347BC0918AABAA05DC58618E8EBA88DE8A459600E689E6",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceForkApplyService.RestoreForkAsync(System.String,System.Threading.CancellationToken)",
     "Fingerprint": "55CC42AAB38E4C0C787AC4FB3EE96BD5710A47ED31613B47C32CF341E27B9364",
     "Count": 1
@@ -1713,12 +1701,6 @@
     "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceForkApplyService.RestoreForkAsync(System.String,System.Threading.CancellationToken)",
     "Fingerprint": "EFCAF37DF136646D71E7DB03485C009A69A37D277EBB801B9ADF019A479701D7",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceForkApplyService.RetrieveValidatedPreview(System.String,System.String)",
-    "Fingerprint": "BFA4937FB11EF23B64005446A2F75125A8C2BC19BB60F7E7F6FCF21985C813F2",
     "Count": 1
   },
   {

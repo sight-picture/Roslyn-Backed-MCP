@@ -145,6 +145,8 @@ jobs:
       - name: Lint GitHub Actions workflows
         if: matrix.leg.artifact_owner == true
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./eng/verify-actionlint.ps1
 
       - name: Set up .NET
@@ -237,6 +239,8 @@ jobs:
       - name: Verify release build (dispatch / schedule)
         if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./eng/verify-release.ps1 -Configuration Release
 
       - name: Summarize test timings
