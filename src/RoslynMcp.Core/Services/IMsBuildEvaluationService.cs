@@ -14,6 +14,14 @@ public interface IMsBuildEvaluationService
         string workspaceId, string projectName, string itemType, CancellationToken ct);
 
     /// <summary>
+    /// Evaluates the items of one exact loaded project. <paramref name="projectName"/> alone is ambiguous
+    /// when two projects share a name; <paramref name="projectFilePath"/> alone is ambiguous across the
+    /// target frameworks of a multi-targeted project.
+    /// </summary>
+    internal Task<MsBuildItemEvaluationDto> EvaluateItemsAsync(
+        string workspaceId, string projectName, string projectFilePath, string itemType, CancellationToken ct);
+
+    /// <summary>
     /// Returns the project's evaluated MSBuild properties, optionally restricted by a name filter.
     /// </summary>
     /// <param name="workspaceId">Workspace session identifier.</param>

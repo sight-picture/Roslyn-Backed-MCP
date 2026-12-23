@@ -71,7 +71,7 @@ public sealed class GateOperationDeadlineTests
             TestCoverageTools.RunTestCoverage(
                 Gate, Manager, Executor, Options,
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
-                WorkspaceId, projectName: null, progress: null, ct: CancellationToken.None);
+                msbuildEvaluation: null!, WorkspaceId, projectName: null, progress: null, ct: CancellationToken.None);
 
         public Task<string> BuildWorkspaceAsync() =>
             ValidationTools.BuildWorkspace(Gate, Service, WorkspaceId, progress: null, CancellationToken.None);

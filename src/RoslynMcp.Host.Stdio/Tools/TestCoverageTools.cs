@@ -29,13 +29,14 @@ public static class TestCoverageTools
         IGatedCommandExecutor commandExecutor,
         ValidationServiceOptions options,
         IUnexpectedExceptionReporter exceptionReporter,
+        IMsBuildEvaluationService msbuildEvaluation,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Optional: specific test project name")] string? projectName = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken ct = default)
     {
         return RunTestCoverageCore(
-            gate, workspace, commandExecutor, options, exceptionReporter, workspaceId, projectName,
+            gate, workspace, commandExecutor, options, exceptionReporter, msbuildEvaluation, workspaceId, projectName,
             progress, ct);
     }
 
@@ -55,6 +56,7 @@ public static class TestCoverageTools
         IGatedCommandExecutor commandExecutor,
         ValidationServiceOptions options,
         IUnexpectedExceptionReporter exceptionReporter,
+        IMsBuildEvaluationService msbuildEvaluation,
         string workspaceId,
         string? projectName,
         IProgress<ProgressNotificationValue>? progress = null,
@@ -69,7 +71,9 @@ public static class TestCoverageTools
         {
             ProgressHelper.Report(progress, 0, 1);
             var prepared = await gate.RunReadAsync(
-                workspaceId, c => PrepareCoverageRunAsync(workspace, workspaceId, projectName, c), ct).ConfigureAwait(false);
+                workspaceId,
+                c => PrepareCoverageRunAsync(workspace, msbuildEvaluation, workspaceId, projectName, c),
+                ct).ConfigureAwait(false);
 
             if (prepared.EarlyResult is { } earlyResult)
             {
@@ -143,13 +147,15 @@ public static class TestCoverageTools
     /// </summary>
     private static async Task<PreparedCoverageRun> PrepareCoverageRunAsync(
         IWorkspaceManager workspace,
+        IMsBuildEvaluationService msbuildEvaluation,
         string workspaceId,
         string? projectName,
         CancellationToken ct)
     {
         var status = await workspace.GetStatusAsync(workspaceId, ct).ConfigureAwait(false);
-        var loadedPath = status.LoadedPath ?? throw new InvalidOperationException("Workspace has no loaded path.");
-        var partition = TestCoverageCoordinator.PartitionTestProjectsByCoverlet(status, projectName);
+        var loadedPath = status.LoadedPath ?? throw InvalidOperationErrors.Internal("Workspace has no loaded path.");
+        var partition = await TestCoverageCoordinator.PartitionTestProjectsByCoverletAsync(
+            status, projectName, msbuildEvaluation, ct).ConfigureAwait(false);
         if (partition.WithCoverlet.Count == 0 && partition.WithoutCoverlet.Count > 0)
         {
             return new PreparedCoverageRun(
