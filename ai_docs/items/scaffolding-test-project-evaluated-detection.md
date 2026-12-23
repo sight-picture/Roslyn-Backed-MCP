@@ -1,6 +1,6 @@
 # scaffolding-test-project-evaluated-detection — Detect test projects and frameworks in ScaffoldingService from evaluated metadata
 
-**row:** `scaffolding-test-project-evaluated-detection` · **pri:** `Medium` · **size:** `S` · **verified:** `9b003261bd5856ff5bc227734d3a7a817df1f488`
+**row:** `scaffolding-test-project-evaluated-detection` · **pri:** `Medium` · **size:** `S` · **verified:** `9d94d4619ccf0bc6580748b80af60e50d7411298`
 
 ## Anchors
 
@@ -15,3 +15,7 @@
 ## Evidence
 
 - Observed in `src/RoslynMcp.Roslyn/Services/ScaffoldingService.cs:76-104,109-150` during `msbuild-evaluated-policy` planning: raw `.csproj` XML scan ignores `Directory.Build.props`, MSBuild conditions, and `TUnit`. Impact: P2, Reach: L1, Origin: pre-existing.
+
+## Notes
+
+2026-12-23 (base 9d94d461), operator ruling needed. Attempt: planned from source reading; nothing built. (1) ValidateIsTestProject accepts any authored PackageReference, including a Condition=false one; deciding from evaluated references turns today's success into a refusal, which is major under docs/release-policy.md (Rule 1 covers only incorrect results with the same shape and error categories). Recommend a dated exception. (2) TUnit support needs a new renderer and testFramework=tunit (today mstest|xunit|nunit|auto): recommend a separate feature row and dropping TUnit from this row's acceptance. Impact: P2, reach L1, origin pre-existing.
