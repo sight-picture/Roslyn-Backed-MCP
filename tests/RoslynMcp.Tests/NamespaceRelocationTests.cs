@@ -292,6 +292,28 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
                 CancellationToken.None));
     }
 
+    [TestMethod]
+    [DataRow("Taken.txt", DisplayName = "file on disk only")]
+    [DataRow("Taken.cs", DisplayName = "workspace document")]
+    public async Task Preview_Refuses_Occupied_Destination_With_Public_Message(string occupiedName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = workspace.GetPath("SampleLib", "Selected.cs");
+        var occupiedPath = workspace.GetPath("SampleLib", occupiedName);
+        const string occupant = "// occupied destination\n";
+        await File.WriteAllTextAsync(sourcePath, "namespace Old;\n\npublic class Selected { }\n", CancellationToken.None);
+        await File.WriteAllTextAsync(occupiedPath, occupant, CancellationToken.None);
+        var wsId = await workspace.LoadAsync(CancellationToken.None);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CreateService().PreviewChangeTypeNamespaceAsync(
+                wsId, "Selected", "Old", "New", occupiedPath, CancellationToken.None));
+
+        StringAssert.Contains(ex.Message, "Target file already exists");
+        Assert.IsFalse(ex.Message.Contains(workspace.RootPath, StringComparison.OrdinalIgnoreCase), ex.Message);
+        Assert.AreEqual(occupant, await File.ReadAllTextAsync(occupiedPath, CancellationToken.None));
+    }
+
     private const string EnumDeclaration = "public enum Selected { A, B }";
     private const string DelegateDeclaration = "public delegate int Selected(int x);";
 

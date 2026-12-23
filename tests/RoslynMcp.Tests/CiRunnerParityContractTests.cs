@@ -344,6 +344,11 @@ public sealed class CiRunnerParityContractTests
         // the commit (compiled test metadata plus the committed duration profile). A per-run
         // cross-leg input would let one late or failed leg fail its siblings
         // (ci-linux-calibration-sibling-wait-coupling).
+        // The two steps that reach the actionlint release-asset download carry GH_TOKEN to
+        // authenticate it; that reads no sibling job, and every other step stays banned.
+        var validateWithoutActionlintTokenSteps = validate
+            .Replace(GetNamedStepBlock(validate, "Lint GitHub Actions workflows"), string.Empty, StringComparison.Ordinal)
+            .Replace(GetNamedStepBlock(validate, "Verify release build (dispatch / schedule)"), string.Empty, StringComparison.Ordinal);
         foreach (var crossLegInput in new[]
         {
             "- name: Restore Linux calibration build inputs",
@@ -357,8 +362,9 @@ public sealed class CiRunnerParityContractTests
             "actions: read",
         })
         {
+            var haystack = crossLegInput == "GH_TOKEN" ? validateWithoutActionlintTokenSteps : validate;
             Assert.IsFalse(
-                validate.Contains(crossLegInput, StringComparison.Ordinal),
+                haystack.Contains(crossLegInput, StringComparison.Ordinal),
                 $"The validate matrix must not carry the cross-leg input '{crossLegInput}'.");
         }
 
@@ -752,7 +758,7 @@ public sealed class CiRunnerParityContractTests
             .Where(reference => reference.StartsWith("actions/setup-dotnet@", StringComparison.Ordinal))
             .ToArray();
 
-    private static string GetNamedStepBlock(string job, string stepName)
+    internal static string GetNamedStepBlock(string job, string stepName)
     {
         var lines = job.Split('\n');
         var header = $"      - name: {stepName}";

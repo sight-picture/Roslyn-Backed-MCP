@@ -100,20 +100,14 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         var sourceFilePath = sourceDocument.FilePath
             ?? throw new InvalidOperationException("Source document must have a file path on disk.");
         var resolvedDestinationPath = ResolveDestinationPath(sourceFilePath, newFilePath, sourceProject);
-        var isRelocating = !string.Equals(
+        var isRelocating = !FileSystemPath.Comparer.Equals(
             Path.GetFullPath(sourceFilePath),
-            Path.GetFullPath(resolvedDestinationPath),
-            StringComparison.OrdinalIgnoreCase);
+            Path.GetFullPath(resolvedDestinationPath));
 
-        if (isRelocating &&
-            solution.Projects.SelectMany(p => p.Documents)
-                .Any(d => d.FilePath is not null &&
-                          string.Equals(
-                              Path.GetFullPath(d.FilePath),
-                              Path.GetFullPath(resolvedDestinationPath),
-                              StringComparison.OrdinalIgnoreCase)))
+        if (isRelocating)
         {
-            throw new InvalidOperationException($"Target file already exists: {resolvedDestinationPath}");
+            DestinationFileCollision.ThrowIfOccupied(solution, resolvedDestinationPath,
+                "Target file already exists. Choose a different newFilePath and retry.");
         }
 
         var warnings = new List<string>();

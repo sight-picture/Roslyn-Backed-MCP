@@ -20,6 +20,8 @@ Resolution order:
   3. Download the pinned archive from the release URL, then the pinned GitHub API asset
      endpoint if that URL fails. Hash BEFORE extracting; fail closed on mismatch or if
      both endpoints fail. Neither endpoint permits an unpinned binary.
+     The API request authenticates with GH_TOKEN, else GITHUB_TOKEN, when one is set;
+     without a token it is anonymous. PowerShell drops the header on redirect.
 #>
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
@@ -279,7 +281,19 @@ else {
         $primaryError = $_.Exception.Message
         try {
             if ($FailApiDownloadForTest) { throw 'simulated API asset failure' }
-            Invoke-WebRequest -Uri $apiAssetUrl -Headers @{ Accept = 'application/octet-stream' } -OutFile $archivePath -UseBasicParsing
+            $apiHeaders = @{ Accept = 'application/octet-stream' }
+            # Anonymous API calls share a small per-IP rate limit that hosted runners exhaust.
+            $apiToken = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
+            if ($apiToken) {
+                $apiToken = $apiToken.Trim()
+                # An invalid header value is echoed in Invoke-WebRequest's error, so refuse it first.
+                if ($apiToken -cnotmatch '^[\x21-\x7E]+$') {
+                    throw 'the GH_TOKEN/GITHUB_TOKEN value is not a valid header value; it was not sent'
+                }
+                $apiHeaders['Authorization'] = "Bearer $apiToken"
+            }
+            # Never add -PreserveAuthorizationOnRedirect: the API redirects to another host.
+            Invoke-WebRequest -Uri $apiAssetUrl -Headers $apiHeaders -OutFile $archivePath -UseBasicParsing
             $archiveSourceUrl = $apiAssetUrl
         }
         catch {
