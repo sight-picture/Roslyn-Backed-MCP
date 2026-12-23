@@ -103,14 +103,15 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 loader.Release.SetResult();
                 await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => load.WaitAsync(TimeSpan.FromSeconds(120)));
                 await shutdown.WaitAsync(TimeSpan.FromSeconds(120));
-                Assert.AreEqual(0, watcher.WatchedIds.Count);
+                Assert.HasCount(1, watcher.WatchedIds);
+                CollectionAssert.AreEqual(watcher.WatchedIds, watcher.UnwatchedIds, "The unpublished load must release its watcher.");
                 Assert.AreEqual(0, manager.ListWorkspaces().Count);
             },
             () => loader.Release.TrySetResult());
     }
 
     [TestMethod]
-    public async Task LoadAsync_CloseCannotOvertakeWatcherRegistration()
+    public async Task LoadAsync_TeardownWaitsForWatcherRegistration()
     {
         using var watcher = new ScriptedWatcher { PauseWatch = true };
         var manager = CreateManager(watcher, cap: 1);
@@ -177,31 +178,27 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         await RunOwnedRegistrationAsync(
             async (owner, own) =>
             {
-                var load = manager.LoadAsync(_sampleSolutionPath, owner);
+                // Watch runs on the calling thread before the load first suspends, so a paused Watch
+                // would block this thread if the load were started here.
+                var load = Task.Run(() => manager.LoadAsync(_sampleSolutionPath, owner));
                 own(load);
                 onStart?.Invoke(load);
                 await wait(watcher.WatchEntered.Task, TimeSpan.FromSeconds(120));
 
                 var workspaceId = watcher.WatchedIds.Single();
-                var closeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var close = Task.Run(() =>
-                {
-                    closeStarted.SetResult();
-                    return manager.Close(workspaceId);
-                });
+                var close = Task.Run(() => manager.Close(workspaceId));
                 own(close);
-                onStart?.Invoke(close);
-                await wait(closeStarted.Task, TimeSpan.FromSeconds(30));
-                await Task.Delay(100);
-                Assert.IsFalse(close.IsCompleted, "Close must wait for watcher registration to finish.");
+                Assert.IsFalse(await close.WaitAsync(TimeSpan.FromSeconds(30)), "An unpublished workspace cannot be closed.");
+                var shutdown = manager.DisposeAsync().AsTask();
+                own(shutdown);
+                onStart?.Invoke(shutdown);
+                await wait(Task.Delay(100), TimeSpan.FromSeconds(30));
+                Assert.IsFalse(shutdown.IsCompleted, "Teardown must wait for the load that is registering its watcher.");
                 watcher.ReleaseWatch.SetResult();
-                await load.WaitAsync(TimeSpan.FromSeconds(120));
-                Assert.IsTrue(await close.WaitAsync(TimeSpan.FromSeconds(30)));
+                await Assert.ThrowsAsync<OperationCanceledException>(() => load.WaitAsync(TimeSpan.FromSeconds(120)));
+                await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
                 CollectionAssert.AreEqual(new[] { workspaceId }, watcher.UnwatchedIds);
                 Assert.AreEqual(0, manager.ListWorkspaces().Count);
-
-                var replacement = await manager.LoadAsync(_sampleSolutionPath, owner);
-                Assert.IsTrue(replacement.IsLoaded, "Close must return the slot exactly once.");
             },
             () =>
             {
@@ -282,7 +279,9 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 await wait(second, TimeSpan.FromSeconds(120));
                 Assert.AreEqual((await first).WorkspaceId, (await second).WorkspaceId);
                 Assert.AreEqual(1, manager.ListWorkspaces().Count);
-                Assert.AreEqual(1, watcher.WatchedIds.Count);
+                Assert.HasCount(2, watcher.WatchedIds);
+                Assert.HasCount(1, watcher.UnwatchedIds, "The losing load must release its watcher.");
+                Assert.AreNotEqual((await first).WorkspaceId, watcher.UnwatchedIds[0]);
             },
             static () => { },
             cancellationToken: safety);
@@ -334,7 +333,7 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         Assert.AreEqual(0, manager.ListWorkspaces().Count, "The failed session must not remain registered.");
         Assert.IsFalse(manager.ContainsWorkspace(failedId));
         CollectionAssert.AreEqual(new[] { failedId }, watcher.UnwatchedIds, "The failed id must be unwatched exactly once.");
-        CollectionAssert.AreEqual(new[] { failedId }, closed, "WorkspaceClosed must fire once for the failed id.");
+        Assert.IsEmpty(closed, "A workspace that was never published raises no WorkspaceClosed.");
 
         // Cap is 1: succeeds only if the failed load returned its slot and left no zombie to dedup against.
         var status = await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None);
@@ -424,6 +423,8 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 var log = logger.Entries.Single(e => e.Level == LogLevel.Error && e.Exception is AggregateException);
                 StringAssert.Contains(log.Message, "race-losing workspace");
                 Assert.IsInstanceOfType<NullReferenceException>(((AggregateException)log.Exception!).InnerExceptions.Single());
+                Assert.HasCount(1, watcher.UnwatchedIds, "The loser must release its watcher.");
+                Assert.AreNotEqual(statusA.WorkspaceId, watcher.UnwatchedIds[0]);
 
                 // Loser's slot was returned: cap 2 still admits another (distinct) session.
                 var third = await manager.LoadAsync(
@@ -788,6 +789,97 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         }
     }
 
+    /// <summary>
+    /// loadasync-watch-registered-after-initial-load: a change made while the initial load reads disk
+    /// leaves the new workspace stale. The preserved-write-time row goes red if a write-time based
+    /// clear is applied after the initial load.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LoadAsync_SourceChangedDuringInitialLoad_ReportsStale(bool preserveWriteTime)
+    {
+        var root = Path.Combine(TestTempRoot.Current, "load-watch-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "Entry.csproj");
+        var source = Path.Combine(root, "Entry.cs");
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>");
+            File.WriteAllText(source, "public class Entry { public const int Value = 1; }");
+            var originalWriteTime = DateTime.UtcNow.AddHours(-1);
+            File.SetLastWriteTimeUtc(source, originalWriteTime);
+            var factory = new RaisableWatcherFactory();
+            using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+            var loader = new MidLoadHookLoader
+            {
+                OnLoaded = () =>
+                {
+                    var tree = factory.Created.SingleOrDefault(created => created.IncludeSubdirectories);
+                    // Only the raised event counts: it is delivered after the write and its time settle.
+                    if (tree is not null) tree.EnableRaisingEvents = false;
+                    File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+                    if (preserveWriteTime) File.SetLastWriteTimeUtc(source, originalWriteTime);
+                    tree?.RaiseChanged("Entry.cs");
+                },
+            };
+            using var manager = CreateManager(watcher, cap: 1, loader: loader);
+
+            var status = await manager.LoadAsync(project, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale, "A change made during the initial load must be reported.");
+            Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task LoadAsync_LoaderThrows_ReleasesTheWatchersItStarted()
+    {
+        var factory = new RaisableWatcherFactory();
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+        var loader = new MidLoadHookLoader { OnLoaded = () => throw new InvalidOperationException("Simulated load failure") };
+        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => manager.LoadAsync(_sampleSolutionPath, CancellationToken.None));
+
+        Assert.IsNotEmpty(factory.Created, "The load must have been watched.");
+        foreach (var created in factory.Created)
+            Assert.AreEqual(1, created.DisposeCalls, $"{created.Path} must be disposed exactly once.");
+        Assert.AreEqual(0, watcher.SharedWatcherCountForTesting);
+    }
+
+    /// <summary>
+    /// file-watcher-error-event-unhandled: a reload restores lost watcher coverage before it reads
+    /// disk, so it ends fresh and later changes are still seen.
+    /// </summary>
+    [TestMethod]
+    public async Task ReloadAsync_AfterWatcherError_RearmsBeforeReadingAndEndsFresh()
+    {
+        var factory = new RaisableWatcherFactory();
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+        var loader = new MidLoadHookLoader();
+        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
+        var sampleRoot = Path.GetDirectoryName(_sampleSolutionPath)!;
+        factory.Tree(sampleRoot).RaiseError();
+        Assert.IsTrue(manager.GetStatus(id).IsStale, "Precondition: the error made the workspace stale.");
+        var treesDuringLoad = 0;
+        loader.OnLoaded = () => treesDuringLoad = factory.Created.Count(created => created.IncludeSubdirectories);
+
+        var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+        Assert.AreEqual(2, treesDuringLoad, "The replacement watcher must be in place while the reload reads disk.");
+        Assert.IsFalse(status.IsStale);
+        factory.LatestTree(sampleRoot).RaiseChanged("Added.cs");
+        Assert.IsTrue(manager.GetStatus(id).IsStale);
+    }
+
     private static string CreateOutOfRootFile(DateTime lastWriteUtc)
     {
         var path = Path.Combine(Path.GetTempPath(), $"rmcp-reload-{Guid.NewGuid():N}.cs");
@@ -839,6 +931,114 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         Assert.IsFalse(watcher.IsStale(id));
         Assert.IsFalse(status.IsStale);
         Assert.IsNull(watcher.GetStaleReason(id));
+    }
+
+    /// <summary>
+    /// A change whose events were dropped during a load leaves the workspace stale once the overflow
+    /// is reported, on the initial load and on a reload.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Load_ChangeDroppedDuringLoadThenOverflow_ReportsStale(bool duringReload)
+    {
+        await RunWithSmallProjectAsync(async (manager, factory, loader, project, source) =>
+        {
+            Action dropChangeAndOverflow = () =>
+            {
+                var tree = factory.Created.Last(created => created.IncludeSubdirectories);
+                tree.EnableRaisingEvents = false;
+                File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+                tree.RaiseOverflow();
+            };
+            if (!duringReload) loader.OnLoaded = dropChangeAndOverflow;
+            var status = await manager.LoadAsync(project, CancellationToken.None);
+            if (duringReload)
+            {
+                loader.OnLoaded = dropChangeAndOverflow;
+                status = await manager.ReloadAsync(status.WorkspaceId, CancellationToken.None);
+            }
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale);
+            Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
+        });
+    }
+
+    /// <summary>
+    /// An overflow while a reload reads an edit must not refuse that reload's clear, and the reload's
+    /// content must become the baseline; either failure repeats reloads for as long as churn lasts.
+    /// </summary>
+    [TestMethod]
+    public async Task ReloadAsync_OverflowWhileAbsorbingAnEdit_EndsFreshAndStaysFresh()
+    {
+        await RunWithSmallProjectAsync(async (manager, factory, loader, project, source) =>
+        {
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            var tree = factory.Created.Single(created => created.IncludeSubdirectories);
+            tree.EnableRaisingEvents = false;
+            File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+            tree.RaiseChanged("Entry.cs");
+            loader.OnLoaded = () => factory.Created.Last(created => created.IncludeSubdirectories).RaiseOverflow();
+
+            var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsFalse(status.IsStale, "The reload read the edit.");
+            factory.Created.Last(created => created.IncludeSubdirectories).RaiseOverflow();
+            Assert.IsFalse(manager.GetStatus(id).IsStale, "Nothing changed since the reload.");
+        });
+    }
+
+    /// <summary>
+    /// The reload's load-start instant is taken after the baseline capture: a mark made while the
+    /// capture waits for an overflow comparison is covered by the load, a mark made during the load
+    /// is not.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReloadAsync_TakesLoadStartAfterBaselineCapture(bool markDuringLoad)
+    {
+        using var watcher = new ScriptedWatcher();
+        var loader = new MidLoadHookLoader();
+        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
+        Action mark = () =>
+        {
+            watcher.MarkStale(id, StaleReasons.ExternalEdit);
+            var markedAt = DateTime.UtcNow;
+            while (DateTime.UtcNow <= markedAt) Thread.SpinWait(100);
+        };
+        if (markDuringLoad) loader.OnLoaded = mark;
+        else watcher.AfterCaptureBaseline = _ => mark();
+
+        var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+        Assert.AreEqual(markDuringLoad, status.IsStale);
+    }
+
+    private static async Task RunWithSmallProjectAsync(
+        Func<WorkspaceManager, RaisableWatcherFactory, MidLoadHookLoader, string, string, Task> body)
+    {
+        var root = Path.Combine(TestTempRoot.Current, "load-overflow-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "Entry.csproj");
+        var source = Path.Combine(root, "Entry.cs");
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>");
+            File.WriteAllText(source, "public class Entry { public const int Value = 1; }");
+            var factory = new RaisableWatcherFactory();
+            using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+            var loader = new MidLoadHookLoader();
+            using var manager = CreateManager(watcher, cap: 1, loader: loader);
+            await body(manager, factory, loader, project, source);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+        }
     }
 
     /// <summary>Real load, then runs a test-supplied hook while the reload is still inside the loader.</summary>
@@ -975,6 +1175,13 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         public TaskCompletionSource ReleaseWatch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> WatchedIds { get; } = [];
         public List<string> UnwatchedIds { get; } = [];
+        public Action<string>? AfterCaptureBaseline { get; set; }
+
+        public void CaptureBaseline(string workspaceId)
+        {
+            _inner.CaptureBaseline(workspaceId);
+            AfterCaptureBaseline?.Invoke(workspaceId);
+        }
 
         public void Watch(string workspaceId, string workspacePath)
         {

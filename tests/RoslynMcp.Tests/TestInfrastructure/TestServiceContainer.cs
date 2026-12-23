@@ -312,6 +312,8 @@ public sealed class TestServiceContainerTests
 
         public void Watch(string workspaceId, string workspacePath) { }
 
+        public void CaptureBaseline(string workspaceId) { }
+
         public void Unwatch(string workspaceId) { }
 
         public bool IsStale(string workspaceId) => false;

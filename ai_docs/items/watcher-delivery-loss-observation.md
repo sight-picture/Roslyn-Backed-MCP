@@ -1,6 +1,6 @@
 # watcher-delivery-loss-observation — Treat lost watcher delivery as unknown freshness
 
-**row:** `watcher-delivery-loss-observation` · **pri:** `Medium` · **size:** `S` · **deps:** `file-watcher-error-event-unhandled`
+**row:** `watcher-delivery-loss-observation` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 

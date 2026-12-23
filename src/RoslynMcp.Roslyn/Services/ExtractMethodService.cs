@@ -263,7 +263,11 @@ public sealed class ExtractMethodService : IExtractMethodService
         return (enclosingMember, statementsInSelection, parentBlock);
     }
 
-    private static (List<(string Name, ITypeSymbol? Type)> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
+    /// <summary>A parameter of the extracted method; <see cref="Modifier"/> is absent for a by-value one.</summary>
+    private sealed record ExtractedParameter(
+        string Name, ITypeSymbol? Type, SyntaxToken Modifier = default, bool SuppressNullArgument = false);
+
+    private static (List<ExtractedParameter> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
         AnalyzeFlowAndInferSignature(
             SemanticModel semanticModel,
             List<StatementSyntax> statementsInSelection,
@@ -385,13 +389,47 @@ public sealed class ExtractMethodService : IExtractMethodService
         var carried = dataFlow.DataFlowsIn.Where(IsCapturableVariable).Concat(outputs)
             .ToHashSet(SymbolEqualityComparer.Default);
 
-        return (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic);
+        // A copy of a ref or out parameter loses writes through it and misses later changes to its storage, so the
+        // new method receives the reference itself and does not return it. This follows the output checks above,
+        // which keep deciding on every output.
+        var signature = parameters.Select(p => new ExtractedParameter(p.Name, p.Type)).ToList();
+        var byReference = dataFlow.DataFlowsIn.Concat(outputs)
+            .OfType<IParameterSymbol>()
+            .Where(parameter => parameter.RefKind is RefKind.Ref or RefKind.Out)
+            .Distinct<IParameterSymbol>(SymbolEqualityComparer.Default);
+        foreach (var parameter in byReference)
+        {
+            // `out` only where the new method assigns it on every path and never reads the incoming value.
+            var isOut = parameter.RefKind == RefKind.Out
+                && !dataFlow.DataFlowsIn.Contains(parameter, SymbolEqualityComparer.Default)
+                && dataFlow.AlwaysAssigned.Contains(parameter, SymbolEqualityComparer.Default);
+            var modifier = SyntaxFactory.Token(isOut ? SyntaxKind.OutKeyword : SyntaxKind.RefKeyword);
+            var index = signature.FindIndex(p => p.Name == parameter.Name);
+            if (index < 0)
+            {
+                signature.Add(new ExtractedParameter(parameter.Name, parameter.Type, modifier));
+            }
+            else if (parameter.NullableAnnotation == NullableAnnotation.NotAnnotated
+                && signature[index].Type?.NullableAnnotation == NullableAnnotation.Annotated)
+            {
+                // A reference must match nullability both ways, so it cannot be widened like a value: keep the
+                // declared type and suppress the maybe-null state on the argument.
+                signature[index] = new ExtractedParameter(parameter.Name, parameter.Type, modifier, SuppressNullArgument: true);
+            }
+            else
+            {
+                signature[index] = signature[index] with { Modifier = modifier };
+            }
+            flowsOut.RemoveAll(output => output.Name == parameter.Name);
+        }
+
+        return (signature, flowsOut, carried, variablesDeclaredInRegion, isStatic);
     }
 
     private static (MethodDeclarationSyntax NewMethod, StatementSyntax CallStatement)
         BuildMethodAndCallSite(
             string methodName,
-            List<(string Name, ITypeSymbol? Type)> parameters,
+            List<ExtractedParameter> parameters,
             List<(string Name, ITypeSymbol? Type)> flowsOut,
             HashSet<string> variablesDeclaredInRegion,
             bool isStatic,
@@ -419,6 +457,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             SyntaxFactory.SeparatedList(
                 parameters.Select(p =>
                     SyntaxFactory.Parameter(SyntaxFactory.Identifier(p.Name))
+                        .WithModifiers(p.Modifier.IsKind(SyntaxKind.None) ? default : SyntaxFactory.TokenList(p.Modifier))
                         .WithType(SyntaxFactory.ParseTypeName(
                             p.Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))))));
 
@@ -483,7 +522,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         var arguments = SyntaxFactory.ArgumentList(
             SyntaxFactory.SeparatedList(
                 parameters.Select(p =>
-                    SyntaxFactory.Argument(SyntaxFactory.IdentifierName(p.Name)))));
+                {
+                    ExpressionSyntax value = SyntaxFactory.IdentifierName(p.Name);
+                    if (p.SuppressNullArgument)
+                        value = SyntaxFactory.PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value);
+                    return SyntaxFactory.Argument(value).WithRefKindKeyword(p.Modifier);
+                })));
 
         ExpressionSyntax callExpression = SyntaxFactory.InvocationExpression(
             SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(methodName)), arguments);

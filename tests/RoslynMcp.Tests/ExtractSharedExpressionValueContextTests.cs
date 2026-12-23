@@ -1,10 +1,10 @@
-using System.Runtime.Loader;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using static RoslynMcp.Tests.Helpers.CompiledFixtureRunner;
 
 namespace RoslynMcp.Tests;
 
@@ -621,35 +621,5 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
         var document = solution.Projects.SelectMany(project => project.Documents)
             .Single(document => string.Equals(document.FilePath, path, StringComparison.OrdinalIgnoreCase));
         return (await document.GetTextAsync()).ToString();
-    }
-
-    private static async Task<Compilation> GetCleanCompilationAsync(Solution solution)
-    {
-        var compilation = await solution.Projects.Single(project => project.Name == "SampleLib").GetCompilationAsync();
-        Assert.IsNotNull(compilation);
-        var errors = compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.AreEqual(0, errors.Length, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-        return compilation;
-    }
-
-    /// <summary>Compiles the solution's SampleLib (it must be error free), emits it and calls <c>typeName.Run()</c>.</summary>
-    private static async Task<int> RunAsync(Solution solution, string typeName)
-    {
-        var compilation = await GetCleanCompilationAsync(solution);
-        using var stream = new MemoryStream();
-        var emit = compilation.Emit(stream);
-        Assert.IsTrue(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
-        stream.Position = 0;
-        var context = new AssemblyLoadContext(nameof(ExtractSharedExpressionValueContextTests), isCollectible: true);
-        try
-        {
-            var method = context.LoadFromStream(stream).GetType(typeName)?.GetMethod("Run");
-            Assert.IsNotNull(method, typeName);
-            return (int)method.Invoke(null, null)!;
-        }
-        finally
-        {
-            context.Unload();
-        }
     }
 }

@@ -49,6 +49,14 @@ internal sealed class RaisableWatcherFactory
     public RaisableWatcher Shared(string directory) =>
         Created.Single(w => !w.IncludeSubdirectories && PathEquals(w.Path, directory));
 
+    /// <summary>The newest tree watcher on a directory that has been rearmed.</summary>
+    public RaisableWatcher LatestTree(string rootDirectory) =>
+        Created.Last(w => w.IncludeSubdirectories && PathEquals(w.Path, rootDirectory));
+
+    /// <summary>The newest shared watcher on a directory that has been rearmed.</summary>
+    public RaisableWatcher LatestShared(string directory) =>
+        Created.Last(w => !w.IncludeSubdirectories && PathEquals(w.Path, directory));
+
     private static bool PathEquals(string left, string right) =>
         string.Equals(Path.TrimEndingDirectorySeparator(left), Path.TrimEndingDirectorySeparator(right),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
@@ -66,6 +74,12 @@ internal sealed class RaisableWatcherFactory
                 Interlocked.Increment(ref _disposeCalls);
             base.Dispose(disposing);
         }
+
+        /// <summary>A failure that leaves the watcher unusable.</summary>
+        public void RaiseError() => OnError(new ErrorEventArgs(new IOException("watcher failed")));
+
+        /// <summary>A dropped-events report from a watcher that may still be usable.</summary>
+        public void RaiseOverflow() => OnError(new ErrorEventArgs(new InternalBufferOverflowException()));
 
         public void RaiseCreated(string relativeName) =>
             OnCreated(new FileSystemEventArgs(WatcherChangeTypes.Created, Path, relativeName));
