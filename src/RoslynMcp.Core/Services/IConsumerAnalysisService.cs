@@ -10,7 +10,7 @@ public interface IConsumerAnalysisService
 {
     /// <summary>
     /// Finds all types that consume (depend on) the type identified by <paramref name="locator"/>,
-    /// classified by dependency kind (Constructor, Field, Parameter, BaseType, LocalVariable).
+    /// classified by dependency kind (Constructor, Field, Parameter, BaseType, LocalVariable, DIRegistration, among others).
     /// </summary>
     /// <param name="projectFilter">
     /// Optional case-sensitive set of <c>Project.Name</c> values used to scope the reference

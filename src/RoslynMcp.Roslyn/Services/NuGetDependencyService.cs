@@ -46,6 +46,10 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
     private const int MaxVulnCacheEntriesPerWorkspace = 4;
 
+    // VulnerabilityScanPlan.LockfileHash when the package inputs could not be hashed: nothing can
+    // show a cached result is current, so the scan neither reads nor writes the cache.
+    private const string UncacheableLockfileHash = "";
+
     /// <summary>Test seam: number of workspaces with a vulnerability-cache bucket. Production code must not read it.</summary>
     internal int CachedWorkspaceCount => _vulnCache.Count;
 
@@ -335,7 +339,8 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         // so external edits to Directory.Packages.props or packages.lock.json invalidate
         // cleanly even if the workspace version didn't tick.
         var version = _workspace.GetCurrentVersion(workspaceId);
-        var lockfileHash = ComputeLockfileHash(status.LoadedPath, projectFilter);
+        var lockfileHash = ComputeLockfileHash(status.LoadedPath, status.Projects.Select(project => project.FilePath))
+            ?? UncacheableLockfileHash;
         var projectFilterKey = projectFilter ?? "<all>";
         var cacheKey = new VulnCacheKey(projectFilterKey, includeTransitive, lockfileHash);
 
@@ -356,7 +361,11 @@ public sealed class NuGetDependencyService : INuGetDependencyService
                 : new VulnCacheEntry(version, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>());
         }
 
-        entry.ByKey.TryGetValue(cacheKey, out var cached);
+        NuGetVulnerabilityScanResultDto? cached = null;
+        if (lockfileHash != UncacheableLockfileHash)
+        {
+            entry.ByKey.TryGetValue(cacheKey, out cached);
+        }
 
         var args = new List<string> { "list", targetPath, "package", "--vulnerable", "--format", "json" };
         if (includeTransitive)
@@ -418,6 +427,8 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// </summary>
     private void StoreIfWorkspaceUnchanged(VulnerabilityScanPlan plan, NuGetVulnerabilityScanResultDto result)
     {
+        if (plan.LockfileHash == UncacheableLockfileHash) return;
+
         try
         {
             if (_workspace.GetCurrentVersion(plan.WorkspaceId) != plan.WorkspaceVersion)
@@ -445,34 +456,61 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     }
 
     /// <summary>
-    /// Hashes the lockfile-equivalent inputs (Directory.Packages.props and per-project
-    /// packages.lock.json) so cache entries invalidate when package references change without
-    /// a workspace version bump. Conservative — when the relevant files don't exist or can't
-    /// be read, returns <c>&lt;unknown&gt;</c> which still keys the cache (just less precisely).
+    /// Hashes the lockfile-equivalent inputs of the loaded file and every loaded project so cache
+    /// entries invalidate when package references change without a workspace version bump: every
+    /// <c>Directory.Packages.props</c> on each directory's ancestor chain (MSBuild takes the nearest
+    /// one, which may import those above it), each project's NuGet lock file, and every
+    /// <c>packages.lock.json</c> under the loaded directory (F# and failed-load projects are not in
+    /// <paramref name="projectPaths"/> but <c>dotnet list</c> still scans them). Deliberately not
+    /// narrowed by a project filter: a filtered project's transitive graph depends on the projects it
+    /// references, so over-invalidating costs one rescan while under-invalidating serves stale results.
+    /// Absent inputs are a normal, cacheable set. Returns <see langword="null"/> only when the inputs
+    /// that are there cannot be enumerated or read.
     /// </summary>
-    private static string ComputeLockfileHash(string solutionOrProjectPath, string? projectFilter)
+    private static string? ComputeLockfileHash(string solutionOrProjectPath, IEnumerable<string> projectPaths)
     {
         try
         {
             var rootDir = Path.GetDirectoryName(solutionOrProjectPath);
             if (string.IsNullOrEmpty(rootDir)) return "<unknown>";
 
-            var inputs = new List<string>();
-
-            // Directory.Packages.props (CPM) — solution-level
-            var packagesProps = Path.Combine(rootDir, "Directory.Packages.props");
-            if (File.Exists(packagesProps))
+            var directories = new HashSet<string>(StringComparer.Ordinal) { rootDir };
+            string[] lockFiles;
+            try
             {
-                inputs.Add(File.ReadAllText(packagesProps));
+                lockFiles = Directory.GetFiles(rootDir, "packages.lock.json", SearchOption.AllDirectories);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                lockFiles = []; // No directory, so no lock files under it.
             }
 
-            // Per-project packages.lock.json files. For project filter, narrow to that subtree;
-            // otherwise scan the solution root for all lock files.
-            var lockFileSearchRoot = string.IsNullOrWhiteSpace(projectFilter) ? rootDir : rootDir;
-            foreach (var lockFile in Directory.EnumerateFiles(lockFileSearchRoot, "packages.lock.json", SearchOption.AllDirectories))
+            var candidates = new SortedSet<string>(lockFiles, StringComparer.Ordinal);
+            foreach (var projectPath in projectPaths)
             {
-                inputs.Add(lockFile);
-                inputs.Add(File.ReadAllText(lockFile));
+                var projectDir = Path.GetDirectoryName(projectPath);
+                if (string.IsNullOrEmpty(projectDir)) continue;
+
+                directories.Add(projectDir);
+                // NuGet's lock file name when several projects share one directory.
+                var projectName = Path.GetFileNameWithoutExtension(projectPath).Replace(' ', '_');
+                candidates.Add(Path.Combine(projectDir, $"packages.{projectName}.lock.json"));
+            }
+
+            foreach (var directory in directories)
+            {
+                candidates.Add(Path.Combine(directory, "packages.lock.json"));
+                for (var current = directory; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+                {
+                    candidates.Add(Path.Combine(current, "Directory.Packages.props"));
+                }
+            }
+
+            var inputs = new List<string>();
+            foreach (var file in candidates.Where(File.Exists))
+            {
+                inputs.Add(file);
+                inputs.Add(File.ReadAllText(file));
             }
 
             if (inputs.Count == 0) return "<no-lockfiles>";
@@ -482,7 +520,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return "<unreadable>";
+            return null;
         }
     }
 }

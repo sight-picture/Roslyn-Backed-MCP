@@ -167,11 +167,7 @@ public sealed class ConsumerAnalysisService : IConsumerAnalysisService
         if (parent is null) return nameof(TypeUsageClassification.Other);
 
         // services.AddSingleton<IFoo, Foo>() — type appears inside generic argument list
-        if (parent is TypeArgumentListSyntax typeArgs &&
-            typeArgs.Parent is InvocationExpressionSyntax inv &&
-            inv.Expression is MemberAccessExpressionSyntax ma &&
-            ma.Name.Identifier.Text is "AddSingleton" or "AddScoped" or "AddTransient" or "AddHostedService"
-                or "AddKeyedSingleton" or "AddKeyedScoped" or "AddKeyedTransient")
+        if (parent is TypeArgumentListSyntax { Parent: GenericNameSyntax generic } && IsDiRegistrationName(generic))
             return nameof(TypeUsageClassification.DIRegistration);
 
         // StaticClass.Method(...) — the type name appears as the left-hand side of a member access.
@@ -214,5 +210,19 @@ public sealed class ConsumerAnalysisService : IConsumerAnalysisService
             return nameof(TypeUsageClassification.GenericArgument);
 
         return nameof(TypeUsageClassification.Other);
+    }
+
+    // True when the generic name is the invoked method of a registration call: `x.M<T>()`,
+    // `x?.M<T>()` or a bare `M<T>(x)`. Matched by name only; the receiver is not checked.
+    private static bool IsDiRegistrationName(GenericNameSyntax generic)
+    {
+        var invocation = generic.Parent as InvocationExpressionSyntax
+            ?? generic.Parent?.Parent as InvocationExpressionSyntax;
+        if (invocation is null || DiRegistrationBinding.ExtractInvokedGenericName(invocation) != generic)
+            return false;
+
+        var name = generic.Identifier.ValueText;
+        // AddHostedService stays out of the shared set, which also drives interface-wire rewriting.
+        return DiRegistrationBinding.IsInterfaceWireSupportedMethod(name) || name == "AddHostedService";
     }
 }

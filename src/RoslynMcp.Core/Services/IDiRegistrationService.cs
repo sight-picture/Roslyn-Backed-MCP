@@ -35,7 +35,7 @@ public interface IDiRegistrationService
 
     /// <summary>
     /// di-lifetime-mismatch-detection: extended scan that returns the same flat registration
-    /// list plus a per-service-type override chain. Computed only when the caller opts in via
+    /// list plus override chains per service type and key. Computed only when the caller opts in via
     /// the <c>showLifetimeOverrides</c> tool parameter — the default scan path skips the chain
     /// projection so payload shape stays stable.
     /// </summary>

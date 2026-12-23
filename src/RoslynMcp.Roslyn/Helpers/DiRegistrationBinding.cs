@@ -284,7 +284,7 @@ internal static class DiRegistrationBinding
         return identity.ToString();
     }
 
-    private static GenericNameSyntax? ExtractInvokedGenericName(InvocationExpressionSyntax invocation) =>
+    internal static GenericNameSyntax? ExtractInvokedGenericName(InvocationExpressionSyntax invocation) =>
         invocation.Expression switch
         {
             MemberAccessExpressionSyntax { Name: GenericNameSyntax generic } => generic,
@@ -293,7 +293,7 @@ internal static class DiRegistrationBinding
             _ => null,
         };
 
-    private static bool IsInterfaceWireSupportedMethod(string methodName) => methodName is
+    internal static bool IsInterfaceWireSupportedMethod(string methodName) => methodName is
         "AddSingleton" or "AddScoped" or "AddTransient" or
         "AddKeyedSingleton" or "AddKeyedScoped" or "AddKeyedTransient" or
         "TryAddSingleton" or "TryAddScoped" or "TryAddTransient" or
