@@ -25,3 +25,7 @@ Read both files in the PR #1273 diff: the rooted-entry and empty-entry checks in
 ## Context
 
 Three code-quality findings from PR #1273 (`parameter-object-dto-output-boundary-validation`) — one medium duplication, two low anti-patterns. All advisory; none blocked that PR. The fail-open collision guard is the one with real teeth: a guard that degrades to "allowed" on a null compilation defeats the collision refusal the initiative added.
+
+## Notes
+
+2026-12-23: acceptance bullet 4 (one path-comparison policy for the document and on-disk collision guards) delivered by PR 2409 via DestinationFileCollision. Bullet 3 still open: EnforceDtoDestinationIsFreeAsync keeps compilation?.Assembly..., now near ParameterObjectService.cs:1302; the listed line anchors have drifted.
