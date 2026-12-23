@@ -518,6 +518,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
         internal int DisposeCount;
         internal int UnwatchCalls;
         public void Watch(string id, string path) => _inner.Watch(id, path);
+        public void CaptureBaseline(string id) => _inner.CaptureBaseline(id);
         public void Unwatch(string id)
         {
             Interlocked.Increment(ref UnwatchCalls);
