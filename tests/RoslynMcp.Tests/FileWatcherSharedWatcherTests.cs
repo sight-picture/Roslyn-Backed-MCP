@@ -622,6 +622,9 @@ public sealed class FileWatcherSharedWatcherTests
             File.WriteAllText(a.Solution, "<Solution />");
             File.WriteAllText(b.Solution, "<Solution />");
             File.WriteAllText(source, "class Real { }");
+            var linkTarget = Directory.CreateDirectory(Path.Combine(parent, "linked-target")).FullName;
+            var link = Path.Combine(a.Root, "linked");
+            WorkspaceForkGraphReplayTests.CreateLink(link, linkTarget);
             watcher.CaptureBaseline(a.Id);
             watcher.CaptureBaseline(b.Id);
             var overflowed = sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root);
@@ -631,8 +634,10 @@ public sealed class FileWatcherSharedWatcherTests
                 File.WriteAllText(Path.Combine(directory, "Churn.cs"), "class Churn { }");
             }
             File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours(-1));
+            File.WriteAllText(Path.Combine(linkTarget, "Linked.cs"), "class Linked { }");
 
             overflowed.RaiseOverflow();
+            Directory.Delete(link);
 
             Assert.IsFalse(watcher.IsStale(a.Id));
             Assert.IsFalse(watcher.IsStale(b.Id));
@@ -653,6 +658,7 @@ public sealed class FileWatcherSharedWatcherTests
     [DataRow("deleted-props")]
     [DataRow("ancestor-editorconfig")]
     [DataRow("deleted-solution")]
+    [DataRow("unreadable-file")]
     public void OverflowAfterDroppedChange_IsStale(string change)
     {
         var factory = new RaisableWatcherFactory();
@@ -674,6 +680,7 @@ public sealed class FileWatcherSharedWatcherTests
             watcher.WorkspaceRootMissing += removed.Add;
             watcher.CaptureBaseline(a.Id);
             var overflowed = change == "ancestor-editorconfig" ? factory.Shared(parent) : factory.Tree(a.Root);
+            FileStream? held = null;
             switch (change)
             {
                 case "rewrite-preserving-write-time":
@@ -688,10 +695,12 @@ public sealed class FileWatcherSharedWatcherTests
                 case "deleted-props": File.Delete(props); break;
                 case "ancestor-editorconfig": File.WriteAllText(config, "root = false"); break;
                 case "deleted-solution": File.Delete(a.Solution); break;
+                case "unreadable-file": held = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.None); break;
             }
 
             var beforeOverflow = DateTime.UtcNow;
             overflowed.RaiseOverflow();
+            held?.Dispose();
 
             Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
             Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, beforeOverflow));
@@ -702,17 +711,26 @@ public sealed class FileWatcherSharedWatcherTests
 
     /// <summary>Without a comparison the overflow counts as lost coverage, which only a rearm lifts.</summary>
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void OverflowThatCannotBeVerified_CountsAsLostCoverage(bool rearmFails)
+    [DataRow("no-baseline")]
+    [DataRow("baseline-unreadable")]
+    [DataRow("rearm-fails")]
+    public void OverflowThatCannotBeVerified_CountsAsLostCoverage(string cause)
     {
         string? failingDirectory = null;
         var factory = new RaisableWatcherFactory((_, directory) =>
             directory == failingDirectory ? new IOException("watch limit reached") : null);
         WithTwoWorkspaces(factory, (watcher, _, a, _) =>
         {
+            Quiet(factory);
+            if (cause == "baseline-unreadable")
+            {
+                Directory.Delete(a.Root);
+                watcher.CaptureBaseline(a.Id);
+                Directory.CreateDirectory(a.Root);
+            }
+
             File.WriteAllText(a.Solution, "<Solution />");
-            if (rearmFails)
+            if (cause == "rearm-fails")
             {
                 watcher.CaptureBaseline(a.Id);
                 failingDirectory = a.Root;
