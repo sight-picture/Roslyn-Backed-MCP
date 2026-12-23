@@ -1025,6 +1025,34 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         await AssertExtractionRefusedAsync(source, firstLine, lastLine, expectedGuidance);
     }
 
+    [TestMethod]
+    [DataRow("public struct Probe", "public readonly void Run()", "private readonly void Extracted()")]
+    [DataRow("public readonly struct Probe", "public void Run()", "private void Extracted()")]
+    public async Task ExtractMethod_ReadOnlyStructMember_ExtractsAndCompiles(
+        string typeHeader, string methodHeader, string expectedSignature)
+    {
+        // Break it guards: a mutable method called from a readonly member copies `this` (CS8656), which the
+        // compile gate refuses. A readonly struct already makes every member readonly.
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            typeHeader,
+            "{",
+            "    " + methodHeader,
+            "    {",
+            "        System.Console.WriteLine(1);",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 7, endColumn: 9 + "System.Console.WriteLine(1);".Length, "Extracted");
+
+        StringAssert.Contains(diff, expectedSignature, $"Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+        Assert.IsFalse(compileResult.Diagnostics?.Any(d => d.Id == "CS8656") ?? false, diff);
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 

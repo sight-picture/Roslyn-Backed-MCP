@@ -92,9 +92,11 @@ public sealed class ExtractMethodService : IExtractMethodService
         var returnValueAnnotation = new SyntaxAnnotation();
         var extractedMethodAnnotation = new SyntaxAnnotation();
         var callSiteAnnotation = new SyntaxAnnotation();
+        // A struct method that promises not to mutate `this` can only call a method that promises the same.
+        var isReadOnly = enclosingMember.Modifiers.Any(SyntaxKind.ReadOnlyKeyword);
         var (newMethod, callStatement) =
             BuildMethodAndCallSite(methodName, parameters, flowsOut, variablesDeclaredInRegion, isStatic,
-                isAsync, semanticModel, enclosingMember.SpanStart,
+                isReadOnly, isAsync, semanticModel, enclosingMember.SpanStart,
                 movedStatements, returnValueAnnotation, extractedMethodAnnotation, callSiteAnnotation);
 
         var newRoot = ReplaceStatementsAndInsertMethod(
@@ -393,6 +395,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             List<(string Name, ITypeSymbol? Type)> flowsOut,
             HashSet<string> variablesDeclaredInRegion,
             bool isStatic,
+            bool isReadOnly,
             bool isAsync,
             SemanticModel semanticModel,
             int returnTypePosition,
@@ -463,6 +466,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         var modifiers = new List<SyntaxToken> { accessModifier };
         if (isStatic)
             modifiers.Add(SyntaxFactory.Token(SyntaxKind.StaticKeyword));
+        if (isReadOnly)
+            modifiers.Add(SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword));
         if (isAsync)
             modifiers.Add(SyntaxFactory.Token(SyntaxKind.AsyncKeyword));
 
