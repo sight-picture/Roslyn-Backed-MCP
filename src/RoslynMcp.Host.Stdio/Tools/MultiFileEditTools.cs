@@ -24,8 +24,8 @@ public static class MultiFileEditTools
     /// <remarks>
     /// If a file validation or apply fails partway through, <c>revert_last_apply</c> restores the
     /// pre-call state for any files already written. When <c>verify</c> is true, <c>compile_check</c>
-    /// runs ONCE after the batch completes — scoped to the single owning project when the batch is
-    /// single-project, or to the full solution when it spans several — and the new-error set is
+    /// runs ONCE after the batch completes — on one project when the batch can affect only that one,
+    /// else on the full solution (several owners, linked sharers or dependents) — and the new-error set is
     /// attached as Verification (pre-existing errors are filtered out). When
     /// <c>autoRevertOnError</c> is true AND new errors appeared, the whole batch is rolled back
     /// through that single batch-level undo snapshot.
@@ -42,7 +42,7 @@ public static class MultiFileEditTools
         [Description("Array of file edits. Each has filePath (string) and edits (array of TextEditDto with startLine, startColumn, endLine, endColumn, newText)")] FileEditsDto[] fileEdits,
         CancellationToken ct = default,
         [Description("When false (default), each C# file is parsed after edits; parser errors block that file's apply.")] bool skipSyntaxCheck = false,
-        [Description("When true, run compile_check once after the batch completes (scoped to the single owning project when possible) and attach the result under Verification. Pre-existing errors are filtered out, so only NEW errors appear in the outcome. Default false.")] bool verify = false,
+        [Description("When true, run compile_check once after the batch completes (one project if only it is affected, else the whole solution) and attach the result under Verification. Pre-existing errors are filtered out, so only NEW errors appear in the outcome. Default false.")] bool verify = false,
         [Description("When true AND verify surfaces new compile errors, automatically revert the entire batch through the single-slot undo path this call populated. Ignored when verify is false. Default false.")] bool autoRevertOnError = false)
     {
         return gate.RunWriteAsync(workspaceId, async c =>

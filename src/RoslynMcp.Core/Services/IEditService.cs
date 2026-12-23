@@ -18,8 +18,10 @@ public interface IEditService
     /// <param name="ct">Cancellation token.</param>
     /// <param name="skipSyntaxCheck">When <c>false</c> (default), <c>.cs</c> files are parsed after edits; parser errors block apply. Set <c>true</c> for intentional non-compilable intermediate states.</param>
     /// <param name="verify">
-    /// When <c>true</c>, run <c>compile_check</c> scoped to the owning project of
-    /// <paramref name="filePath"/> after the edit is persisted. The new-error set
+    /// When <c>true</c>, run <c>compile_check</c> after the edit is persisted. It covers
+    /// the projects owning <paramref name="filePath"/>, linked sharers included, and their
+    /// transitive dependents: scoped to one project when that is exactly one, otherwise
+    /// the whole solution. The new-error set
     /// is attached to <see cref="TextEditResultDto.Verification"/>. Pre-existing
     /// errors unrelated to the edit are filtered out via a pre-vs-post identity
     /// diff (id+file+line — see <c>DiagnosticIdentitySet</c>), so a repo that
@@ -71,8 +73,10 @@ public interface IEditService
     /// <param name="ct">Cancellation token.</param>
     /// <param name="skipSyntaxCheck">When <c>false</c> (default), each <c>.cs</c> file is parsed after edits; parser errors block that file's apply.</param>
     /// <param name="verify">
-    /// When <c>true</c>, run <c>compile_check</c> ONCE after the full batch completes,
-    /// scoped to the union of owning projects for the edited files. The new-error set
+    /// When <c>true</c>, run <c>compile_check</c> ONCE after the full batch completes.
+    /// It covers the projects owning the edited files, linked sharers included, and their
+    /// transitive dependents: scoped to one project when that is exactly one, otherwise
+    /// the whole solution. The new-error set
     /// is attached to <see cref="MultiFileEditResultDto.Verification"/>.
     /// </param>
     /// <param name="autoRevertOnError">
