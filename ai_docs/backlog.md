@@ -258,6 +258,7 @@
 | `publish-registry-nuget-wait-too-short` | Medium | — | **Outlast NuGet indexing before registry publish** — the README wait gives up after 20 min; 5.5.1 took about 48 min and needed a manual re-run. [type: bug] [source: release-cut 5.5.1] | S | items/publish-registry-nuget-wait-too-short.md |
 | `release-cut-canary-stale-nuget-http-cache` | Medium | — | **Bypass the NuGet HTTP cache in the release install canary** — an early lookup makes later dnx runs report the published version as missing. [type: bug] [source: release-cut 5.5.1] | S | items/release-cut-canary-stale-nuget-http-cache.md |
 | `ci-linux-calibration-unused-code-removal` | Medium | ci-shard-duration-profile-hosted | **Remove the unused Linux calibration code** — after five green runs confirm Linux leg times, delete the resolver script, the verifier and planner build-time parameters and the tests that cover only them. [type: tech-debt] [source: PR closing ci-linux-calibration-sibling-wait-coupling 2026-12-22] | M | items/ci-linux-calibration-unused-code-removal.md |
+| `codeql-push-main-and-python-scan-cost` | Medium | — | **BLOCKED: operator decision on CodeQL triggers.** Default setup scans every merge to main and one Python file; changing it may detach the org security configuration. Options and safe order in the item file. [type: decision] [source: CI audit 2026-12-22] | M | items/codeql-push-main-and-python-scan-cost.md |
 
 ## Low
 
@@ -563,6 +564,7 @@
 | `extract-method-refusals-reach-client-as-generic-text` | Low | — | **BLOCKED: next major — publishes new refusal text on a stable route.** Give extract_method selection refusals actionable messages. [type: bug] [source: remediation 2026-12-16] | S | items/extract-method-refusals-reach-client-as-generic-text.md |
 | `move-type-destination-links-source-refused` | Low | — | **Ignore the destination's linked copy that the move removes** — the move is refused as a duplicate type. [type: bug] [source: remediation 2026-12-16] | M | items/move-type-destination-links-source-refused.md |
 | `cursor-merge-ready-local-shard-redundant` | Low | — | **Drop the redundant local gate from the Cursor merge-ready handoff.** Point at hosted validate. [type: docs] [source: gate-speed find 2026-12-21] | S | items/cursor-merge-ready-local-shard-redundant.md |
+| `ci-weekly-schedule-duplicates-daily-base-suite` | Low | — | **BLOCKED: operator decision on the weekly ci suite leg.** It repeats the daily verify-release-base suite on the same Monday commit; only coverage differs. [type: decision] [source: CI audit 2026-12-22] | M | items/ci-weekly-schedule-duplicates-daily-base-suite.md |
 
 ## Defer
 
