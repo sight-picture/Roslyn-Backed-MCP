@@ -139,7 +139,11 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
             // Declared in the leaf SampleApp and linked into an unrelated project: SampleLib exists only
             // for SampleApp, LinkerOnly only for Linker.
             editedPath = workspace.GetPath("SampleApp", "Linked.cs");
-            benignPath = workspace.GetPath("SampleApp", "Program.cs");
+            // The benign batch leg stays in the sharer the break still compiles in, so the batch alone
+            // does not already span both sharers.
+            benignPath = breakage == "linked-breaks-linker"
+                ? workspace.GetPath("SampleApp", "Program.cs")
+                : workspace.GetPath("Linker", "LinkerOnly.cs");
             find = "=> 1;";
             replacement = breakage == "linked-breaks-linker"
                 ? "=> new SampleLib.Dog().Name.Length;"
