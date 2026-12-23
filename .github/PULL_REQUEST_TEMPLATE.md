@@ -28,7 +28,7 @@ will read the diff for line-level detail. -->
 - [ ] Added or updated unit/integration tests covering the change
 - [ ] `dotnet build RoslynMcp.slnx` succeeds
 - [ ] `dotnet test RoslynMcp.slnx` passes
-- [ ] `just ci` passes locally (or the equivalent gates in `CI_POLICY.md`)
+- [ ] Ran the scoped local checks in `CI_POLICY.md` (Local Validation) that match the change; for C# changes, `just verify-changed-format` passes. The hosted `validate` check is the merge proof; a local `just ci` run is optional
 - [ ] Added a `changelog.d/<row-id>.md` fragment (see `changelog.d/README.md`) if this changes shipped code, tests, build, workflows, skills, or public docs
 - [ ] Manually verified the behavior (describe below)
 
