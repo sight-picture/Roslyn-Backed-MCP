@@ -464,19 +464,28 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// <paramref name="projectPaths"/> but <c>dotnet list</c> still scans them). Deliberately not
     /// narrowed by a project filter: a filtered project's transitive graph depends on the projects it
     /// references, so over-invalidating costs one rescan while under-invalidating serves stale results.
-    /// Returns <see langword="null"/> when the inputs cannot be located, enumerated or read.
+    /// Absent inputs are a normal, cacheable set. Returns <see langword="null"/> only when the inputs
+    /// that are there cannot be enumerated or read.
     /// </summary>
     private static string? ComputeLockfileHash(string solutionOrProjectPath, IEnumerable<string> projectPaths)
     {
         try
         {
             var rootDir = Path.GetDirectoryName(solutionOrProjectPath);
-            if (string.IsNullOrEmpty(rootDir)) return null;
+            if (string.IsNullOrEmpty(rootDir)) return "<unknown>";
 
             var directories = new HashSet<string>(StringComparer.Ordinal) { rootDir };
-            var candidates = new SortedSet<string>(
-                Directory.EnumerateFiles(rootDir, "packages.lock.json", SearchOption.AllDirectories),
-                StringComparer.Ordinal);
+            string[] lockFiles;
+            try
+            {
+                lockFiles = Directory.GetFiles(rootDir, "packages.lock.json", SearchOption.AllDirectories);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                lockFiles = []; // No directory, so no lock files under it.
+            }
+
+            var candidates = new SortedSet<string>(lockFiles, StringComparer.Ordinal);
             foreach (var projectPath in projectPaths)
             {
                 var projectDir = Path.GetDirectoryName(projectPath);
