@@ -51,12 +51,33 @@ public sealed class ExtractMethodService : IExtractMethodService
         var (enclosingMember, statementsInSelection, parentBlock) =
             FindEnclosingMethodAndStatements(root, selectionSpan);
 
-        var (parameters, flowsOut, variablesDeclaredInRegion, isStatic) =
+        if (ExtractMethodSafety.FindUsingDeclarationRefusal(statementsInSelection, parentBlock) is { } usingRefusal)
+            return Refused(methodName, usingRefusal);
+
+        // The analyses below cover the contiguous selection; only these statements become the new method's body.
+        var movedStatements = ExtractMethodSafety.SelectMovedStatements(semanticModel, enclosingMember, statementsInSelection, ct);
+        if (movedStatements.Count == 0)
+            return Refused(methodName,
+                "Cannot extract: the selection contains only declarations that code outside it uses, so nothing would move.");
+
+        var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic) =
             AnalyzeFlowAndInferSignature(
                 semanticModel, statementsInSelection, enclosingMember,
                 _exceptionReporter, startLine, endLine);
 
-        var isAsync = ContainsAwait(statementsInSelection);
+        if (ExtractMethodSafety.FindByReferenceRefusal(
+                semanticModel, enclosingMember, movedStatements, carried, ct) is { } byReferenceRefusal)
+            return Refused(methodName, byReferenceRefusal);
+
+        if (ExtractMethodSafety.FindEscapingDeclarationRefusal(
+                semanticModel, enclosingMember, movedStatements, carried, ct) is { } escapingRefusal)
+            return Refused(methodName, escapingRefusal);
+
+        if (ExtractMethodSafety.FindUncarriedSymbolRefusal(
+                semanticModel, enclosingMember, movedStatements, carried, ct) is { } uncarriedRefusal)
+            return Refused(methodName, uncarriedRefusal);
+
+        var isAsync = ContainsAwait(movedStatements);
         if (isAsync && flowsOut.Count == 1 && flowsOut[0].Type?.IsRefLikeType == true)
         {
             var refStructName = flowsOut[0].Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
@@ -71,13 +92,16 @@ public sealed class ExtractMethodService : IExtractMethodService
         var returnValueAnnotation = new SyntaxAnnotation();
         var extractedMethodAnnotation = new SyntaxAnnotation();
         var callSiteAnnotation = new SyntaxAnnotation();
+        // A struct method that promises not to mutate `this` can only call a method that promises the same.
+        var isReadOnly = enclosingMember.Modifiers.Any(SyntaxKind.ReadOnlyKeyword);
         var (newMethod, callStatement) =
             BuildMethodAndCallSite(methodName, parameters, flowsOut, variablesDeclaredInRegion, isStatic,
-                isAsync, semanticModel, enclosingMember.SpanStart,
-                statementsInSelection, returnValueAnnotation, extractedMethodAnnotation, callSiteAnnotation);
+                isReadOnly, isAsync, semanticModel, enclosingMember.SpanStart,
+                movedStatements, returnValueAnnotation, extractedMethodAnnotation, callSiteAnnotation);
 
         var newRoot = ReplaceStatementsAndInsertMethod(
-            root, parentBlock, statementsInSelection, callStatement, newMethod, enclosingMember);
+            root, parentBlock, statementsInSelection,
+            [callStatement, .. statementsInSelection.Except(movedStatements)], newMethod, enclosingMember);
 
         if (flowsOut.Count == 1 && flowsOut[0].Type is { IsReferenceType: true } declaredType &&
             declaredType.NullableAnnotation != NullableAnnotation.None)
@@ -144,8 +168,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         var formattedRoot = await formattedDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Formatted document produced no syntax root.");
         var newSolution = solution.WithDocumentSyntaxRoot(document.Id, formattedRoot);
+        if (await ExtractMethodSafety.FindIntroducedDiagnosticRefusalAsync(solution, newSolution, document.Project.Id, ct)
+                .ConfigureAwait(false) is { } diagnosticRefusal)
+            return Refused(methodName, diagnosticRefusal);
+
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
-        var description = $"Extract {statementsInSelection.Count} statement(s) into method '{methodName}'";
+        var description = $"Extract {movedStatements.Count} statement(s) into method '{methodName}'";
         var token = _previewStore.Store(
             // Item #4 — pass changes so the store knows whether the diff was truncated.
             workspaceId, newSolution,
@@ -155,6 +183,10 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         return new RefactoringPreviewDto(token, description, changes, null);
     }
+
+    /// <summary>The empty-token envelope: nothing is stored and <paramref name="reason"/> says why.</summary>
+    private static RefactoringPreviewDto Refused(string methodName, string reason) =>
+        new(string.Empty, $"Cannot extract method '{methodName}'", [], null, GuidanceMessage: reason);
 
     private async Task<(CompilationUnitSyntax Root, SemanticModel Model, Microsoft.CodeAnalysis.Text.SourceText Text, Document Document, Solution Solution)>
         ResolveDocumentAsync(string workspaceId, string filePath, CancellationToken ct)
@@ -231,7 +263,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         return (enclosingMember, statementsInSelection, parentBlock);
     }
 
-    private static (List<(string Name, ITypeSymbol? Type)> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
+    private static (List<(string Name, ITypeSymbol? Type)> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
         AnalyzeFlowAndInferSignature(
             SemanticModel semanticModel,
             List<StatementSyntax> statementsInSelection,
@@ -294,8 +326,14 @@ public sealed class ExtractMethodService : IExtractMethodService
             .Where(p => p.Type is not null)
             .ToList();
 
-        var flowsOut = dataFlow.DataFlowsOut
+        // Data flow reports a constant declared in the selection like any variable, but returning it would turn it
+        // into a local in the caller. It stays in the caller or the extraction is refused.
+        var outputs = dataFlow.DataFlowsOut
             .Where(IsCapturableVariable)
+            .Where(s => s is not ILocalSymbol { IsConst: true })
+            .ToList();
+
+        var flowsOut = outputs
             .Select(s => (s.Name, Type: GetSymbolType(s)))
             .Where(p => p.Type is not null)
             .ToList();
@@ -343,7 +381,11 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         var isStatic = enclosingMember.Modifiers.Any(SyntaxKind.StaticKeyword);
 
-        return (parameters, flowsOut, variablesDeclaredInRegion, isStatic);
+        // The symbols the extracted method declares for itself, as a parameter or as its returned local.
+        var carried = dataFlow.DataFlowsIn.Where(IsCapturableVariable).Concat(outputs)
+            .ToHashSet(SymbolEqualityComparer.Default);
+
+        return (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic);
     }
 
     private static (MethodDeclarationSyntax NewMethod, StatementSyntax CallStatement)
@@ -353,10 +395,11 @@ public sealed class ExtractMethodService : IExtractMethodService
             List<(string Name, ITypeSymbol? Type)> flowsOut,
             HashSet<string> variablesDeclaredInRegion,
             bool isStatic,
+            bool isReadOnly,
             bool isAsync,
             SemanticModel semanticModel,
             int returnTypePosition,
-            List<StatementSyntax> statementsInSelection,
+            List<StatementSyntax> movedStatements,
             SyntaxAnnotation returnValueAnnotation,
             SyntaxAnnotation extractedMethodAnnotation,
             SyntaxAnnotation callSiteAnnotation)
@@ -384,7 +427,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         // chains) is preserved. The block is wrapped in elastic braces so the formatter
         // re-indents the body to match the target class scope while keeping intra-statement
         // formatting intact (dr-9-9: closing-brace + body-indent regression).
-        var extractedStatements = new List<StatementSyntax>(statementsInSelection);
+        var extractedStatements = new List<StatementSyntax>(movedStatements);
         if (flowsOut.Count == 1)
         {
             var outName = flowsOut[0].Name;
@@ -423,6 +466,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         var modifiers = new List<SyntaxToken> { accessModifier };
         if (isStatic)
             modifiers.Add(SyntaxFactory.Token(SyntaxKind.StaticKeyword));
+        if (isReadOnly)
+            modifiers.Add(SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword));
         if (isAsync)
             modifiers.Add(SyntaxFactory.Token(SyntaxKind.AsyncKeyword));
 
@@ -481,7 +526,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         // Formatter.Annotation so `Formatter.FormatAsync` corrects intra-statement
         // spacing (e.g., the `=` and `,` tokens) per editorconfig.
         callStatement = callStatement
-            .WithLeadingTrivia(statementsInSelection[0].GetLeadingTrivia())
+            .WithLeadingTrivia(movedStatements[0].GetLeadingTrivia())
             .WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed)
             .WithAdditionalAnnotations(Formatter.Annotation, callSiteAnnotation);
 
@@ -492,11 +537,11 @@ public sealed class ExtractMethodService : IExtractMethodService
         CompilationUnitSyntax root,
         BlockSyntax parentBlock,
         List<StatementSyntax> statementsInSelection,
-        StatementSyntax callStatement,
+        IReadOnlyList<StatementSyntax> replacement,
         MethodDeclarationSyntax newMethod,
         MemberDeclarationSyntax enclosingMember)
     {
-        // Replace selected statements with call site
+        // Replace the selection with the call site, followed by any declaration that stays in the caller.
         var newStatements = new List<SyntaxNode>();
         var replacedCallSite = false;
 
@@ -506,7 +551,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             {
                 if (!replacedCallSite)
                 {
-                    newStatements.Add(callStatement);
+                    newStatements.AddRange(replacement);
                     replacedCallSite = true;
                 }
             }
@@ -526,7 +571,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             ?? enclosingMember;
 
         var typeDecl = topLevelMember.Parent as TypeDeclarationSyntax
-            ?? throw new InvalidOperationException("Could not find the enclosing type declaration.");
+            ?? throw InvalidOperationErrors.Internal("Could not find the enclosing type declaration.");
 
         // Apply block replacement and track the enclosing type and top-level member by annotation
         // so same-named types (different namespaces, generic arity, or nested) are never confused.

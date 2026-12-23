@@ -343,7 +343,17 @@ internal sealed class InterfaceNullableProjection
 
     private static bool Enabled(SemanticModel model, int position) => (model.GetNullableContext(position) & NullableContext.AnnotationsEnabled) != 0;
 
-    internal static Diagnostic[] AddedErrors(IEnumerable<Diagnostic> baseline, IEnumerable<Diagnostic> decorated, Func<Location, bool, string> locationKey)
+    internal static bool IsError(Diagnostic diagnostic) => diagnostic.Severity == DiagnosticSeverity.Error;
+
+    internal static Diagnostic[] AddedErrors(IEnumerable<Diagnostic> baseline, IEnumerable<Diagnostic> decorated, Func<Location, bool, string> locationKey) =>
+        AddedDiagnostics(baseline, decorated, locationKey, IsError);
+
+    /// <summary>The diagnostics passing <paramref name="include"/> that <paramref name="decorated"/> has more of than <paramref name="baseline"/>.</summary>
+    internal static Diagnostic[] AddedDiagnostics(
+        IEnumerable<Diagnostic> baseline,
+        IEnumerable<Diagnostic> decorated,
+        Func<Location, bool, string> locationKey,
+        Func<Diagnostic, bool> include)
     {
         string Key(Diagnostic d, bool after) => JsonSerializer.Serialize(new
         {
@@ -356,9 +366,9 @@ internal sealed class InterfaceNullableProjection
             Location = locationKey(d.Location, after),
             Additional = d.AdditionalLocations.Select(l => locationKey(l, after)).ToArray(),
         });
-        var counts = baseline.Where(d => d.Severity == DiagnosticSeverity.Error).GroupBy(d => Key(d, false)).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var counts = baseline.Where(include).GroupBy(d => Key(d, false)).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
         var added = new List<Diagnostic>();
-        foreach (var diagnostic in decorated.Where(d => d.Severity == DiagnosticSeverity.Error))
+        foreach (var diagnostic in decorated.Where(include))
         {
             var key = Key(diagnostic, true);
             if (counts.TryGetValue(key, out var count) && count > 0) counts[key] = count - 1;

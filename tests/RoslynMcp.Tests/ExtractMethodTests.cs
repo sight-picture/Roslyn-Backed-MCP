@@ -553,7 +553,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         1, 4, "async Task Extracted(")]
     [DataRow(
         "await using var d = new AsyncDisposableProbe();\nSystem.Console.WriteLine(d);",
-        1, 1, "async Task<AsyncDisposableProbe> Extracted(")]
+        1, 2, "async Task Extracted(")]
     [DataRow(
         "await using (var d = new AsyncDisposableProbe())\n{\n    System.Console.WriteLine(d);\n}",
         1, 4, "async Task Extracted(")]
@@ -844,14 +844,250 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         }
     }
 
-    private async Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
+    [TestMethod]
+    public async Task ExtractMethod_UsingDeclarationWithLaterStatements_Refuses()
+    {
+        // Break it guards: moving the declaration alone disposes the resource when the new method returns,
+        // before the later statements that still run inside the original scope.
+        var source = Probe(
+            "    public void Run()",
+            "    {",
+            "        using var stream = new System.IO.MemoryStream();",
+            "        System.Console.WriteLine(1);",
+            "    }");
+
+        await AssertExtractionRefusedAsync(
+            source,
+            "using var stream = new System.IO.MemoryStream();",
+            "using var stream = new System.IO.MemoryStream();",
+            "'stream'");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_GuardedMemberOutsideSelection_Refuses()
+    {
+        // Break it guards: the null guard stays in the caller, so the moved dereference of the field
+        // compiles in the new method with a new CS8602.
+        var source = Probe(
+            "#nullable enable",
+            "    private string? _name;",
+            "",
+            "    public void Run()",
+            "    {",
+            "        if (_name is null) return;",
+            "        System.Console.WriteLine(_name.Length);",
+            "    }");
+
+        await AssertExtractionRefusedAsync(
+            source,
+            "System.Console.WriteLine(_name.Length);",
+            "System.Console.WriteLine(_name.Length);",
+            "CS8602");
+    }
+
+    [TestMethod]
+    [DataRow(
+        "    public void Run()\n    {\n        int Twice(int v) => v * 2;\n        System.Console.WriteLine(Twice(1));\n    }",
+        "System.Console.WriteLine(Twice(1));",
+        "the local function 'Twice'")]
+    [DataRow(
+        "    private int count;\n\n    public void Run()\n    {\n        int count = 0;\n        count = 5;\n    }",
+        "count = 5;",
+        "the local 'count'")]
+    [DataRow(
+        "    public void Run(int value)\n    {\n        const int Limit = 5;\n        switch (value) { case Limit: System.Console.WriteLine(value); break; }\n    }",
+        "switch (value) { case Limit: System.Console.WriteLine(value); break; }",
+        "CS9135")]
+    public async Task ExtractMethod_UncarriedLocalSymbol_Refuses(string members, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: the new method cannot see the declaration, so the name fails to bind there
+        // or, when a member has the same name, silently binds to that member. A constant is carried in as a
+        // parameter, which is refused where the moved code needs it to stay constant.
+        await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow(
+        "    private int count;\n\n    public void Run(int count)\n    {\n        count = 5;\n    }",
+        "count = 5;",
+        "the parameter 'count'")]
+    [DataRow(
+        "    private int count;\n\n    public void Run()\n    {\n        System.Action<int> reset = count =>\n        {\n            count = 5;\n        };\n        reset(1);\n    }",
+        "count = 5;",
+        "the parameter 'count'")]
+    [DataRow(
+        "    private class T { }\n\n    public void Run<T>()\n    {\n        System.Console.WriteLine(typeof(T));\n    }",
+        "System.Console.WriteLine(typeof(T));",
+        "the type parameter 'T'")]
+    public async Task ExtractMethod_UncarriedParameter_Refuses(string members, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: data flow reports no input for a write-only parameter or a type parameter, so the
+        // name binds to the same-named field or type in the new method and compiles with changed behavior.
+        await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow("public class Probe(int total)", "total = 5;")]
+    [DataRow("public class Probe", "Run(count: 1);")]
+    public async Task ExtractMethod_NameVisibleFromSiblingMember_ExtractsAndCompiles(string classHeader, string statement)
+    {
+        // Break it guards: a primary-constructor parameter and a named-argument label are legal in a sibling
+        // member and must not be refused as uncarried parameters.
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            classHeader,
+            "{",
+            "    public void Run(int count = 0)",
+            "    {",
+            "        " + statement,
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 7, endColumn: 9 + statement.Length, "Extracted");
+
+        StringAssert.Contains(diff, "Extracted();", $"Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    [DataRow(
+        "public void Run()\n    {\n        ref var first = ref _values[0];\n        first++;\n    }",
+        "first++;",
+        "'first'")]
+    [DataRow(
+        "public void Run()\n    {\n        ref readonly var first = ref _values[0];\n        _values[0]++; System.Console.WriteLine(first);\n    }",
+        "_values[0]++; System.Console.WriteLine(first);",
+        "'first'")]
+    [DataRow(
+        "public void Run(in int seed)\n    {\n        _values[0]++; System.Console.WriteLine(seed);\n    }",
+        "_values[0]++; System.Console.WriteLine(seed);",
+        "'seed'")]
+    [DataRow(
+        "public void Run()\n    {\n        ref var first = ref _values[0];\n        first++;\n    }",
+        "ref var first = ref _values[0];",
+        "'first'")]
+    public async Task ExtractMethod_ByReferenceVariableCrossingTheSelection_Refuses(string method, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: a ref local or in parameter crossing into or out of the new method by value compiles
+        // but loses writes through the reference, or reads the value as it was before the call.
+        // Four rows: write, ref readonly read, in parameter and flow-out are distinct input classes.
+        var source = Probe("    private readonly int[] _values = new int[1];", "", "    " + method);
+        await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow("const int Limit = 5;", "const int Doubled = Limit * 2; System.Console.WriteLine(Doubled);")]
+    [DataRow("int Twice(int value) => value * 2;", "System.Console.WriteLine(Twice(1));")]
+    public async Task ExtractMethod_InnerDeclarationUsedOnlyAfter_StaysInCallerAndCompiles(string declaration, string laterUse)
+    {
+        // Break it guards: moving a local function that only later statements use leaves them unbound, and returning
+        // a moved constant turns it into a local that later constant expressions cannot use.
+        var source = Probe(
+            "    public void Run()",
+            "    {",
+            "        " + declaration,
+            "        System.Console.WriteLine(0);",
+            "        " + laterUse,
+            "    }");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 8, endColumn: 9 + "System.Console.WriteLine(0);".Length, "Extracted");
+
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    [DataRow(
+        "const int Limit = 5;\n        System.Console.WriteLine(Limit);\n        System.Console.WriteLine(Limit + 1);",
+        "const int Limit = 5;",
+        "System.Console.WriteLine(Limit);",
+        "declares 'Limit'")]
+    [DataRow(
+        "int total;\n        System.Console.WriteLine(0);\n        total = 1;",
+        "int total;",
+        "System.Console.WriteLine(0);",
+        "declares 'total'")]
+    [DataRow(
+        "const int Limit = 5;\n        System.Console.WriteLine(Limit);",
+        "const int Limit = 5;",
+        "const int Limit = 5;",
+        "only declarations")]
+    public async Task ExtractMethod_InnerDeclarationThatCannotMove_Refuses(
+        string body, string firstLine, string lastLine, string expectedGuidance)
+    {
+        // Break it guards: a declaration needed on both sides of the call, or a selection with nothing left to
+        // move, has no faithful extraction.
+        var source = Probe("    public void Run()", "    {", "        " + body, "    }");
+
+        await AssertExtractionRefusedAsync(source, firstLine, lastLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow("public struct Probe", "public readonly void Run()", "private readonly void Extracted()")]
+    [DataRow("public readonly struct Probe", "public void Run()", "private void Extracted()")]
+    public async Task ExtractMethod_ReadOnlyStructMember_ExtractsAndCompiles(
+        string typeHeader, string methodHeader, string expectedSignature)
+    {
+        // Break it guards: a mutable method called from a readonly member copies `this` (CS8656), which the
+        // compile gate refuses. A readonly struct already makes every member readonly.
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            typeHeader,
+            "{",
+            "    " + methodHeader,
+            "    {",
+            "        System.Console.WriteLine(1);",
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 7, endColumn: 9 + "System.Console.WriteLine(1);".Length, "Extracted");
+
+        StringAssert.Contains(diff, expectedSignature, $"Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+        Assert.IsFalse(compileResult.Diagnostics?.Any(d => d.Id == "CS8656") ?? false, diff);
+    }
+
+    private static string Probe(params string[] members) =>
+        string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
+
+    /// <summary>Selects from the line reading <paramref name="firstLine"/> through the next one reading <paramref name="lastLine"/>.</summary>
+    private async Task AssertExtractionRefusedAsync(string source, string firstLine, string lastLine, string expectedGuidance)
+    {
+        var lines = source.Split('\n');
+        var first = Array.FindIndex(lines, line => line.Trim() == firstLine);
+        Assert.IsTrue(first >= 0, $"Fixture has no line '{firstLine}'.");
+        var last = Array.FindIndex(lines, first, line => line.Trim() == lastLine);
+        Assert.IsTrue(last >= 0, $"Fixture has no line '{lastLine}'.");
+
+        var preview = await PreviewFixtureAsync(
+            "Probe.cs", source,
+            first + 1, lines[first].Length - lines[first].TrimStart().Length + 1,
+            last + 1, lines[last].Length + 1,
+            "Extracted",
+            (preview, _, _) => Task.FromResult(preview));
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken, string.Join('\n', preview.Changes.Select(c => c.UnifiedDiff)));
+        Assert.AreEqual(0, preview.Changes.Count);
+        Assert.IsNotNull(preview.GuidanceMessage);
+        StringAssert.Contains(preview.GuidanceMessage, expectedGuidance);
+    }
+
+    /// <summary>Previews an extraction over <paramref name="source"/> in an isolated solution copy that stays loaded for <paramref name="inspect"/>.</summary>
+    private async Task<TResult> PreviewFixtureAsync<TResult>(
         string fileName,
         string source,
         int startLine,
         int startColumn,
         int endLine,
         int endColumn,
-        string methodName)
+        string methodName,
+        Func<RefactoringPreviewDto, string, string, Task<TResult>> inspect)
     {
         var solutionPath = CreateSampleSolutionCopy();
         var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", fileName);
@@ -864,21 +1100,36 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
                 loadResult.WorkspaceId, fixturePath,
                 startLine, startColumn, endLine, endColumn,
                 methodName, CancellationToken.None);
-            var diff = preview.Changes.Single().UnifiedDiff;
-
-            var applyResult = await RefactoringService.ApplyRefactoringAsync(
-                preview.PreviewToken, "test_apply", CancellationToken.None);
-            Assert.IsTrue(applyResult.Success, "Apply must succeed.");
-
-            var compileResult = await CompileCheckService.CheckAsync(
-                loadResult.WorkspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
-            return (diff, compileResult);
+            return await inspect(preview, loadResult.WorkspaceId, fixturePath);
         }
         finally
         {
             WorkspaceManager.Close(loadResult.WorkspaceId);
         }
     }
+
+    private Task<(string Diff, CompileCheckDto CompileResult)> RunExtractAndCompileAsync(
+        string fileName,
+        string source,
+        int startLine,
+        int startColumn,
+        int endLine,
+        int endColumn,
+        string methodName) =>
+        PreviewFixtureAsync(
+            fileName, source, startLine, startColumn, endLine, endColumn, methodName,
+            async (preview, workspaceId, fixturePath) =>
+            {
+                var diff = preview.Changes.Single().UnifiedDiff;
+
+                var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+
+                var compileResult = await CompileCheckService.CheckAsync(
+                    workspaceId, new CompileCheckOptions(FileFilter: fixturePath), CancellationToken.None);
+                return (diff, compileResult);
+            });
 
     private static string FormatDiagnostics(CompileCheckDto compileResult)
         => string.Join("; ", compileResult.Diagnostics?.Select(d => $"{d.Id}: {d.Message}") ?? []);
