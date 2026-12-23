@@ -119,10 +119,10 @@ public sealed class CaseDistinctCallsitePreviewTests
         var occupied = solution.AddDocument(DocumentId.CreateNewId(second.Id), "SumArgs.cs",
             SourceText.From("public sealed class Unrelated;"), filePath: Path.Combine(root, "SumArgs.cs"));
 
-        var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
             () => PreviewParameterObjectAsync(occupied));
 
-        StringAssert.Contains(refusal.Message, "already contains a document");
+        StringAssert.Contains(refusal.Message, "already exists at the DTO destination");
     }
 
     [TestMethod]

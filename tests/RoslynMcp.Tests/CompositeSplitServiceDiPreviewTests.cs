@@ -614,7 +614,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 .ToArray();
 
             var service = CreateSymbolRefactorService(new CompositePreviewStore());
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.PreviewSplitServiceWithDiAsync(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.PreviewSplitServiceWithDiAsync(
                 workspace.WorkspaceId,
                 serviceFilePath,
                 "OverwriteService",
@@ -622,7 +622,45 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 hostRegistrationFile: null,
                 CancellationToken.None));
             StringAssert.Contains(ex.Message, expectedFragment, $"Refusal for the '{label}' collision must name the conflict.");
+            Assert.IsFalse(
+                ex.Message.Contains(Path.GetDirectoryName(serviceFilePath)!, StringComparison.OrdinalIgnoreCase),
+                $"Refusal for the '{label}' collision must not publish a directory path: {ex.Message}");
         }
+    }
+
+    // Guards: a partition file differing only by case from an existing file is a different file on Linux.
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
+    [DataRow("Existing.cs", "existing", DisplayName = "beside a workspace document")]
+    [DataRow("OverwriteService.cs", "overwriteService", DisplayName = "beside the source file")]
+    public async Task Split_Service_With_Di_Preview_Allows_A_Partition_File_Differing_Only_By_Case(
+        string existingFile, string partitionTypeName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "OverwriteService.cs");
+        await File.WriteAllTextAsync(
+            serviceFilePath,
+            "namespace SampleLib;\n\npublic sealed class OverwriteService\n{\n    public int A() => 1;\n}\n",
+            CancellationToken.None);
+        if (existingFile != "OverwriteService.cs")
+        {
+            await File.WriteAllTextAsync(
+                workspace.GetPath("SampleLib", existingFile),
+                "namespace SampleLib;\n\npublic sealed class Existing { }\n",
+                CancellationToken.None);
+        }
+
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await CreateSymbolRefactorService(new CompositePreviewStore()).PreviewSplitServiceWithDiAsync(
+            workspace.WorkspaceId,
+            serviceFilePath,
+            "OverwriteService",
+            [new SplitServicePartition(partitionTypeName, ["A"])],
+            hostRegistrationFile: null,
+            CancellationToken.None);
+
+        Assert.IsNotNull(preview.PreviewToken);
     }
 
     [TestMethod]
