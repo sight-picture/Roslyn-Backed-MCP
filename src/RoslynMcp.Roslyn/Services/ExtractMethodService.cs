@@ -62,8 +62,8 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic) =
             AnalyzeFlowAndInferSignature(
-                semanticModel, statementsInSelection, enclosingMember,
-                _exceptionReporter, startLine, endLine);
+                semanticModel, statementsInSelection, movedStatements, enclosingMember,
+                _exceptionReporter, startLine, endLine, ct);
 
         if (ExtractMethodSafety.FindByReferenceRefusal(
                 semanticModel, enclosingMember, movedStatements, carried, ct) is { } byReferenceRefusal)
@@ -76,6 +76,10 @@ public sealed class ExtractMethodService : IExtractMethodService
         if (ExtractMethodSafety.FindUncarriedSymbolRefusal(
                 semanticModel, enclosingMember, movedStatements, carried, ct) is { } uncarriedRefusal)
             return Refused(methodName, uncarriedRefusal);
+
+        if (ExtractMethodSafety.FindReturnedSharedVariableRefusal(
+                semanticModel, enclosingMember, movedStatements, carried, ct) is { } sharedReturnRefusal)
+            return Refused(methodName, sharedReturnRefusal);
 
         var isAsync = ContainsAwait(movedStatements);
         if (isAsync && flowsOut.Count == 1 && flowsOut[0].Type?.IsRefLikeType == true)
@@ -271,10 +275,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         AnalyzeFlowAndInferSignature(
             SemanticModel semanticModel,
             List<StatementSyntax> statementsInSelection,
+            List<StatementSyntax> movedStatements,
             MemberDeclarationSyntax enclosingMember,
             IUnexpectedExceptionReporter? exceptionReporter,
             int startLine,
-            int endLine)
+            int endLine,
+            CancellationToken ct)
     {
         var firstStatement = statementsInSelection[0];
         var lastStatement = statementsInSelection[^1];
@@ -389,38 +395,41 @@ public sealed class ExtractMethodService : IExtractMethodService
         var carried = dataFlow.DataFlowsIn.Where(IsCapturableVariable).Concat(outputs)
             .ToHashSet(SymbolEqualityComparer.Default);
 
-        // A copy of a ref or out parameter loses writes through it and misses later changes to its storage, so the
-        // new method receives the reference itself and does not return it. This follows the output checks above,
-        // which keep deciding on every output.
+        // A copy of a ref or out parameter, or of a variable whose storage is shared, loses writes and misses later
+        // changes, so the new method receives the reference itself and does not return it. This follows the output
+        // checks above, which keep deciding on every output.
         var signature = parameters.Select(p => new ExtractedParameter(p.Name, p.Type)).ToList();
         var byReference = dataFlow.DataFlowsIn.Concat(outputs)
-            .OfType<IParameterSymbol>()
-            .Where(parameter => parameter.RefKind is RefKind.Ref or RefKind.Out)
-            .Distinct<IParameterSymbol>(SymbolEqualityComparer.Default);
-        foreach (var parameter in byReference)
+            .Where(IsCapturableVariable)
+            .Distinct(SymbolEqualityComparer.Default)
+            .Where(symbol => symbol is IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out }
+                || (!dataFlow.VariablesDeclared.Contains(symbol, SymbolEqualityComparer.Default)
+                    && ExtractMethodSafety.CopyCanDiverge(semanticModel, enclosingMember, movedStatements, symbol, ct)));
+        foreach (var symbol in byReference)
         {
+            var declaredType = GetSymbolType(symbol)!;
             // `out` only where the new method assigns it on every path and never reads the incoming value.
-            var isOut = parameter.RefKind == RefKind.Out
-                && !dataFlow.DataFlowsIn.Contains(parameter, SymbolEqualityComparer.Default)
-                && dataFlow.AlwaysAssigned.Contains(parameter, SymbolEqualityComparer.Default);
+            var isOut = symbol is IParameterSymbol { RefKind: RefKind.Out }
+                && !dataFlow.DataFlowsIn.Contains(symbol, SymbolEqualityComparer.Default)
+                && dataFlow.AlwaysAssigned.Contains(symbol, SymbolEqualityComparer.Default);
             var modifier = SyntaxFactory.Token(isOut ? SyntaxKind.OutKeyword : SyntaxKind.RefKeyword);
-            var index = signature.FindIndex(p => p.Name == parameter.Name);
+            var index = signature.FindIndex(p => p.Name == symbol.Name);
             if (index < 0)
             {
-                signature.Add(new ExtractedParameter(parameter.Name, parameter.Type, modifier));
+                signature.Add(new ExtractedParameter(symbol.Name, declaredType, modifier));
             }
-            else if (parameter.NullableAnnotation == NullableAnnotation.NotAnnotated
+            else if (declaredType.NullableAnnotation == NullableAnnotation.NotAnnotated
                 && signature[index].Type?.NullableAnnotation == NullableAnnotation.Annotated)
             {
                 // A reference must match nullability both ways, so it cannot be widened like a value: keep the
                 // declared type and suppress the maybe-null state on the argument.
-                signature[index] = new ExtractedParameter(parameter.Name, parameter.Type, modifier, SuppressNullArgument: true);
+                signature[index] = new ExtractedParameter(symbol.Name, declaredType, modifier, SuppressNullArgument: true);
             }
             else
             {
                 signature[index] = signature[index] with { Modifier = modifier };
             }
-            flowsOut.RemoveAll(output => output.Name == parameter.Name);
+            flowsOut.RemoveAll(output => output.Name == symbol.Name);
         }
 
         return (signature, flowsOut, carried, variablesDeclaredInRegion, isStatic);

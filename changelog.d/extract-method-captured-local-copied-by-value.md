@@ -1,0 +1,5 @@
+---
+category: Fixed
+---
+
+- **Fixed:** `extract_method_preview` now passes a captured or type-parameter local or parameter by reference when a copy could differ from the original, so the extracted code no longer reads a stale value or loses a write. It can now refuse, with an empty preview token and `guidanceMessage`, selections it accepted before: a lambda, local function or query inside the selection that captures a variable written elsewhere (including cases where the closure never left the selection), a lambda in a `for` loop body that uses the `for (var i …)` variable (for example `x => x == i`), an async selection that would need that variable by reference, a variable declared in the selection that is returned while a closure still writes or reads it, a `foreach`, `using` or `fixed` variable that would have to be passed by reference (for example a method call on an unconstrained `T` item that is read again after the selection), and any result the by-reference form would not compile.
