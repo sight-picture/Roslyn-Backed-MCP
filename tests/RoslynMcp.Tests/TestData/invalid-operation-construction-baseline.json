@@ -1039,12 +1039,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.PreviewChangeTypeNamespaceAsync(System.String,System.String,System.String,System.String,System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "8010345512E6CA66C090F43167153CCCF6A28EC9702F0B0ACF172F124FCA7984",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/NamespaceRelocationService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.NamespaceRelocationService.ResolveDestinationPath(System.String,System.String,Microsoft.CodeAnalysis.Project)",
     "Fingerprint": "820C5B79D6633A67438A9CA15B50C7BEE87420B12E13D01EB25DE2470CE567EC",
     "Count": 1
