@@ -895,6 +895,7 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
         }
 
         public void Watch(string workspaceId, string workspacePath) => inner.Watch(workspaceId, workspacePath);
+        public void CaptureBaseline(string workspaceId) => inner.CaptureBaseline(workspaceId);
         public void Unwatch(string workspaceId) => inner.Unwatch(workspaceId);
         public bool IsStale(string workspaceId) => Volatile.Read(ref _forcedStale) == 1 || inner.IsStale(workspaceId);
         public Task WaitForStaleAsync(string workspaceId, CancellationToken ct) => inner.WaitForStaleAsync(workspaceId, ct);

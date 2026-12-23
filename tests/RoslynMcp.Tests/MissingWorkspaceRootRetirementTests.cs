@@ -337,6 +337,8 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
 
         public void Watch(string workspaceId, string workspacePath) { }
 
+        public void CaptureBaseline(string workspaceId) { }
+
         public void Unwatch(string workspaceId) => OnUnwatch?.Invoke();
 
         public bool IsStale(string workspaceId) => false;

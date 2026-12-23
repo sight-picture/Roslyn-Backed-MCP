@@ -933,6 +933,114 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         Assert.IsNull(watcher.GetStaleReason(id));
     }
 
+    /// <summary>
+    /// A change whose events were dropped during a load leaves the workspace stale once the overflow
+    /// is reported, on the initial load and on a reload.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Load_ChangeDroppedDuringLoadThenOverflow_ReportsStale(bool duringReload)
+    {
+        await RunWithSmallProjectAsync(async (manager, factory, loader, project, source) =>
+        {
+            Action dropChangeAndOverflow = () =>
+            {
+                var tree = factory.Created.Last(created => created.IncludeSubdirectories);
+                tree.EnableRaisingEvents = false;
+                File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+                tree.RaiseOverflow();
+            };
+            if (!duringReload) loader.OnLoaded = dropChangeAndOverflow;
+            var status = await manager.LoadAsync(project, CancellationToken.None);
+            if (duringReload)
+            {
+                loader.OnLoaded = dropChangeAndOverflow;
+                status = await manager.ReloadAsync(status.WorkspaceId, CancellationToken.None);
+            }
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale);
+            Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
+        });
+    }
+
+    /// <summary>
+    /// An overflow while a reload reads an edit must not refuse that reload's clear, and the reload's
+    /// content must become the baseline; either failure repeats reloads for as long as churn lasts.
+    /// </summary>
+    [TestMethod]
+    public async Task ReloadAsync_OverflowWhileAbsorbingAnEdit_EndsFreshAndStaysFresh()
+    {
+        await RunWithSmallProjectAsync(async (manager, factory, loader, project, source) =>
+        {
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            var tree = factory.Created.Single(created => created.IncludeSubdirectories);
+            tree.EnableRaisingEvents = false;
+            File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+            tree.RaiseChanged("Entry.cs");
+            loader.OnLoaded = () => factory.Created.Last(created => created.IncludeSubdirectories).RaiseOverflow();
+
+            var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsFalse(status.IsStale, "The reload read the edit.");
+            factory.Created.Last(created => created.IncludeSubdirectories).RaiseOverflow();
+            Assert.IsFalse(manager.GetStatus(id).IsStale, "Nothing changed since the reload.");
+        });
+    }
+
+    /// <summary>
+    /// The reload's load-start instant is taken after the baseline capture: a mark made while the
+    /// capture waits for an overflow comparison is covered by the load, a mark made during the load
+    /// is not.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReloadAsync_TakesLoadStartAfterBaselineCapture(bool markDuringLoad)
+    {
+        using var watcher = new ScriptedWatcher();
+        var loader = new MidLoadHookLoader();
+        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
+        Action mark = () =>
+        {
+            watcher.MarkStale(id, StaleReasons.ExternalEdit);
+            var markedAt = DateTime.UtcNow;
+            while (DateTime.UtcNow <= markedAt) Thread.SpinWait(100);
+        };
+        if (markDuringLoad) loader.OnLoaded = mark;
+        else watcher.AfterCaptureBaseline = _ => mark();
+
+        var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+        Assert.AreEqual(markDuringLoad, status.IsStale);
+    }
+
+    private static async Task RunWithSmallProjectAsync(
+        Func<WorkspaceManager, RaisableWatcherFactory, MidLoadHookLoader, string, string, Task> body)
+    {
+        var root = Path.Combine(TestTempRoot.Current, "load-overflow-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "Entry.csproj");
+        var source = Path.Combine(root, "Entry.cs");
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>");
+            File.WriteAllText(source, "public class Entry { public const int Value = 1; }");
+            var factory = new RaisableWatcherFactory();
+            using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+            var loader = new MidLoadHookLoader();
+            using var manager = CreateManager(watcher, cap: 1, loader: loader);
+            await body(manager, factory, loader, project, source);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+        }
+    }
+
     /// <summary>Real load, then runs a test-supplied hook while the reload is still inside the loader.</summary>
     private sealed class MidLoadHookLoader : WorkspaceSessionLoader
     {
@@ -1067,6 +1175,13 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         public TaskCompletionSource ReleaseWatch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> WatchedIds { get; } = [];
         public List<string> UnwatchedIds { get; } = [];
+        public Action<string>? AfterCaptureBaseline { get; set; }
+
+        public void CaptureBaseline(string workspaceId)
+        {
+            _inner.CaptureBaseline(workspaceId);
+            AfterCaptureBaseline?.Invoke(workspaceId);
+        }
 
         public void Watch(string workspaceId, string workspacePath)
         {
