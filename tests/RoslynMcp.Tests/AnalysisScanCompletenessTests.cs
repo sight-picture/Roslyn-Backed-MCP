@@ -272,6 +272,14 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
             return Task.FromResult(new MsBuildItemEvaluationDto(projectName, projectName, itemType, []));
         }
 
+        Task<MsBuildItemEvaluationDto> IMsBuildEvaluationService.EvaluateItemsAsync(
+            string workspaceId,
+            string projectName,
+            string projectFilePath,
+            string itemType,
+            CancellationToken ct) =>
+            throw new NotSupportedException();
+
         public Task<MsBuildPropertyEvaluationDto> EvaluatePropertyAsync(
             string workspaceId,
             string projectName,

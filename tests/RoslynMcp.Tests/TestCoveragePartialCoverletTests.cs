@@ -32,8 +32,8 @@ public sealed class TestCoveragePartialCoverletTests
     [TestMethod]
     public async Task RunTestCoverageCore_MixedCoverlet_ReturnsPartialCoverageWithGaps()
     {
-        // Build two on-disk csproj files: one with the coverlet.collector reference and one
-        // without. FindTestProjectsWithoutCoverlet reads from disk so we need real files.
+        // Two on-disk project files: the partition skips paths that do not exist. The fixture's
+        // evaluation stub decides which of them references coverlet.collector.
         var fixture = new CoverletProjectFixture();
         await FixtureCleanupScope.RunAsync(async () =>
         {
@@ -54,6 +54,7 @@ public sealed class TestCoveragePartialCoverletTests
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                msbuildEvaluation: fixture.Evaluation,
                 workspaceId: "ws-coverage-partial",
                 projectName: null,
                 progress: null,
@@ -109,6 +110,7 @@ public sealed class TestCoveragePartialCoverletTests
                 executor,
                 new ValidationServiceOptions { TestTimeout = total },
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                msbuildEvaluation: fixture.Evaluation,
                 workspaceId: "ws-coverage-budget",
                 projectName: null,
                 progress: null,
@@ -192,6 +194,7 @@ public sealed class TestCoveragePartialCoverletTests
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                msbuildEvaluation: fixture.Evaluation,
                 workspaceId: "ws-coverage-allmissing",
                 projectName: null,
                 progress: null,
@@ -251,6 +254,7 @@ public sealed class TestCoveragePartialCoverletTests
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                msbuildEvaluation: fixture.Evaluation,
                 workspaceId: "ws-coverage-allcoverlet",
                 projectName: null,
                 progress: null,
@@ -293,6 +297,7 @@ public sealed class TestCoveragePartialCoverletTests
                 new GatedCommandExecutor(workspace, runner, NullLogger<GatedCommandExecutor>.Instance),
                 new ValidationServiceOptions(),
                 new ServerObservabilityReporter(new DisabledServerObservabilitySink()),
+                msbuildEvaluation: fixture.Evaluation,
                 workspaceId: "ws-coverage-cleanup",
                 projectName: null,
                 progress: null,
@@ -332,8 +337,7 @@ public sealed class TestCoveragePartialCoverletTests
 
     /// <summary>
     /// Workspace stub that returns a status with a mixed list of test projects pointing at
-    /// real on-disk .csproj files. <see cref="TestCoverageTools.PartitionTestProjectsByCoverlet"/>
-    /// reads from disk to detect coverlet.collector — the fixture writes the files for us.
+    /// real on-disk .csproj files written by <see cref="CoverletProjectFixture"/>.
     /// </summary>
     private sealed class MixedCoverletWorkspaceManager : IWorkspaceManager
     {
@@ -528,36 +532,52 @@ public sealed class TestCoveragePartialCoverletTests
             Directory.CreateDirectory(_root);
         }
 
+        public PackageReferenceEvaluation Evaluation { get; } = new();
+
         public string WriteCsproj(string name, bool includesCoverletCollector)
         {
             var dir = Path.Combine(_root, name);
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, $"{name}.csproj");
-            var content = includesCoverletCollector
-                ? """
-                  <Project Sdk="Microsoft.NET.Sdk">
-                    <PropertyGroup>
-                      <TargetFramework>net10.0</TargetFramework>
-                      <IsPackable>false</IsPackable>
-                    </PropertyGroup>
-                    <ItemGroup>
-                      <PackageReference Include="coverlet.collector" Version="6.0.0" />
-                    </ItemGroup>
-                  </Project>
-                  """
-                : """
-                  <Project Sdk="Microsoft.NET.Sdk">
-                    <PropertyGroup>
-                      <TargetFramework>net10.0</TargetFramework>
-                      <IsPackable>false</IsPackable>
-                    </PropertyGroup>
-                  </Project>
-                  """;
-            File.WriteAllText(path, content, Encoding.UTF8);
+            File.WriteAllText(path, "<Project Sdk=\"Microsoft.NET.Sdk\" />", Encoding.UTF8);
+            if (includesCoverletCollector)
+                Evaluation.ProjectsWithCoverlet.Add(path);
             return path;
         }
 
         public void Dispose()
             => TestFixtureFileSystem.DeleteDirectoryIfExists(_root);
+    }
+
+    /// <summary>Evaluated <c>PackageReference</c> items, keyed by project file path.</summary>
+    private sealed class PackageReferenceEvaluation : IMsBuildEvaluationService
+    {
+        public HashSet<string> ProjectsWithCoverlet { get; } = new(StringComparer.Ordinal);
+
+        Task<MsBuildItemEvaluationDto> IMsBuildEvaluationService.EvaluateItemsAsync(
+            string workspaceId, string projectName, string projectFilePath, string itemType, CancellationToken ct)
+        {
+            Assert.AreEqual("PackageReference", itemType);
+            MsBuildItemInstanceDto[] items = ProjectsWithCoverlet.Contains(projectFilePath)
+                ? [new("coverlet.collector", new Dictionary<string, string>())]
+                : [];
+            return Task.FromResult(new MsBuildItemEvaluationDto(projectName, projectFilePath, itemType, items));
+        }
+
+        public Task<MsBuildItemEvaluationDto> EvaluateItemsAsync(
+            string workspaceId, string projectName, string itemType, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<MsBuildPropertyEvaluationDto> EvaluatePropertyAsync(
+            string workspaceId, string projectName, string propertyName, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<MsBuildPropertiesDumpDto> GetEvaluatedPropertiesAsync(
+            string workspaceId,
+            string projectName,
+            string? propertyNameFilter,
+            IReadOnlyCollection<string>? includedNames,
+            CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 }
