@@ -55,6 +55,8 @@ internal static class ExtractMethodSafety
 
     private static IEnumerable<ISymbol> ReferencedSymbols(SemanticModel model, IEnumerable<SyntaxNode> nodes, CancellationToken ct) =>
         nodes.SelectMany(node => node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+            // A named-argument label binds to a parameter of the callee; it is not a read of that parameter.
+            .Where(name => name.Parent is not NameColonSyntax)
             .SelectMany(name =>
             {
                 var info = model.GetSymbolInfo(name, ct);
@@ -73,6 +75,8 @@ internal static class ExtractMethodSafety
     {
         ILocalSymbol => "local",
         IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "local function",
+        IParameterSymbol => "parameter",
+        ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } => "type parameter",
         _ => null,
     };
 

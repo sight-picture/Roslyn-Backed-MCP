@@ -906,6 +906,52 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
     }
 
+    [TestMethod]
+    [DataRow(
+        "    private int count;\n\n    public void Run(int count)\n    {\n        count = 5;\n    }",
+        "count = 5;",
+        "the parameter 'count'")]
+    [DataRow(
+        "    private int count;\n\n    public void Run()\n    {\n        System.Action<int> reset = count =>\n        {\n            count = 5;\n        };\n        reset(1);\n    }",
+        "count = 5;",
+        "the parameter 'count'")]
+    [DataRow(
+        "    private class T { }\n\n    public void Run<T>()\n    {\n        System.Console.WriteLine(typeof(T));\n    }",
+        "System.Console.WriteLine(typeof(T));",
+        "the type parameter 'T'")]
+    public async Task ExtractMethod_UncarriedParameter_Refuses(string members, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: data flow reports no input for a write-only parameter or a type parameter, so the
+        // name binds to the same-named field or type in the new method and compiles with changed behavior.
+        await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    [DataRow("public class Probe(int total)", "total = 5;")]
+    [DataRow("public class Probe", "Run(count: 1);")]
+    public async Task ExtractMethod_NameVisibleFromSiblingMember_ExtractsAndCompiles(string classHeader, string statement)
+    {
+        // Break it guards: a primary-constructor parameter and a named-argument label are legal in a sibling
+        // member and must not be refused as uncarried parameters.
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            classHeader,
+            "{",
+            "    public void Run(int count = 0)",
+            "    {",
+            "        " + statement,
+            "    }",
+            "}",
+            "");
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 7, endColumn: 9 + statement.Length, "Extracted");
+
+        StringAssert.Contains(diff, "Extracted();", $"Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 
