@@ -325,7 +325,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
 
         if (entry.Value.DiffTruncated)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 "Refusing to fork-apply a truncated preview because the reviewed diff is incomplete. Re-run the preview with a narrower scope before calling workspace_fork_apply.");
         }
 
@@ -1004,8 +1004,9 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         var relative = Path.GetRelativePath(sourceRoot, Path.GetFullPath(sourcePath));
         if (IsOutsideRoot(relative))
         {
-            throw new InvalidOperationException(
-                $"Preview path '{sourcePath}' is outside the source workspace root '{sourceRoot}'.");
+            throw new PublicInvalidOperationException(
+                $"Cannot replay preview into fork: reviewed document '{Path.GetFileName(sourcePath)}' is outside the source workspace directory. " +
+                "Move the file under that directory or exclude it from the change, then recreate the preview.");
         }
 
         return Path.GetFullPath(Path.Combine(forkRoot, relative));
