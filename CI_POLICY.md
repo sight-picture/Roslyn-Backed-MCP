@@ -107,6 +107,7 @@ Guard contract (`DocsTierTestConsumerContractTests`; its class summary lists the
 | `host-stdio-publish`, `release-manifests` | Artifact-owning non-doc leg; 14 days |
 | Per-leg timing summary + TRX (`test-results-<leg>`) | Every pull-request/test leg, uploaded with `always()`; 14 days |
 | Cobertura + HTML `code-coverage` | Dispatch/schedule artifact owner; 30 days |
+| Code coverage API upload (`upload-coverage-csharp` job, `actions/upload-code-coverage`) | Dispatch/schedule only, reuses the `code-coverage` artifact; never runs on pull_request/merge_group |
 
 `eng/verify-release.ps1` stays a standalone release gate with the complete default. CI passes `-TestShardOnly` only on non-owner legs so platform-neutral policy and publish/hash work runs once, on the artifact owner. Step detail: `ai_docs/references/ci-internals.md`.
 

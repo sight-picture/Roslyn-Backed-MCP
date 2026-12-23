@@ -1,0 +1,10 @@
+# actionlint config (docs/config.md). Kept minimal; add entries only for a
+# proven upstream actionlint gap, never to mask a real workflow defect.
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      # actionlint 1.7.12 (pinned by eng/verify-actionlint.ps1) does not yet
+      # recognize the `code-quality` permission scope GitHub Actions added for
+      # the code coverage API (actions/upload-code-coverage). Remove this entry
+      # once the pinned actionlint version recognizes the scope.
+      - 'unknown permission scope "code-quality"'

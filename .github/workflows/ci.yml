@@ -292,6 +292,48 @@ jobs:
           path: artifacts/coverage
           retention-days: 30
 
+  # The matrix above already collects Cobertura coverage only on the unsharded
+  # dispatch/schedule leg (CI_POLICY.md: PR/merge-queue coverage stays disabled
+  # until cross-shard coverage-merge semantics are implemented). This job adds
+  # the missing reporting step: upload that already-produced report to GitHub's
+  # code coverage API so it appears outside the plain 30-day `code-coverage`
+  # artifact. It never runs on pull_request/merge_group, matching the condition
+  # that generates the artifact it downloads.
+  upload-coverage-csharp:
+    name: upload-coverage-csharp
+    needs: validate
+    if: ${{ !cancelled() && needs.validate.result == 'success' && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      code-quality: write
+    steps:
+      - name: Download coverage artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: code-coverage
+          path: coverage-download
+
+      - name: Locate Cobertura report
+        id: locate_report
+        shell: bash
+        run: |
+          set -euo pipefail
+          report=$(find coverage-download -name 'coverage.cobertura.xml' | head -n1)
+          if [ -z "$report" ]; then
+            echo "No coverage.cobertura.xml found under coverage-download" >&2
+            exit 1
+          fi
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+
+      - name: Upload code coverage
+        uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1
+        with:
+          file: ${{ steps.locate_report.outputs.report }}
+          language: C#
+          label: code-coverage-agent
+
   # Audit and formatting own their runner state and run alongside the test matrix.
   quality:
     name: quality
