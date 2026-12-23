@@ -66,7 +66,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         var documentPaths = BuildDocumentPathIndex(solution);
         var projectContexts = BuildProjectContexts(workspace, solution);
         var restoreRequired = restoreStalenessDetector.DetectRestoreRequired(projectStatuses, workspace.Properties, logger, evaluation) ||
-                              RestoreStalenessDetector.HasRestoreRequiredWorkspaceDiagnostics(diagnostics);
+                              WorkspaceDiagnosticClassifier.HasRestoreRequired(diagnostics);
         // restore-required-vs-build-conflation: an unresolved-analyzer warning is a missing
         // BUILD output, distinct from a missing NuGet package. Track it separately so the
         // summary hint, readiness verdict, and autoRestore gate route to `dotnet build`

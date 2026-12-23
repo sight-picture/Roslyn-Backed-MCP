@@ -66,8 +66,8 @@ public sealed class WorkspaceLoadFinalizerTests
             ownsFileWatcher: true,
             loadFinalizer: loadFinalizer);
 
-    private static DiagnosticDto Diagnostic(string id, string message = "diagnostic") =>
-        new(id, message, "Warning", "Workspace", FilePath: null);
+    private static DiagnosticDto Diagnostic(string id, string severity, string message = "diagnostic") =>
+        new(id, message, severity, "Workspace", FilePath: null);
 
     [TestMethod]
     public async Task BuildLoadProjection_OpenedSampleSolution_ProjectsStatusesAndPhysicalDocumentIndex()
@@ -294,7 +294,7 @@ public sealed class WorkspaceLoadFinalizerTests
         try
         {
             var diagnostics = new ConcurrentQueue<DiagnosticDto>();
-            for (var i = 0; i < 3; i++) diagnostics.Enqueue(Diagnostic("CS0234"));
+            for (var i = 0; i < 3; i++) diagnostics.Enqueue(Diagnostic("CS0234", "Error"));
 
             var projection = new WorkspaceLoadFinalizer(new StubRestoreStalenessDetector(restoreRequired: false))
                 .BuildLoadProjection(workspace, diagnostics, NullLogger.Instance);
@@ -318,7 +318,7 @@ public sealed class WorkspaceLoadFinalizerTests
         try
         {
             var diagnostics = new ConcurrentQueue<DiagnosticDto>();
-            diagnostics.Enqueue(Diagnostic("WORKSPACE_UNRESOLVED_ANALYZER", "Unresolved analyzer reference removed."));
+            diagnostics.Enqueue(Diagnostic("WORKSPACE_UNRESOLVED_ANALYZER", "Warning", "Unresolved analyzer reference removed."));
 
             var projection = new WorkspaceLoadFinalizer(new StubRestoreStalenessDetector(restoreRequired: false))
                 .BuildLoadProjection(workspace, diagnostics, NullLogger.Instance);

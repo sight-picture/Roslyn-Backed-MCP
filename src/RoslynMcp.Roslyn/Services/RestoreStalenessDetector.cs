@@ -796,39 +796,6 @@ internal class RestoreStalenessDetector
         return prerelease is null ? core : $"{core}-{prerelease}";
     }
 
-    // restore-required-vs-build-conflation: a WORKSPACE_UNRESOLVED_ANALYZER warning indicates a
-    // missing BUILD output (e.g. an analyzer dll not yet produced by `dotnet build`), NOT a
-    // missing NuGet package. It must NOT set restoreRequired (which routes callers to a no-op
-    // `dotnet restore` loop and arms autoRestore for a pointless restore). It is detected
-    // separately by WorkspaceDiagnosticClassifier and surfaced via the BuildRequired flag.
-    public static bool HasRestoreRequiredWorkspaceDiagnostics(IEnumerable<DiagnosticDto> diagnostics)
-    {
-        var suspiciousDiagnostics = 0;
-        foreach (var diagnostic in diagnostics)
-        {
-            if (string.Equals(diagnostic.Id, "CS0234", StringComparison.OrdinalIgnoreCase))
-            {
-                suspiciousDiagnostics++;
-                continue;
-            }
-
-            var message = diagnostic.Message;
-            if (message is null)
-            {
-                continue;
-            }
-
-            if (message.Contains("could not be found", StringComparison.OrdinalIgnoreCase) ||
-                message.Contains("does not exist in the namespace", StringComparison.OrdinalIgnoreCase) ||
-                message.Contains("could not load file or assembly", StringComparison.OrdinalIgnoreCase))
-            {
-                suspiciousDiagnostics++;
-            }
-        }
-
-        return suspiciousDiagnostics >= 3;
-    }
-
     private readonly record struct PackageExpectation(string PackageId, string? RequestedVersion, bool UsesCentralVersion);
 
     private readonly record struct RestoreEvaluationState(
