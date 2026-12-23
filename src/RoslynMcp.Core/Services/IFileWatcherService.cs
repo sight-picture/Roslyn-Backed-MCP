@@ -16,7 +16,11 @@ public interface IFileWatcherService : IDisposable
         remove { }
     }
 
-    /// <summary>Start watching for changes in the directory containing the loaded workspace.</summary>
+    /// <summary>
+    /// Start watching for changes in the directory containing the loaded workspace. Calling it again
+    /// for a watched workspace and the same path keeps the stale state and restores any watcher
+    /// coverage that was lost; a restore that fails leaves the workspace stale.
+    /// </summary>
     void Watch(string workspaceId, string workspacePath);
 
     /// <summary>Stop watching a workspace.</summary>
@@ -64,8 +68,9 @@ public interface IFileWatcherService : IDisposable
     void MarkStale(string workspaceId, string reason);
 
     /// <summary>
-    /// Clears the stale flag unless a <see cref="StaleReasons.ExternalEdit"/> mark records a change
-    /// observed at or after <paramref name="sinceUtc"/>. A reload passes the UTC instant it captured
+    /// Clears the stale flag unless watcher coverage is lost (events may have been dropped) or a
+    /// <see cref="StaleReasons.ExternalEdit"/> mark records a change observed at or after
+    /// <paramref name="sinceUtc"/>. A reload passes the UTC instant it captured
     /// BEFORE it started reading disk: an edit made at or after that instant may postdate the bytes
     /// the load read, so the workspace must stay stale. A change whose write finished earlier (the
     /// edit the reload was invoked to absorb, a duplicate watcher event for it, or the delayed echo
@@ -78,7 +83,7 @@ public interface IFileWatcherService : IDisposable
     /// observed, so every ambiguity resolves to "stay stale". <see cref="StaleReasons.Apply"/> and
     /// <see cref="StaleReasons.Restore"/> marks never keep the workspace stale here: the server's
     /// own writes are on disk before a reload starts. Returns <see langword="true"/> when the flag
-    /// was cleared; <see langword="false"/> when a newer external edit intervened (nothing changes:
+    /// was cleared; <see langword="false"/> when coverage is lost or a newer external edit intervened (nothing changes:
     /// flag, reason and pending <see cref="WaitForStaleAsync"/> waiters are left exactly as they were)
     /// or the workspace is unknown.
     /// </remarks>

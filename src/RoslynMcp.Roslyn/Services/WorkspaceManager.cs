@@ -688,6 +688,17 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         // postdate the bytes the load reads, so it must outlive the post-load clear. Edits finished
         // earlier (including duplicate watcher events for them) are covered by the load.
         var loadStartUtc = DateTime.UtcNow;
+        // Restore lost watcher coverage before the load reads disk. Under the lifecycle lock, so a
+        // concurrent close cannot be followed by a re-created watch.
+        lock (_lifecycleSync)
+        {
+            if (session.LoadedPath is { } watchedPath && _sessions.TryGetValue(workspaceId, out var current) &&
+                ReferenceEquals(current, session))
+            {
+                _fileWatcher.Watch(workspaceId, watchedPath);
+            }
+        }
+
         var swapCommitted = false;
         try
         {

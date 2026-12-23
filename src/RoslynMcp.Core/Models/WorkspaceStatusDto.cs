@@ -13,7 +13,8 @@ namespace RoslynMcp.Core.Models;
 /// </para>
 /// <list type="bullet">
 ///   <item><description><c>"external-edit"</c> — a tracked file changed on disk outside the
-///     server's apply channel (e.g. an editor wrote a <c>.cs</c> file directly).
+///     server's apply channel (e.g. an editor wrote a <c>.cs</c> file directly), or the file watcher
+///     lost coverage and changes may have been missed.
 ///     Write-preview tools (<c>change_signature_preview</c>, etc.) refuse in this state and
 ///     point callers at <c>workspace_reload</c>; auto-reload would silently swallow the
 ///     external drift.</description></item>

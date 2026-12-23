@@ -854,6 +854,32 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         Assert.AreEqual(0, watcher.SharedWatcherCountForTesting);
     }
 
+    /// <summary>
+    /// file-watcher-error-event-unhandled: a reload restores lost watcher coverage before it reads
+    /// disk, so it ends fresh and later changes are still seen.
+    /// </summary>
+    [TestMethod]
+    public async Task ReloadAsync_AfterWatcherError_RearmsBeforeReadingAndEndsFresh()
+    {
+        var factory = new RaisableWatcherFactory();
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+        var loader = new MidLoadHookLoader();
+        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
+        var sampleRoot = Path.GetDirectoryName(_sampleSolutionPath)!;
+        factory.Tree(sampleRoot).RaiseError();
+        Assert.IsTrue(manager.GetStatus(id).IsStale, "Precondition: the error made the workspace stale.");
+        var treesDuringLoad = 0;
+        loader.OnLoaded = () => treesDuringLoad = factory.Created.Count(created => created.IncludeSubdirectories);
+
+        var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+        Assert.AreEqual(2, treesDuringLoad, "The replacement watcher must be in place while the reload reads disk.");
+        Assert.IsFalse(status.IsStale);
+        factory.LatestTree(sampleRoot).RaiseChanged("Added.cs");
+        Assert.IsTrue(manager.GetStatus(id).IsStale);
+    }
+
     private static string CreateOutOfRootFile(DateTime lastWriteUtc)
     {
         var path = Path.Combine(Path.GetTempPath(), $"rmcp-reload-{Guid.NewGuid():N}.cs");
