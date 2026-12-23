@@ -448,7 +448,9 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     /// Hashes the lockfile-equivalent inputs of the loaded file and every loaded project so cache
     /// entries invalidate when package references change without a workspace version bump: every
     /// <c>Directory.Packages.props</c> on each directory's ancestor chain (MSBuild takes the nearest
-    /// one, which may import those above it) and each project's NuGet lock file. Deliberately not
+    /// one, which may import those above it), each project's NuGet lock file, and every
+    /// <c>packages.lock.json</c> under the loaded directory (F# and failed-load projects are not in
+    /// <paramref name="projectPaths"/> but <c>dotnet list</c> still scans them). Deliberately not
     /// narrowed by a project filter: a filtered project's transitive graph depends on the projects it
     /// references, so over-invalidating costs one rescan while under-invalidating serves stale results.
     /// Returns <c>&lt;unreadable&gt;</c> when an input cannot be read, which still keys the cache (just
@@ -462,7 +464,9 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             if (string.IsNullOrEmpty(rootDir)) return "<unknown>";
 
             var directories = new HashSet<string>(StringComparer.Ordinal) { rootDir };
-            var candidates = new SortedSet<string>(StringComparer.Ordinal);
+            var candidates = new SortedSet<string>(
+                Directory.EnumerateFiles(rootDir, "packages.lock.json", SearchOption.AllDirectories),
+                StringComparer.Ordinal);
             foreach (var projectPath in projectPaths)
             {
                 var projectDir = Path.GetDirectoryName(projectPath);
