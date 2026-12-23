@@ -19,3 +19,7 @@
 
 - P6-F1 (bulk_replace_type_apply, 13 errors) and P6-F9 (extract_method_apply, CS8604); both reverted cleanly with revert_last_apply.
 - Finding id and full call evidence: audit-reports/20261120T171538Z_roslynmcp_mcp-server-surface-test.md (local, git-ignored).
+
+## Notes
+
+PR 2414 (merged 2026-12-23) added a compile-diagnostic gate to extract_method_preview. Re-verify what remains for that half; the bulk_replace_type half is untouched.
