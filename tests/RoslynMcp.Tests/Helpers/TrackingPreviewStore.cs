@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Models;
+using RoslynMcp.Roslyn.Contracts;
 
 namespace RoslynMcp.Tests.Helpers;
 
@@ -40,6 +41,11 @@ internal sealed class TrackingPreviewStore(IPreviewStore inner) : IPreviewStore
 
     public string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PreviewKind kind) =>
         Track(workspaceId, inner.Store(workspaceId, modifiedSolution, workspaceVersion, description, changes, kind));
+
+    public string StoreRename(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint) =>
+        Track(workspaceId, inner.StoreRename(workspaceId, modifiedSolution, workspaceVersion, description, changes, renameHint));
+
+    public PostApplyRenameHint? PeekRenameHint(string token) => inner.PeekRenameHint(token);
 
     public (string WorkspaceId, Solution OriginalSolution, Solution ModifiedSolution, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token) => inner.Retrieve(token);
 
