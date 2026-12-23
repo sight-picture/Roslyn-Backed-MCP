@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
@@ -97,9 +98,11 @@ internal static class ExtractMethodSafety
     }
 
     /// <summary>
-    /// Parameters and results are emitted by value. A ref local (writable or readonly) or an <c>in</c> parameter that
-    /// crosses the selection boundary would become a copy: writes through the reference are lost and later changes to
-    /// the referenced storage are not seen. Read-only use is refused too; writes cannot be detected reliably.
+    /// <c>ref</c> and <c>out</c> parameters are passed by reference; other parameters and results are emitted by value.
+    /// A ref local (writable or readonly) or an <c>in</c> parameter that crosses the selection boundary would become a
+    /// copy: writes through the reference are lost and later changes to the referenced storage are not seen. Read-only
+    /// use is refused too; writes cannot be detected reliably. A moved ref assignment to a by-reference parameter is
+    /// refused because it would rebind only the new method's alias, which compiles.
     /// </summary>
     public static string? FindByReferenceRefusal(
         SemanticModel model,
@@ -108,6 +111,19 @@ internal static class ExtractMethodSafety
         IReadOnlySet<ISymbol> carried,
         CancellationToken ct)
     {
+        var rebound = moved
+            .SelectMany(statement => statement.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>())
+            .Select(assignment => model.GetOperation(assignment, ct))
+            .OfType<ISimpleAssignmentOperation>()
+            .Where(assignment => assignment.IsRef)
+            .Select(assignment => assignment.Target)
+            .OfType<IParameterReferenceOperation>()
+            .Select(reference => reference.Parameter)
+            .FirstOrDefault(parameter => parameter.RefKind != RefKind.None && IsDeclaredOutside(parameter, member, moved));
+        if (rebound is not null)
+            return $"Cannot extract: the selection ref-assigns the parameter '{rebound.Name}', which would change only " +
+                "the new method's reference and leave the caller on the old storage. Leave the ref assignment in the caller.";
+
         var copied = carried
             .Concat(ReferencedSymbols(model, moved, ct).Where(symbol => IsDeclaredOutside(symbol, member, moved)))
             .FirstOrDefault(IsReadThroughReference);
