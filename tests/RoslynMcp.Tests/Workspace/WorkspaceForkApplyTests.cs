@@ -199,7 +199,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
                 workspace = await CreateIsolatedWorkspaceAsync();
                 var token = await StoreForkProbePreviewAsync(workspace);
                 service = CreateBlockingForkApplyService(entered, release);
-                cancellation.CancelAfter(HangBackstop);
+                cancellation.CancelAfter(TestHangBackstop.Delay);
                 forkTask = StartForkProbe(service, workspace, token, explicitFilter, cancellation.Token);
                 await WaitForRunnerEnteredAsync(entered.Task, forkTask, cancellation.Token);
                 var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
@@ -229,7 +229,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var primaryFailure = new InvalidOperationException("scenario failed");
         var forkFailure = new InvalidOperationException("fork runner failed");
         var writerFailure = new InvalidOperationException("admitted source writer failed");
-        using var cancellation = new CancellationTokenSource(HangBackstop);
+        using var cancellation = new CancellationTokenSource(TestHangBackstop.Delay);
         IsolatedWorkspaceScope? workspace = null;
         WorkspaceForkApplyService? service = null;
         Task<string>? forkTask = null;
@@ -452,10 +452,6 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
             retention: "drop-always", runTests: true,
             testFilter: explicitFilter ? "FullyQualifiedName=ForkProbe" : null,
             ct: ct);
-
-    // Liveness backstop only: a lost event must fail the test eventually. It is never the assertion, because how long
-    // the fork takes to reach the runner depends on machine load (workspace copy and load run before the runner).
-    private static readonly TimeSpan HangBackstop = TimeSpan.FromMinutes(5);
 
     // Readiness signal: the blocking runner was entered, or the fork ended first and its own failure is surfaced.
     private static async Task WaitForRunnerEnteredAsync(Task entered, Task<string> forkTask, CancellationToken ct)

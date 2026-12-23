@@ -77,7 +77,7 @@ public sealed class NativeFilterRetentionTests
     [DataRow(12000, "/*/N/C/TAILLEAK", 11992)]
     [DataRow(int.MaxValue, "ab", 0)]
     [DataRow(1, "ab", 0)]
-    [Timeout(30000)]
+    [Timeout(TestHangBackstop.TestTimeoutMilliseconds)]
     public async Task Runner_MasksBeforeCaptureWithoutChangingRawOrLiteralArguments(int limit, string filter, int padding)
     {
         var directory = Path.Combine(TestTempRoot.Current, Guid.NewGuid().ToString("N"));
@@ -86,7 +86,7 @@ public sealed class NativeFilterRetentionTests
         var argvPath = Path.Combine(directory, "argv.json");
         await File.WriteAllTextAsync(scriptPath, "[IO.File]::WriteAllText($args[0], (ConvertTo-Json -Compress -InputObject @($args))); $text = $args[2] + ('x' * [int]$args[3]); [Console]::Out.Write($text); [Console]::Error.Write($text); exit 1");
         string[] arguments = ["-NoProfile", "-File", scriptPath, argvPath, "--treenode-filter", filter, padding.ToString(System.Globalization.CultureInfo.InvariantCulture)];
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TestHangBackstop.Delay);
         var result = await new DotnetCommandRunner(limit).RunAsync(directory, "fixture", arguments, null, OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh", timeout.Token);
         var original = filter + new string('x', padding);
         var expectedRaw = original.Length > limit ? original[^limit..] : original;
@@ -213,7 +213,7 @@ public sealed class NativeFilterRetentionTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    [Timeout(30000)]
+    [Timeout(TestHangBackstop.TestTimeoutMilliseconds)]
     public async Task FilteredRunner_EarlyKillAndCancellationJoinOwnedPumps(bool cancel)
     {
         var directory = Path.Combine(TestTempRoot.Current, Guid.NewGuid().ToString("N"));
@@ -221,7 +221,7 @@ public sealed class NativeFilterRetentionTests
         var script = Path.Combine(directory, "lifecycle.ps1");
         var ready = Path.Combine(directory, "ready");
         await File.WriteAllTextAsync(script, "[Console]::Out.Write('MSB3027');[Console]::Out.Flush();[Console]::Error.Write('MSB3027');[Console]::Error.Flush();[IO.File]::WriteAllText($args[0], 'ready');Start-Sleep -Seconds 15;exit 1");
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cancellation = new CancellationTokenSource(TestHangBackstop.Delay);
         var kills = 0;
         var runner = new DotnetCommandRunner(12000, process =>
         {
@@ -235,8 +235,7 @@ public sealed class NativeFilterRetentionTests
         {
             if (cancel)
             {
-                var deadline = DateTime.UtcNow.AddSeconds(10);
-                while (!File.Exists(ready) && !task.IsCompleted && DateTime.UtcNow < deadline)
+                while (!File.Exists(ready) && !task.IsCompleted)
                     await Task.Delay(10);
                 Assert.IsTrue(File.Exists(ready), "The owned child must emit both streams before cancellation.");
                 await cancellation.CancelAsync();
