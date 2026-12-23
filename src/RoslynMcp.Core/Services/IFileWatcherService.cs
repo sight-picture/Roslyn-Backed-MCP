@@ -23,6 +23,15 @@ public interface IFileWatcherService : IDisposable
     /// </summary>
     void Watch(string workspaceId, string workspacePath);
 
+    /// <summary>
+    /// Records the content of the watched files of a watched workspace. Call it after
+    /// <see cref="Watch"/> and before reading disk for a load. After a watcher buffer overflow only
+    /// content that differs from this record marks the workspace stale. The first record applies at
+    /// once; a later one replaces it when <see cref="ClearStaleIfNoExternalEditSince"/> succeeds.
+    /// An unknown workspace is ignored.
+    /// </summary>
+    void CaptureBaseline(string workspaceId);
+
     /// <summary>Stop watching a workspace.</summary>
     void Unwatch(string workspaceId);
 

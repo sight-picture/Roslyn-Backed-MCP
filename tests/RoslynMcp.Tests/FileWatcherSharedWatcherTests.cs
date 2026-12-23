@@ -605,6 +605,176 @@ public sealed class FileWatcherSharedWatcherTests
         });
     }
 
+    /// <summary>
+    /// A buffer overflow with no tracked content change (excluded-directory churn, a timestamp
+    /// touch) restores the watchers and leaves the workspaces fresh.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void OverflowWithoutWatchedChange_StaysFresh(bool sharedWatcher)
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, parent, a, b) =>
+        {
+            var source = Path.Combine(a.Root, "Real.cs");
+            Quiet(factory);
+            File.WriteAllText(a.Solution, "<Solution />");
+            File.WriteAllText(b.Solution, "<Solution />");
+            File.WriteAllText(source, "class Real { }");
+            var linkTarget = Directory.CreateDirectory(Path.Combine(parent, "linked-target")).FullName;
+            var link = Path.Combine(a.Root, "linked");
+            WorkspaceForkGraphReplayTests.CreateLink(link, linkTarget);
+            watcher.CaptureBaseline(a.Id);
+            watcher.CaptureBaseline(b.Id);
+            var overflowed = sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root);
+            foreach (var excluded in new[] { "obj", ForkStorageDirectoryName.Create(DateTimeOffset.UtcNow, "copy") })
+            {
+                var directory = Directory.CreateDirectory(Path.Combine(a.Root, excluded)).FullName;
+                File.WriteAllText(Path.Combine(directory, "Churn.cs"), "class Churn { }");
+            }
+            File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours(-1));
+            File.WriteAllText(Path.Combine(linkTarget, "Linked.cs"), "class Linked { }");
+
+            overflowed.RaiseOverflow();
+            Directory.Delete(link);
+
+            Assert.IsFalse(watcher.IsStale(a.Id));
+            Assert.IsFalse(watcher.IsStale(b.Id));
+            var replacement = sharedWatcher ? factory.LatestShared(parent) : factory.LatestTree(a.Root);
+            Assert.AreNotSame(overflowed, replacement);
+            Assert.AreEqual(1, overflowed.DisposeCalls, "Every subscriber must have left the overflowed watcher.");
+            replacement.RaiseChanged(sharedWatcher ? ".editorconfig" : "Real.cs");
+            // The raised .editorconfig does not exist, so it too reads as an external edit.
+            Assert.IsTrue(watcher.IsStale(a.Id), "The replacement watcher must still report changes.");
+        });
+    }
+
+    /// <summary>A tracked change whose event was dropped is found by the comparison after the overflow.</summary>
+    [TestMethod]
+    [DataRow("rewrite-preserving-write-time")]
+    [DataRow("rewrite-hidden-file")]
+    [DataRow("new-file")]
+    [DataRow("deleted-props")]
+    [DataRow("ancestor-editorconfig")]
+    [DataRow("deleted-solution")]
+    [DataRow("unreadable-file")]
+    public void OverflowAfterDroppedChange_IsStale(string change)
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, parent, a, b) =>
+        {
+            var source = Path.Combine(a.Root, "Real.cs");
+            Quiet(factory);
+            File.WriteAllText(b.Solution, "<Solution />");
+            var props = Path.Combine(a.Root, "Directory.Build.props");
+            var config = Path.Combine(parent, ".editorconfig");
+            File.WriteAllText(a.Solution, "<Solution />");
+            File.WriteAllText(source, "class Real1 { }");
+            if (change == "rewrite-hidden-file" && OperatingSystem.IsWindows())
+                File.SetAttributes(source, FileAttributes.Hidden);
+            File.WriteAllText(props, "<Project />");
+            File.WriteAllText(config, "root = true");
+            var written = File.GetLastWriteTimeUtc(source);
+            var removed = new List<string>();
+            watcher.WorkspaceRootMissing += removed.Add;
+            watcher.CaptureBaseline(a.Id);
+            var overflowed = change == "ancestor-editorconfig" ? factory.Shared(parent) : factory.Tree(a.Root);
+            FileStream? held = null;
+            switch (change)
+            {
+                case "rewrite-preserving-write-time":
+                case "rewrite-hidden-file":
+                    // Same length, same write time: only the content differs. Hidden files cannot be
+                    // recreated, so the bytes are written in place.
+                    using (var stream = new FileStream(source, FileMode.Open, FileAccess.Write))
+                        stream.Write("class Real2 { }"u8);
+                    File.SetLastWriteTimeUtc(source, written);
+                    break;
+                case "new-file": File.WriteAllText(Path.Combine(a.Root, "Added.cs"), "class Added { }"); break;
+                case "deleted-props": File.Delete(props); break;
+                case "ancestor-editorconfig": File.WriteAllText(config, "root = false"); break;
+                case "deleted-solution": File.Delete(a.Solution); break;
+                case "unreadable-file": held = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.None); break;
+            }
+
+            var beforeOverflow = DateTime.UtcNow;
+            overflowed.RaiseOverflow();
+            held?.Dispose();
+
+            Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
+            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, beforeOverflow));
+            CollectionAssert.AreEqual(
+                change == "deleted-solution" ? new[] { a.Id } : Array.Empty<string>(), removed);
+        });
+    }
+
+    /// <summary>Without a comparison the overflow counts as lost coverage, which only a rearm lifts.</summary>
+    [TestMethod]
+    [DataRow("no-baseline")]
+    [DataRow("baseline-unreadable")]
+    [DataRow("rearm-fails")]
+    public void OverflowThatCannotBeVerified_CountsAsLostCoverage(string cause)
+    {
+        string? failingDirectory = null;
+        var factory = new RaisableWatcherFactory((_, directory) =>
+            directory == failingDirectory ? new IOException("watch limit reached") : null);
+        WithTwoWorkspaces(factory, (watcher, _, a, _) =>
+        {
+            Quiet(factory);
+            if (cause == "baseline-unreadable")
+            {
+                Directory.Delete(a.Root);
+                watcher.CaptureBaseline(a.Id);
+                Directory.CreateDirectory(a.Root);
+            }
+
+            File.WriteAllText(a.Solution, "<Solution />");
+            if (cause == "rearm-fails")
+            {
+                watcher.CaptureBaseline(a.Id);
+                failingDirectory = a.Root;
+            }
+
+            factory.Tree(a.Root).RaiseOverflow();
+
+            Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
+            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+        });
+    }
+
+    /// <summary>The server's own .editorconfig write found by a comparison stays attributed to the apply.</summary>
+    [TestMethod]
+    public void OverflowAfterOwnedEditorConfigWrite_KeepsTheApplyReason()
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, _, a, _) =>
+        {
+            var config = Path.Combine(a.Root, ".editorconfig");
+            Quiet(factory);
+            File.WriteAllText(a.Solution, "<Solution />");
+            File.WriteAllText(config, "root = true");
+            watcher.CaptureBaseline(a.Id);
+            var tree = factory.Tree(a.Root);
+            ((IEditorConfigWriteCoordinator)watcher).RunOwnedWrite(a.Id, config, transaction =>
+            {
+                transaction.WriteBytes("root = false"u8.ToArray());
+                return true;
+            });
+
+            tree.RaiseOverflow();
+
+            Assert.AreEqual(StaleReasons.Apply, watcher.GetStaleReason(a.Id));
+        });
+    }
+
+    // Only explicitly raised events count, so the change under test is one the watcher dropped.
+    private static void Quiet(RaisableWatcherFactory factory)
+    {
+        foreach (var created in factory.Created)
+            created.EnableRaisingEvents = false;
+    }
+
     private sealed record WatchedRoot(string Id, string Root)
     {
         public string Solution => Path.Combine(Root, "Sample.slnx");

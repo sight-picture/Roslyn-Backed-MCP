@@ -75,7 +75,11 @@ internal sealed class RaisableWatcherFactory
             base.Dispose(disposing);
         }
 
-        public void RaiseError() => OnError(new ErrorEventArgs(new InternalBufferOverflowException()));
+        /// <summary>A failure that leaves the watcher unusable.</summary>
+        public void RaiseError() => OnError(new ErrorEventArgs(new IOException("watcher failed")));
+
+        /// <summary>A dropped-events report from a watcher that may still be usable.</summary>
+        public void RaiseOverflow() => OnError(new ErrorEventArgs(new InternalBufferOverflowException()));
 
         public void RaiseCreated(string relativeName) =>
             OnCreated(new FileSystemEventArgs(WatcherChangeTypes.Created, Path, relativeName));
