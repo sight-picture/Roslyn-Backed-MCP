@@ -545,6 +545,120 @@ public sealed class DiLifetimeOverrideTests : IsolatedWorkspaceTestBase
             ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Every registration overload reports its service/implementation pair from the role of each
+    /// parameter (service key, factory, instance, <c>Type</c>), not from its position.
+    /// </summary>
+    [TestMethod]
+    public async Task Registration_Overloads_Report_Types_By_Parameter_Role()
+    {
+        (string Call, string Types)[] cases =
+        [
+            ("services.AddScoped(typeof(FooScoped));", "FooScoped / FooScoped"),
+            ("services.AddScoped(typeof(IFoo), sp => new FooScoped());", "IFoo / FooScoped"),
+            ("services.AddSingleton(typeof(IFoo), new FooSingleton());", "IFoo / FooSingleton"),
+            ("services.AddKeyedScoped(typeof(IFoo), \"key\", typeof(FooScoped));", "IFoo / FooScoped"),
+            ("services.AddKeyedSingleton<IFoo>(\"key\", new FooSingleton());", "IFoo / FooSingleton"),
+            ("services.AddKeyedScoped<IFoo>(\"key\", (sp, key) => new FooScoped());", "IFoo / FooScoped"),
+            ("services.AddKeyedTransient<FooScoped>(\"key\");", "FooScoped / FooScoped"),
+        ];
+
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await WriteServiceCollectionFixtureAsync(workspace, CancellationToken.None);
+        var calls = string.Concat(cases.Select(item => $"        {item.Call}\n"));
+        await WriteRegistrationFileAsync(
+            workspace,
+            "RegistrationsAlpha.cs",
+            $"namespace SampleLib;\n\npublic static class RegistrationsAlpha\n{{\n    public static void Configure(IServiceCollection services)\n    {{\n{calls}    }}\n}}\n",
+            CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var registrations = await DiRegistrationService.GetDiRegistrationsAsync(
+            workspace.WorkspaceId, projectFilter: "SampleLib", CancellationToken.None);
+
+        CollectionAssert.AreEqual(
+            cases.Select(item => $"{item.Call} => {item.Types}").ToArray(),
+            registrations.OrderBy(r => r.Line)
+                .Zip(cases, (r, item) => $"{item.Call} => {ImplementationLeaf(r.ServiceType)} / {ImplementationLeaf(r.ImplementationType)}")
+                .ToArray());
+        Assert.AreEqual(cases.Length, registrations.Count);
+    }
+
+    /// <summary>
+    /// Override chains group on service type AND service key: only registrations MS.DI could
+    /// resolve against each other may mark one another overridden or shadowed.
+    /// </summary>
+    [TestMethod]
+    public async Task Override_Chains_Group_By_Service_Type_And_Key_Identity()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await WriteServiceCollectionFixtureAsync(workspace, CancellationToken.None);
+        await WriteRegistrationFileAsync(workspace, "KeyedRegistrations.cs", KeyedRegistrationsSource, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var scan = await DiRegistrationService.GetDiRegistrationsWithOverridesAsync(
+            workspace.WorkspaceId, projectFilter: "SampleLib", CancellationToken.None);
+
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "IConstantKey: overridden,winning",
+                "INullKey: overridden,winning",
+                "IStaticMemberKey: overridden,winning",
+                "ITryAddKeyed: winning,shadowed",
+                "ITypeKey: overridden,winning",
+            },
+            scan.OverrideChains
+                .Select(c => $"{ImplementationLeaf(c.ServiceType)}: {string.Join(',', c.Registrations.Select(r => r.EffectiveStatus))}")
+                .ToArray());
+    }
+
+    private const string KeyedRegistrationsSource = """
+        namespace SampleLib;
+        public interface IDistinctKeys { }
+        public sealed class DistinctKeys : IDistinctKeys { }
+        public interface IConstantKey { }
+        public sealed class ConstantKey : IConstantKey { }
+        public interface INullKey { }
+        public sealed class NullKey : INullKey { }
+        public interface ITypeKey { }
+        public sealed class TypeKey : ITypeKey { }
+        public interface IStaticMemberKey { }
+        public sealed class StaticMemberKey : IStaticMemberKey { }
+        public interface IUniqueKey { }
+        public sealed class UniqueKey : IUniqueKey { }
+        public interface ITryAddKeyed { }
+        public sealed class TryAddKeyed : ITryAddKeyed { }
+        public sealed class KeyHolder { public string Key = "k"; }
+        public static class KeyedRegistrations
+        {
+            private const string Name = "same";
+            private static readonly object Shared = new object();
+            private static string NextKey() => "next";
+
+            public static void Configure(IServiceCollection services, KeyHolder a, KeyHolder b)
+            {
+                services.AddKeyedSingleton<IDistinctKeys, DistinctKeys>("one");
+                services.AddKeyedSingleton<IDistinctKeys, DistinctKeys>("two");
+                services.AddSingleton<IDistinctKeys, DistinctKeys>();
+                services.AddKeyedSingleton<IConstantKey, ConstantKey>("same");
+                services.AddKeyedScoped<IConstantKey, ConstantKey>(Name);
+                services.AddKeyedSingleton<INullKey, NullKey>(null);
+                services.AddSingleton<INullKey, NullKey>();
+                services.AddKeyedSingleton<ITypeKey, TypeKey>(typeof(TypeKey));
+                services.AddKeyedScoped<ITypeKey, TypeKey>(typeof(SampleLib.TypeKey));
+                services.AddKeyedSingleton<IStaticMemberKey, StaticMemberKey>(Shared);
+                services.AddKeyedScoped<IStaticMemberKey, StaticMemberKey>(KeyedRegistrations.Shared);
+                services.AddKeyedSingleton<IUniqueKey, UniqueKey>(NextKey());
+                services.AddKeyedScoped<IUniqueKey, UniqueKey>(NextKey());
+                services.AddKeyedSingleton<IUniqueKey, UniqueKey>(a.Key);
+                services.AddKeyedScoped<IUniqueKey, UniqueKey>(b.Key);
+                services.AddKeyedScoped(typeof(ITryAddKeyed), "k", typeof(TryAddKeyed));
+                services.TryAddKeyedScoped(typeof(ITryAddKeyed), "k", typeof(TryAddKeyed));
+            }
+        }
+        """;
+
     private static async Task WriteServiceCollectionFixtureAsync(IsolatedWorkspaceScope workspace, CancellationToken ct)
     {
         AddDependencyInjectionReferences(workspace, "SampleLib");
@@ -648,7 +762,8 @@ public static class OpaqueFactory
                 {
                     Assert.AreEqual(1, root.GetProperty("overrideChainCount").GetInt32());
                     var chain = root.GetProperty("overrideChains")[0];
-                    Assert.AreEqual("Singleton", chain.GetProperty("winningLifetime").GetString());
+                    // The last unkeyed descriptor wins; the later keyed Singleton is not in this chain.
+                    Assert.AreEqual("Transient", chain.GetProperty("winningLifetime").GetString());
                 }
             }
             var pages = new List<string>();
@@ -711,8 +826,13 @@ public static class OpaqueFactory
         using var legacy = JsonDocument.Parse(await AdvancedAnalysisTools.GetDiRegistrations(
             WorkspaceExecutionGate, DiRegistrationService, workspace.WorkspaceId, projectName: "SampleLib", limit: 500));
         Assert.AreEqual(rows.Length, legacy.RootElement.GetProperty("totalCount").GetInt32());
-        var chain = document.RootElement.GetProperty("overrideChains").EnumerateArray()
-            .Single(item => item.GetProperty("serviceType").GetString() == "SampleLib.IThing");
+        // Keyed and unkeyed descriptors never override each other, so IThing has one chain for each.
+        var thingChains = document.RootElement.GetProperty("overrideChains").EnumerateArray()
+            .Where(item => item.GetProperty("serviceType").GetString() == "SampleLib.IThing")
+            .ToArray();
+        Assert.AreEqual(2, thingChains.Length);
+        var chain = thingChains.Single(item => item.GetProperty("registrations").EnumerateArray()
+            .All(row => !row.GetProperty("registrationMethod").GetString()!.StartsWith("AddKeyed", StringComparison.Ordinal)));
         var tryAdds = chain.GetProperty("registrations").EnumerateArray()
             .Where(row => row.GetProperty("registrationMethod").GetString()!.StartsWith("TryAdd", StringComparison.Ordinal))
             .ToArray();

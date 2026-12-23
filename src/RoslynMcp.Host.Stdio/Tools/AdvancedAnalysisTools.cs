@@ -63,7 +63,7 @@ public static class AdvancedAnalysisTools
         IDiRegistrationService diRegistrationService,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Optional: filter by project name")] string? projectName = null,
-        [Description("When true, also emit overrideChains[] grouping registrations by service type with the winning lifetime, lifetime-mismatch flag (Singleton vs Scoped vs Transient), and dead-registration count. Default: false (legacy shape: count + registrations[] — now augmented with totalCount/hasMore/offset/limit for paging).")] bool showLifetimeOverrides = false,
+        [Description("When true, also emit overrideChains[] grouping registrations by service type and key with the winning lifetime, lifetime-mismatch flag (Singleton vs Scoped vs Transient), and dead-registration count. Default: false (legacy shape: count + registrations[] — now augmented with totalCount/hasMore/offset/limit for paging).")] bool showLifetimeOverrides = false,
         [Description("When true, return a compact aggregate shape for large DI graphs. The detailed/default response is paginated via offset/limit when false.")] bool summary = false,
         [Description("0-based offset into the paginated response. Applies to the registrations list in detailed mode and to the override-chain summary page when summary=true.")] int offset = 0,
         [Description("Maximum items returned per call. Applies to the registrations list in detailed mode (default 100) and to the override-chain summary page when summary=true (clamped to [1, 500]).")] int limit = 100,
@@ -108,7 +108,7 @@ public static class AdvancedAnalysisTools
             }
 
             // di-lifetime-mismatch-detection: opt-in path returns the (paged) registrations
-            // list plus the per-service-type override chains. Override-chain output remains
+            // list plus the override chains per service type and key. Override-chain output remains
             // unpaged in this mode — callers needing chain-level paging use summary=true.
             if (summary)
             {

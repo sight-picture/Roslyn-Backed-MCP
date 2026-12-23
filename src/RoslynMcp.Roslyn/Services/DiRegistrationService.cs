@@ -55,7 +55,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
         private IReadOnlyList<DiRegistrationOverrideChainDto>? _overrideChains;
 
         public ScanSnapshot(
-            IReadOnlyList<DiRegistrationDto> raw,
+            IReadOnlyList<ScannedRegistration> raw,
             IReadOnlyList<DiRegistrationDto> legacyView,
             IReadOnlySet<string> enumerableConsumedServiceTypes,
             int failedDocumentCount)
@@ -66,7 +66,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
             FailedDocumentCount = failedDocumentCount;
         }
 
-        public IReadOnlyList<DiRegistrationDto> Raw { get; }
+        public IReadOnlyList<ScannedRegistration> Raw { get; }
 
         public IReadOnlyList<DiRegistrationDto> LegacyView { get; }
 
@@ -188,9 +188,10 @@ public sealed class DiRegistrationService : IDiRegistrationService
         // di-lifetime-mismatch-detection: derive the legacy view once at cache-population time
         // so every repeat call returns the same reference (preserves the Top10V2Regression
         // GetDiRegistrations_RepeatCallSameVersion_ReturnsCachedReference contract).
-        var legacyView = scan.Registrations.Count == 0
-            ? (IReadOnlyList<DiRegistrationDto>)Array.Empty<DiRegistrationDto>()
-            : scan.Registrations.Where(r => !IsTryAddMethod(r.RegistrationMethod)).ToList();
+        var legacyView = scan.Registrations
+            .Select(r => r.Dto)
+            .Where(r => !IsTryAddMethod(r.RegistrationMethod))
+            .ToList();
         var snapshot = new ScanSnapshot(
             scan.Registrations,
             legacyView,
@@ -207,6 +208,12 @@ public sealed class DiRegistrationService : IDiRegistrationService
     }
 
     /// <summary>
+    /// A registration plus the identity of its service key (see <see cref="ResolveKeyIdentity"/>),
+    /// which the public DTO does not carry.
+    /// </summary>
+    private sealed record ScannedRegistration(DiRegistrationDto Dto, object? KeyIdentity);
+
+    /// <summary>
     /// get-di-registrations-multi-registration-overcounting: bundles the raw registrations with
     /// the set of service types that are consumed via <c>IEnumerable&lt;T&gt;</c> /
     /// <c>IReadOnlyList&lt;T&gt;</c> / <c>IList&lt;T&gt;</c> / <c>T[]</c> in constructor or
@@ -214,14 +221,14 @@ public sealed class DiRegistrationService : IDiRegistrationService
     /// for intentional multi-registration patterns.
     /// </summary>
     private sealed record ScanResult(
-        IReadOnlyList<DiRegistrationDto> Registrations,
+        IReadOnlyList<ScannedRegistration> Registrations,
         IReadOnlySet<string> EnumerableConsumedServiceTypes,
         int FailedDocumentCount);
 
     private async Task<ScanResult> ScanProjectsAsync(
         string workspaceId, Solution solution, string? projectFilter, CancellationToken ct)
     {
-        var results = new List<DiRegistrationDto>();
+        var results = new List<ScannedRegistration>();
         // get-di-registrations-multi-registration-overcounting: collect every service type that
         // appears as the type-argument of IEnumerable<T>/IReadOnlyList<T>/IList<T> or as the
         // element type of T[] in a ctor parameter or property declaration. These are the
@@ -269,8 +276,8 @@ public sealed class DiRegistrationService : IDiRegistrationService
                 var invocations = root.DescendantNodes().OfType<InvocationExpressionSyntax>();
                 foreach (var invocation in invocations)
                 {
-                    if (TryCreateDiRegistration(invocation, semanticModel, serviceCollectionType, ct, out var dto))
-                        results.Add(dto);
+                    if (TryCreateDiRegistration(invocation, semanticModel, serviceCollectionType, ct, out var registration))
+                        results.Add(registration);
                 }
 
                 // get-di-registrations-multi-registration-overcounting: same syntax walk
@@ -351,9 +358,9 @@ public sealed class DiRegistrationService : IDiRegistrationService
         SemanticModel semanticModel,
         INamedTypeSymbol? serviceCollectionType,
         CancellationToken ct,
-        out DiRegistrationDto dto)
+        out ScannedRegistration registration)
     {
-        dto = default!;
+        registration = default!;
 
         var symbolInfo = semanticModel.GetSymbolInfo(invocation, ct);
         if (symbolInfo.Symbol is not IMethodSymbol method)
@@ -371,69 +378,138 @@ public sealed class DiRegistrationService : IDiRegistrationService
         // Bind payload order to parameters, so named static calls can place the receiver anywhere.
         // Reduced extensions have an implicit receiver whose syntax is not an ArgumentSyntax.
         var args = operation.Arguments
-            .Where(argument => !explicitStaticCall ||
-                !SymbolEqualityComparer.Default.Equals(argument.Parameter, method.Parameters[0]))
+            .Where(argument => argument.Syntax is ArgumentSyntax && (!explicitStaticCall ||
+                !SymbolEqualityComparer.Default.Equals(argument.Parameter, method.Parameters[0])))
             .OrderBy(argument => argument.Parameter?.Ordinal)
-            .Select(argument => argument.Syntax)
-            .OfType<ArgumentSyntax>()
             .ToArray();
 
         var lifetime = MapDiLifetime(method.Name);
         if (lifetime is null)
             return false;
 
-        var serviceType = "unknown";
-        var implType = "unknown";
-
-        if (method.TypeArguments.Length == 2)
+        // Classify each argument by the role of its parameter on the original definition, never by
+        // position: the key, factory, instance and Type overloads put them in different slots.
+        IArgumentOperation? serviceKey = null;
+        IArgumentOperation? factory = null;
+        IArgumentOperation? instance = null;
+        var typeArgumentsByValue = new List<IArgumentOperation>(2);
+        foreach (var argument in args)
         {
-            serviceType = method.TypeArguments[0].ToDisplayString();
+            var parameter = argument.Parameter?.OriginalDefinition;
+            if (parameter is null)
+                continue;
+
+            if (parameter.Name == "serviceKey")
+                serviceKey = argument;
+            else if (parameter.Type.TypeKind == TypeKind.Delegate)
+                factory = argument;
+            else if (IsSystemType(parameter.Type))
+                typeArgumentsByValue.Add(argument);
+            else
+                instance ??= argument;
+        }
+
+        var genericCount = method.TypeArguments.Length is 1 or 2 ? method.TypeArguments.Length : 0;
+        var serviceType = genericCount > 0 ? method.TypeArguments[0].ToDisplayString()
+            : typeArgumentsByValue.Count > 0 ? ResolveTypeExpression(typeArgumentsByValue[0], semanticModel, ct)
+            : "unknown";
+
+        // With a generic service type the first Type argument names the implementation; with a
+        // Type service argument it is the second one.
+        var implementationTypeIndex = genericCount == 1 ? 0 : 1;
+        string implType;
+        if (genericCount == 2)
+        {
             implType = method.TypeArguments[1].ToDisplayString();
         }
-        else if (method.TypeArguments.Length == 1)
+        else if (typeArgumentsByValue.Count > implementationTypeIndex)
         {
-            serviceType = method.TypeArguments[0].ToDisplayString();
-            if (args.Length > 0 &&
-                args[0].Expression is AnonymousFunctionExpressionSyntax or LambdaExpressionSyntax)
-            {
-                // Resolve the implementation from the lambda's returned expression: a forward
-                // (sp => sp.GetRequiredService<FileSnapshotReader>()) reports
-                // FileSnapshotReader; a construction (sp => new Foo(sp.GetRequiredService<Bar>()))
-                // reports Foo, never its Bar dependency. Falls back to the opaque "factory"
-                // sentinel for any other returned shape.
-                implType = TryResolveLambdaReturnType(args[0].Expression, semanticModel, ct) ?? "factory";
-            }
-            else if (args.Length > 0)
-            {
-                // FLAG-11B: When the argument is an instance (not a lambda factory), the
-                // implementation is whatever runtime object the caller passes. Try to resolve
-                // the argument's compile-time type via the semantic model and report that;
-                // fall back to "instance" rather than mirroring the service type.
-                implType = ResolveInstanceArgumentType(args[0].Expression, semanticModel, ct) ?? "instance";
-            }
-            else
-            {
-                implType = serviceType;
-            }
+            implType = ResolveTypeExpression(typeArgumentsByValue[implementationTypeIndex], semanticModel, ct);
         }
-
-        if (serviceType == "unknown" &&
-            TryGetDiTypesFromTypeOfArguments(args, semanticModel, ct, out var st, out var it))
+        else if (factory is not null)
         {
-            serviceType = st;
-            implType = it;
+            // Resolve the implementation from the lambda's returned expression: a forward
+            // (sp => sp.GetRequiredService<FileSnapshotReader>()) reports FileSnapshotReader; a
+            // construction (sp => new Foo(sp.GetRequiredService<Bar>())) reports Foo, never its
+            // Bar dependency. Falls back to the opaque "factory" sentinel for any other shape.
+            implType = TryResolveLambdaReturnType(ArgumentExpression(factory), semanticModel, ct) ?? "factory";
+        }
+        else if (instance is not null && serviceType != "unknown")
+        {
+            // FLAG-11B: the implementation is whatever runtime object the caller passes; report
+            // its compile-time type, or "instance" rather than mirroring the service type.
+            implType = ResolveInstanceArgumentType(ArgumentExpression(instance), semanticModel, ct) ?? "instance";
+        }
+        else
+        {
+            implType = serviceType;
         }
 
         var lineSpan = invocation.GetLocation().GetLineSpan();
-        dto = new DiRegistrationDto(
-            serviceType,
-            implType,
-            lifetime,
-            lineSpan.Path,
-            lineSpan.StartLinePosition.Line + 1,
-            method.Name);
+        registration = new ScannedRegistration(
+            new DiRegistrationDto(
+                serviceType,
+                implType,
+                lifetime,
+                lineSpan.Path,
+                lineSpan.StartLinePosition.Line + 1,
+                method.Name),
+            ResolveKeyIdentity(serviceKey));
         return true;
     }
+
+    private static ExpressionSyntax ArgumentExpression(IArgumentOperation argument) =>
+        ((ArgumentSyntax)argument.Syntax).Expression;
+
+    private static bool IsSystemType(ITypeSymbol type) =>
+        type is { Name: "Type", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
+    /// <summary>
+    /// The type named by a <c>Type</c>-valued argument. Only a <c>typeof</c> expression names one
+    /// statically; anything else is <c>unknown</c>.
+    /// </summary>
+    private static string ResolveTypeExpression(IArgumentOperation argument, SemanticModel semanticModel, CancellationToken ct) =>
+        ArgumentExpression(argument) is TypeOfExpressionSyntax typeOf
+            ? ResolveTypeOfArgument(typeOf, semanticModel, ct)
+            : "unknown";
+
+    /// <summary>
+    /// Value identity of a registration's service key: <c>null</c> when unkeyed (no key parameter
+    /// or a constant <c>null</c>), an equatable value when the key is statically comparable
+    /// (constant, <c>typeof</c>, static field or property), otherwise a fresh object so the
+    /// registration never chains with another. Built from symbol names, not symbols, so identities
+    /// compare across project compilations.
+    /// </summary>
+    private static object? ResolveKeyIdentity(IArgumentOperation? serviceKey)
+    {
+        if (serviceKey is null)
+            return null;
+
+        var value = serviceKey.Value;
+        while (value is IConversionOperation { Type.SpecialType: SpecialType.System_Object } conversion)
+            value = conversion.Operand;
+
+        if (value.ConstantValue.HasValue)
+        {
+            return value.ConstantValue.Value is { } constant
+                ? ("constant", TypeIdentity(value.Type!), constant)
+                : null;
+        }
+
+        return value switch
+        {
+            ITypeOfOperation { TypeOperand: { TypeKind: not (TypeKind.TypeParameter or TypeKind.Error) } operand } =>
+                ("type", TypeIdentity(operand)),
+            IFieldReferenceOperation { Field: { IsStatic: true } field } =>
+                ("member", TypeIdentity(field.ContainingType), field.Name),
+            IPropertyReferenceOperation { Property: { IsStatic: true } property } =>
+                ("member", TypeIdentity(property.ContainingType), property.Name),
+            _ => new object(),
+        };
+    }
+
+    private static (string? Assembly, string Name) TypeIdentity(ITypeSymbol type) =>
+        (type.ContainingAssembly?.Name, type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
 
     private static string? MapDiLifetime(string methodName) => methodName switch
     {
@@ -450,6 +526,9 @@ public sealed class DiRegistrationService : IDiRegistrationService
         "TryAddSingleton" => "Singleton",
         "TryAddScoped" => "Scoped",
         "TryAddTransient" => "Transient",
+        "TryAddKeyedSingleton" => "Singleton",
+        "TryAddKeyedScoped" => "Scoped",
+        "TryAddKeyedTransient" => "Transient",
         "TryAddEnumerable" => "Enumerable",
         _ => null
     };
@@ -459,45 +538,18 @@ public sealed class DiRegistrationService : IDiRegistrationService
         "TryAddSingleton" => true,
         "TryAddScoped" => true,
         "TryAddTransient" => true,
+        "TryAddKeyedSingleton" => true,
+        "TryAddKeyedScoped" => true,
+        "TryAddKeyedTransient" => true,
         "TryAddEnumerable" => true,
         _ => false
     };
-
-    private static bool TryGetDiTypesFromTypeOfArguments(
-        IReadOnlyList<ArgumentSyntax> args,
-        SemanticModel semanticModel,
-        CancellationToken ct,
-        out string serviceType,
-        out string implType)
-    {
-        serviceType = "unknown";
-        implType = "unknown";
-        if (args.Count >= 2 &&
-            args[0].Expression is TypeOfExpressionSyntax t0 &&
-            args[1].Expression is TypeOfExpressionSyntax t1)
-        {
-            // FLAG-11A: typeof(X) is itself a System.Type expression — the SEMANTIC type of the
-            // typeof expression is always System.Type. The actual type being captured lives in
-            // the inner TypeSyntax (t0.Type). Resolve the inner type via GetTypeInfo on .Type
-            // (or GetSymbolInfo for unbound generics) so we capture e.g. ILogger<>, not Type.
-            var st = ResolveTypeOfArgument(t0, semanticModel, ct);
-            var it = ResolveTypeOfArgument(t1, semanticModel, ct);
-            if (st is not null && it is not null)
-            {
-                serviceType = st;
-                implType = it;
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     /// <summary>
     /// FLAG-11A: Resolve the inner type of a <c>typeof(X)</c> expression. Handles bound and
     /// unbound generic types (e.g., <c>typeof(ILogger&lt;&gt;)</c>).
     /// </summary>
-    private static string? ResolveTypeOfArgument(TypeOfExpressionSyntax typeOf, SemanticModel semanticModel, CancellationToken ct)
+    private static string ResolveTypeOfArgument(TypeOfExpressionSyntax typeOf, SemanticModel semanticModel, CancellationToken ct)
     {
         // First try regular type info on the inner type syntax.
         var typeInfo = semanticModel.GetTypeInfo(typeOf.Type, ct);
@@ -511,7 +563,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
         var symbolInfo = semanticModel.GetSymbolInfo(typeOf.Type, ct);
         if (symbolInfo.Symbol is INamedTypeSymbol named)
         {
-            return named.IsUnboundGenericType ? named.ToDisplayString() : named.ToDisplayString();
+            return named.ToDisplayString();
         }
 
         // Final fallback: return the syntactic text so the caller at least sees what was passed.
@@ -622,15 +674,15 @@ public sealed class DiRegistrationService : IDiRegistrationService
     }
 
     /// <summary>
-    /// di-lifetime-mismatch-detection: project the raw scan into per-service-type override
-    /// chains. Models MS.DI's descriptor resolution semantics:
+    /// di-lifetime-mismatch-detection: project the raw scan into override chains, one per service
+    /// type and service key. Models MS.DI's descriptor resolution semantics:
     /// <list type="bullet">
     ///   <item><description>Source order is determined by file path then line number across
     ///   the matched projects. This is a deterministic static approximation of the runtime
     ///   call order; it cannot model conditional branches that swap composition-root entries
     ///   at startup.</description></item>
     ///   <item><description>Each <c>Add*</c> call appends a descriptor; each <c>TryAdd*</c>
-    ///   call appends only if no descriptor exists yet for that service type.</description></item>
+    ///   call appends only if no descriptor exists yet for that service type and key.</description></item>
     ///   <item><description>The "winner" returned by <c>GetService&lt;TService&gt;()</c> is the
     ///   LAST descriptor in the resulting list.</description></item>
     ///   <item><description>Earlier descriptors are <c>overridden</c>; <c>TryAdd*</c> calls
@@ -643,18 +695,18 @@ public sealed class DiRegistrationService : IDiRegistrationService
     ///   returns every registration for these consumers via <c>GetServices&lt;T&gt;()</c>, so
     ///   multi-registration is intentional rather than dead.</description></item>
     /// </list>
-    /// Service types with only one registration are also skipped from the chain output
+    /// A service type and key with only one registration is also skipped from the chain output
     /// (no override, nothing to flag).
     /// </summary>
     private static IReadOnlyList<DiRegistrationOverrideChainDto> BuildOverrideChains(
-        IReadOnlyList<DiRegistrationDto> rawRegistrations,
+        IReadOnlyList<ScannedRegistration> rawRegistrations,
         IReadOnlySet<string> enumerableConsumedServiceTypes)
     {
         var chains = new List<DiRegistrationOverrideChainDto>();
         var groups = rawRegistrations
-            .Where(r => !string.Equals(r.ServiceType, "unknown", StringComparison.Ordinal))
-            .Where(r => !enumerableConsumedServiceTypes.Contains(r.ServiceType))
-            .GroupBy(r => r.ServiceType, StringComparer.Ordinal);
+            .Where(r => !string.Equals(r.Dto.ServiceType, "unknown", StringComparison.Ordinal))
+            .Where(r => !enumerableConsumedServiceTypes.Contains(r.Dto.ServiceType))
+            .GroupBy(r => (r.Dto.ServiceType, r.KeyIdentity), r => r.Dto);
 
         foreach (var group in groups)
         {
@@ -682,7 +734,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
                 {
                     if (activeDescriptor is null)
                     {
-                        // First registration for this service type — TryAdd takes effect.
+                        // First registration for this service type and key — TryAdd takes effect.
                         activeDescriptor = registration;
                         winningDescriptor = registration;
                         status = "winning";
@@ -736,7 +788,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
             var winner = winningDescriptor!;
 
             chains.Add(new DiRegistrationOverrideChainDto(
-                group.Key,
+                group.Key.ServiceType,
                 entries,
                 winner.Lifetime,
                 winner.ImplementationType,
@@ -744,9 +796,11 @@ public sealed class DiRegistrationService : IDiRegistrationService
                 deadCount));
         }
 
-        // Stable ordering for callers: alphabetical by service type.
+        // Stable ordering for callers: alphabetical by service type, then by first registration.
         return chains
             .OrderBy(c => c.ServiceType, StringComparer.Ordinal)
+            .ThenBy(c => c.Registrations[0].FilePath, StringComparer.Ordinal)
+            .ThenBy(c => c.Registrations[0].Line)
             .ToList();
     }
 }
