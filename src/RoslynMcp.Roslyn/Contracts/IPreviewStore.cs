@@ -89,6 +89,25 @@ public interface IPreviewStore
         => Store(workspaceId, modifiedSolution, workspaceVersion, description, changes);
 
     /// <summary>
+    /// Stores a <see cref="PreviewKind.SymbolRename"/> preview together with its post-apply rename
+    /// hint. The hint is part of the entry: whatever removes the token removes the hint.
+    /// </summary>
+    /// <param name="renameHint">Where the renamed declaration is and the name it should carry.</param>
+    string StoreRename(
+        string workspaceId,
+        Solution modifiedSolution,
+        int workspaceVersion,
+        string description,
+        IReadOnlyList<FileChangeDto> changes,
+        PostApplyRenameHint renameHint);
+
+    /// <summary>
+    /// Returns the rename hint stored with <paramref name="token"/> without consuming the entry, or
+    /// <see langword="null"/> when the token is expired/not found or is not a rename preview.
+    /// </summary>
+    PostApplyRenameHint? PeekRenameHint(string token);
+
+    /// <summary>
     /// Retrieves the stored solution pair for the given token, or <see langword="null"/>
     /// if the token is expired or not found.
     /// </summary>

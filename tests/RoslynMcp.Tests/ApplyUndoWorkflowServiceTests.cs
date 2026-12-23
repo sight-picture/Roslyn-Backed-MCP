@@ -346,6 +346,11 @@ public sealed class ApplyUndoWorkflowServiceTests
         public string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes)
             => throw new NotImplementedException();
 
+        public string StoreRename(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint)
+            => throw new NotImplementedException();
+
+        public PostApplyRenameHint? PeekRenameHint(string token) => null;
+
         public void Invalidate(string token) { }
 
         public void InvalidateAll(string? workspaceId = null) { }

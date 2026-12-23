@@ -84,33 +84,31 @@ public sealed class WorkspaceCacheCloseRaceTests
         });
 
     [TestMethod]
-    public Task RenameHint_IsReleasedWhenItsWorkspaceCloses() =>
-        RealWorkspaceLifecycleFixture.RunAsync(2, async (manager, paths) =>
+    public Task RenameHint_IsReleasedWhenItsWorkspaceCloses()
+    {
+        var store = new PreviewStore();
+        return RealWorkspaceLifecycleFixture.RunAsync(store, 2, async (manager, paths) =>
         {
             var closing = await LoadAsync(manager, paths[0]);
             var surviving = await LoadAsync(manager, paths[1]);
-            var resolver = new PostApplySymbolResolver(manager);
-            resolver.RegisterRename("closing-token", Hint(closing));
-            resolver.RegisterRename("surviving-token", Hint(surviving));
-            Assert.AreEqual(2, resolver.PendingHintCount, "Precondition: hints for live workspaces are kept.");
+            var closingToken = StoreRename(closing);
+            var survivingToken = StoreRename(surviving);
+            Assert.IsNotNull(store.PeekRenameHint(closingToken), "Precondition: a live workspace keeps its hint.");
 
             Assert.IsTrue(manager.Close(closing));
 
-            Assert.AreEqual(1, resolver.PendingHintCount);
+            Assert.IsNull(store.PeekRenameHint(closingToken));
+            Assert.IsNotNull(store.PeekRenameHint(survivingToken));
+
+            string StoreRename(string id) => store.StoreRename(
+                id,
+                manager.GetCurrentSolution(id),
+                manager.GetCurrentVersion(id),
+                "rename",
+                [],
+                new PostApplyRenameHint("Sample.cs", 1, 1, "Renamed"));
         });
-
-    [TestMethod]
-    public Task RenameHint_RegisteredAfterClose_IsNotKept() =>
-        RealWorkspaceLifecycleFixture.RunAsync(1, async (manager, paths) =>
-        {
-            var id = await LoadAsync(manager, paths[0]);
-            var resolver = new PostApplySymbolResolver(manager);
-            Assert.IsTrue(manager.Close(id));
-
-            resolver.RegisterRename("late-token", Hint(id));
-
-            Assert.AreEqual(0, resolver.PendingHintCount);
-        });
+    }
 
     [TestMethod]
     public Task ExecutionGate_CloseBeforeLockLookup_LeavesNoLock() =>
@@ -135,6 +133,4 @@ public sealed class WorkspaceCacheCloseRaceTests
 
     private static async Task<string> LoadAsync(IWorkspaceManager manager, string path) =>
         (await manager.LoadAsync(path, EvictPolicy.Strict, CancellationToken.None)).WorkspaceId;
-
-    private static PostApplyRenameHint Hint(string workspaceId) => new(workspaceId, "Sample.cs", 1, 1, "Renamed");
 }

@@ -28,7 +28,6 @@ public sealed class RefactoringService : IRefactoringService
     private readonly IUndoService? _undoService;
     private readonly IChangeTracker? _changeTracker;
     private readonly ICodeFixProviderRegistry? _codeFixRegistry;
-    private readonly IPostApplySymbolResolver? _postApplyResolver;
     private readonly DocumentSetPersistenceService _documentSetPersistence;
     private readonly DiagnosticDocumentLookup _diagnosticDocumentLookup;
     private readonly ILogger<RefactoringService> _logger;
@@ -40,15 +39,13 @@ public sealed class RefactoringService : IRefactoringService
         ILogger<RefactoringService> logger,
         IUndoService? undoService = null,
         IChangeTracker? changeTracker = null,
-        ICodeFixProviderRegistry? codeFixRegistry = null,
-        IPostApplySymbolResolver? postApplyResolver = null)
+        ICodeFixProviderRegistry? codeFixRegistry = null)
     {
         _workspace = workspace;
         _previewStore = previewStore;
         _undoService = undoService;
         _changeTracker = changeTracker;
         _codeFixRegistry = codeFixRegistry;
-        _postApplyResolver = postApplyResolver;
         _logger = logger;
         _documentSetPersistence = new DocumentSetPersistenceService(workspace, logger);
         _diagnosticDocumentLookup = new DiagnosticDocumentLookup(compilationCache);
@@ -99,27 +96,21 @@ public sealed class RefactoringService : IRefactoringService
         }
 
         var description = $"Rename '{symbol.Name}' to '{newName}'";
-        var token = _previewStore.Store(workspaceId, newSolution, _workspace.GetCurrentVersion(workspaceId), description, changes, PreviewKind.SymbolRename);
-
-        // Register a post-apply rename hint so ApplyRefactoringAsync can rotate the handle
-        // and return ApplyResult.MutatedSymbol with the new name. Declaration position is
-        // stable across renames, so stashing it plus the expected new name is sufficient.
-        if (_postApplyResolver is not null)
-        {
-            var declLocation = symbol.Locations.FirstOrDefault(static l => l.IsInSource);
-            if (declLocation is not null)
-            {
-                var declLineSpan = declLocation.GetLineSpan();
-                _postApplyResolver.RegisterRename(
-                    token,
-                    new PostApplyRenameHint(
-                        workspaceId,
-                        declLineSpan.Path,
-                        declLineSpan.StartLinePosition.Line + 1,
-                        declLineSpan.StartLinePosition.Character + 1,
-                        newName));
-            }
-        }
+        // The post-apply rename hint lets ApplyRefactoringAsync rotate the handle and return
+        // ApplyResult.MutatedSymbol with the new name. Declaration position is stable across
+        // renames, so stashing it plus the expected new name is sufficient.
+        var declLineSpan = symbol.Locations.First(static l => l.IsInSource).GetLineSpan();
+        var token = _previewStore.StoreRename(
+            workspaceId,
+            newSolution,
+            _workspace.GetCurrentVersion(workspaceId),
+            description,
+            changes,
+            new PostApplyRenameHint(
+                declLineSpan.Path,
+                declLineSpan.StartLinePosition.Line + 1,
+                declLineSpan.StartLinePosition.Character + 1,
+                newName));
 
         // No-op warning: caller asked to rename a symbol to its own current name. C# identifiers
         // are case-sensitive, so a Foo→foo rename is real and must NOT be flagged.
@@ -136,8 +127,7 @@ public sealed class RefactoringService : IRefactoringService
     /// symbol-refactor-preview-auto-applies-without-explicit-apply-call: pure-functional
     /// rename simulation that operates on an explicit input <paramref name="inputSolution"/>
     /// and returns the post-rename <see cref="Solution"/> snapshot without touching the
-    /// workspace, the disk, the preview store, the change tracker, or any post-apply
-    /// resolver. Used by <see cref="SymbolRefactorService.PreviewAsync"/> to chain ops
+    /// workspace, the disk, the preview store, or the change tracker. Used by <see cref="SymbolRefactorService.PreviewAsync"/> to chain ops
     /// in-memory so each op sees its predecessor's rewrites without the previous
     /// auto-apply-each-step disk write that fired before the agent ever called
     /// <c>apply_composite</c>.
@@ -334,6 +324,9 @@ public sealed class RefactoringService : IRefactoringService
 
     public async Task<ApplyResultDto> ApplyRefactoringAsync(string previewToken, string toolName, bool force, CancellationToken ct)
     {
+        // Read before Retrieve: tokens are never re-added, so a successful Retrieve proves this
+        // peek saw the same entry. The token is invalidated before the symbol is resolved.
+        var renameHint = _previewStore.PeekRenameHint(previewToken);
         var entry = _previewStore.Retrieve(previewToken);
         if (entry is null)
         {
@@ -380,7 +373,6 @@ public sealed class RefactoringService : IRefactoringService
             // precedes undo capture and persistence, so disk, workspace, undo stack and change log
             // are untouched; the target will not come back, so the token is spent.
             _previewStore.Invalidate(previewToken);
-            _postApplyResolver?.Invalidate(previewToken);
             return InvalidPreviewResult();
         }
 
@@ -419,7 +411,6 @@ public sealed class RefactoringService : IRefactoringService
 
         if (!success)
         {
-            _postApplyResolver?.Invalidate(previewToken);
             return new ApplyResultDto(false, [], "Failed to apply changes to the workspace.");
         }
 
@@ -430,7 +421,7 @@ public sealed class RefactoringService : IRefactoringService
 
         var mutatedSymbol = await ResolvePostApplySymbolAsync(
             workspaceId,
-            previewToken,
+            renameHint,
             ct).ConfigureAwait(false);
         return new ApplyResultDto(true, appliedFiles, null, mutatedSymbol);
     }
@@ -495,19 +486,19 @@ public sealed class RefactoringService : IRefactoringService
 
     private async Task<SymbolDto?> ResolvePostApplySymbolAsync(
         string workspaceId,
-        string previewToken,
+        PostApplyRenameHint? renameHint,
         CancellationToken ct)
     {
         // Rename is the only apply that rotates symbol identity. Other apply kinds retain the
-        // pre-apply handle, so no resolver entry exists for them.
-        if (_postApplyResolver is null)
+        // pre-apply handle, so their entries carry no hint.
+        if (renameHint is null)
         {
             return null;
         }
 
         var appliedSolution = _workspace.GetCurrentSolution(workspaceId);
-        return await _postApplyResolver
-            .ConsumeAsync(previewToken, appliedSolution, ct)
+        return await PostApplySymbolResolver
+            .ResolveAsync(renameHint, appliedSolution, ct)
             .ConfigureAwait(false);
     }
 

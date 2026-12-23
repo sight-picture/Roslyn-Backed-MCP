@@ -485,6 +485,14 @@ public abstract class ChangeSignatureTestBase : OwnedRefactoringTestBase
             return inner.Store(workspaceId, modifiedSolution, workspaceVersion, description, changes);
         }
 
+        public string StoreRename(string workspaceId, Microsoft.CodeAnalysis.Solution modifiedSolution, int workspaceVersion, string description, IReadOnlyList<FileChangeDto> changes, PostApplyRenameHint renameHint)
+        {
+            StoreCalls++;
+            return inner.StoreRename(workspaceId, modifiedSolution, workspaceVersion, description, changes, renameHint);
+        }
+
+        public PostApplyRenameHint? PeekRenameHint(string token) => inner.PeekRenameHint(token);
+
         public (string WorkspaceId, Microsoft.CodeAnalysis.Solution OriginalSolution, Microsoft.CodeAnalysis.Solution ModifiedSolution,
             int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token) => inner.Retrieve(token);
 

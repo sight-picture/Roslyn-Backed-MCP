@@ -1,4 +1,5 @@
 using RoslynMcp.Core.Models;
+using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
 using Microsoft.CodeAnalysis;
 
@@ -288,5 +289,39 @@ public class PreviewStoreTests
         Thread.Sleep(30);
 
         Assert.AreEqual(PreviewKind.Unspecified, expiring.PeekKind(token));
+    }
+
+    [TestMethod]
+    [DataRow("evicted")]
+    [DataRow("expired")]
+    [DataRow("versionBump")]
+    public void RenameHint_IsReleasedWithItsPreviewToken(string removal)
+    {
+        var expires = removal == "expired";
+        var store = new PreviewStore(maxEntries: 1, ttl: expires ? TimeSpan.FromMilliseconds(1) : null);
+        using var workspace = new AdhocWorkspace();
+        var hint = new PostApplyRenameHint("Sample.cs", 1, 1, "Renamed");
+        var token = store.StoreRename("workspace-1", workspace.CurrentSolution, 1, "rename", [], hint);
+        if (!expires)
+            Assert.AreEqual(hint, store.PeekRenameHint(token));
+
+        switch (removal)
+        {
+            case "evicted":
+                store.Store("workspace-1", workspace.CurrentSolution, 1, "next");
+                break;
+            case "expired":
+                Thread.Sleep(30);
+                break;
+            case "versionBump":
+                // Two bumps past the store-time version exceed the default span.
+                store.InvalidateOnVersionBump("workspace-1", newWorkspaceVersion: 3);
+                break;
+            default:
+                Assert.Fail($"Unknown removal path '{removal}'.");
+                break;
+        }
+
+        Assert.IsNull(store.PeekRenameHint(token));
     }
 }

@@ -11,7 +11,12 @@ namespace RoslynMcp.Tests.Helpers;
 /// </summary>
 internal static class RealWorkspaceLifecycleFixture
 {
-    internal static Task RunAsync(int copyCount, Func<WorkspaceManager, IReadOnlyList<string>, Task> body)
+    internal static Task RunAsync(int copyCount, Func<WorkspaceManager, IReadOnlyList<string>, Task> body) =>
+        RunAsync(new PreviewStore(), copyCount, body);
+
+    /// <summary>As above, over a preview store the test holds, so it can observe the manager's invalidations.</summary>
+    internal static Task RunAsync(
+        PreviewStore previewStore, int copyCount, Func<WorkspaceManager, IReadOnlyList<string>, Task> body)
     {
         var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
@@ -20,7 +25,7 @@ internal static class RealWorkspaceLifecycleFixture
             "SampleSolution.slnx",
             "SampleSolution.sln");
         return LocalWorkspaceManagerFixture.RunAsync(
-            CreateManager,
+            () => CreateManager(previewStore),
             () => TestFixtureFileSystem.CreateSampleSolutionCopy(repositoryRoot, sampleSolution),
             copyCount,
             body);
@@ -42,9 +47,9 @@ internal static class RealWorkspaceLifecycleFixture
         return before;
     }
 
-    private static WorkspaceManager CreateManager() => new(
+    private static WorkspaceManager CreateManager(PreviewStore previewStore) => new(
         NullLogger<WorkspaceManager>.Instance,
-        new PreviewStore(),
+        previewStore,
         new FileWatcherService(NullLogger<FileWatcherService>.Instance),
         new WorkspaceManagerOptions { MaxConcurrentWorkspaces = 4 });
 }
