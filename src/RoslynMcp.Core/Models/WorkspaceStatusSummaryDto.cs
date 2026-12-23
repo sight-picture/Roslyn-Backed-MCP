@@ -129,7 +129,7 @@ public sealed record WorkspaceStatusSummaryDto(
     ///   <item><description>Build required (missing analyzer build output) → suggest <c>dotnet build</c>, NOT <c>dotnet restore</c>.</description></item>
     ///   <item><description>Restore required (missing or out-of-date NuGet package assets) → suggest <c>dotnet restore</c>.</description></item>
     ///   <item><description>Unresolved analyzer warnings → tell caller analyzer-driven tools will under-report.</description></item>
-    ///   <item><description>Many "could not be found" / CS0234 style errors → suggest <c>dotnet restore</c>.</description></item>
+    ///   <item><description>Three or more Error-severity "could not be found" / CS0234 style diagnostics → suggest <c>dotnet restore</c>.</description></item>
     ///   <item><description>Workspace is stale with no errors → likely transient post-apply; suggest a brief retry before reload.</description></item>
     /// </list>
     /// Returns <c>null</c> when the workspace is healthy or none of the heuristics fire.
@@ -169,26 +169,7 @@ public sealed record WorkspaceStatusSummaryDto(
             return $"{unresolvedAnalyzerWarnings} analyzer reference(s) failed to load — analyzer-driven tools (e.g. find_unused_symbols, project_diagnostics) will under-report. Run `dotnet restore` on the solution and reload the workspace.";
         }
 
-        var suspicious = 0;
-        foreach (var d in workspaceDiagnostics)
-        {
-            if (string.Equals(d.Id, "CS0234", StringComparison.OrdinalIgnoreCase))
-            {
-                suspicious++;
-                continue;
-            }
-
-            var msg = d.Message;
-            if (msg is null) continue;
-            if (msg.Contains("could not be found", StringComparison.OrdinalIgnoreCase) ||
-                msg.Contains("does not exist in the namespace", StringComparison.OrdinalIgnoreCase) ||
-                msg.Contains("could not load file or assembly", StringComparison.OrdinalIgnoreCase))
-            {
-                suspicious++;
-            }
-        }
-
-        if (suspicious >= 3)
+        if (WorkspaceDiagnosticClassifier.HasRestoreRequired(workspaceDiagnostics))
         {
             return "Workspace diagnostics suggest missing NuGet assets or references. Run `dotnet restore` on the solution or project, then `workspace_reload`.";
         }

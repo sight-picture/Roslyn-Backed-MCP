@@ -84,6 +84,31 @@ public sealed class DiagnosticServiceFilterTotalsTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
+    [DataRow("Warning", JsonValueKind.Null)]
+    [DataRow("Error", JsonValueKind.String)]
+    public async Task ProjectDiagnostics_RestoreHintRequiresErrorSeverity(string severity, JsonValueKind expected)
+    {
+        var json = await AnalysisTools.GetProjectDiagnostics(WorkspaceExecutionGate,
+            new SingleCompilerDiagnosticService(severity), WorkspaceId, summary: true, ct: CancellationToken.None);
+        using var document = JsonDocument.Parse(json);
+        Assert.AreEqual(expected, document.RootElement.GetProperty("restoreHint").ValueKind);
+    }
+
+    private sealed class SingleCompilerDiagnosticService(string severity) : IDiagnosticService
+    {
+        public Task<DiagnosticsResultDto> GetDiagnosticsAsync(string workspaceId,
+            string? projectFilter, string? fileFilter, string? severityFilter,
+            string? diagnosticIdFilter, CancellationToken ct) =>
+            Task.FromResult(new DiagnosticsResultDto([],
+                [new DiagnosticDto("CS0618", "'C.Old()' is obsolete: 'x could not be found'", severity, "Compiler", null, Location: null)],
+                [], 0, 0, 0));
+
+        public Task<DiagnosticDetailsDto?> GetDiagnosticDetailsAsync(string workspaceId,
+            string diagnosticId, string filePath, int line, int column, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task ProjectDiagnostics_InfoOnlyScopeWithWarningFloor_ReportsZeroFilteredTotal(bool summary)

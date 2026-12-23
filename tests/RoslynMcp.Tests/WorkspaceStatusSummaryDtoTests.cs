@@ -103,6 +103,22 @@ public sealed class WorkspaceStatusSummaryDtoTests
         StringAssert.Contains(summary.RestoreHint, "dotnet restore");
     }
 
+    [TestMethod]
+    [DataRow("Warning")]
+    [DataRow("Info")]
+    public void From_NonErrorSuspiciousMessages_AreNotRestoreSignals(string severity)
+    {
+        var diagnostics = new DiagnosticDto[]
+        {
+            new("X", "Type 'A' could not be found", severity, "Workspace", null),
+            new("X", "Type 'B' could not be found", severity, "Workspace", null),
+            new("X", "Type 'C' could not be found", severity, "Workspace", null),
+        };
+
+        Assert.IsNull(WorkspaceStatusSummaryDto.From(BaselineStatus(diagnostics)).RestoreHint);
+        Assert.IsFalse(WorkspaceDiagnosticClassifier.HasRestoreRequired(diagnostics));
+    }
+
     /// <summary>
     /// Regression for `workspace-load-isready-misreports-unresolved-analyzers` (P4) and
     /// `severity-flag-soft-inconsistency-does-not-block-work` (P4): Jellyfin 2026-04-16
