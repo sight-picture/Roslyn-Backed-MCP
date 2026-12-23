@@ -54,10 +54,14 @@ public sealed class ExtractMethodService : IExtractMethodService
         if (ExtractMethodSafety.FindUsingDeclarationRefusal(statementsInSelection, parentBlock) is { } usingRefusal)
             return Refused(methodName, usingRefusal);
 
-        var (parameters, flowsOut, variablesDeclaredInRegion, isStatic) =
+        var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic) =
             AnalyzeFlowAndInferSignature(
                 semanticModel, statementsInSelection, enclosingMember,
                 _exceptionReporter, startLine, endLine);
+
+        if (ExtractMethodSafety.FindUncarriedSymbolRefusal(
+                semanticModel, enclosingMember, statementsInSelection, carried, ct) is { } uncarriedRefusal)
+            return Refused(methodName, uncarriedRefusal);
 
         var isAsync = ContainsAwait(statementsInSelection);
         if (isAsync && flowsOut.Count == 1 && flowsOut[0].Type?.IsRefLikeType == true)
@@ -242,7 +246,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         return (enclosingMember, statementsInSelection, parentBlock);
     }
 
-    private static (List<(string Name, ITypeSymbol? Type)> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
+    private static (List<(string Name, ITypeSymbol? Type)> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
         AnalyzeFlowAndInferSignature(
             SemanticModel semanticModel,
             List<StatementSyntax> statementsInSelection,
@@ -354,7 +358,12 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         var isStatic = enclosingMember.Modifiers.Any(SyntaxKind.StaticKeyword);
 
-        return (parameters, flowsOut, variablesDeclaredInRegion, isStatic);
+        // The symbols the extracted method declares for itself, as a parameter or as its returned local.
+        var carried = dataFlow.DataFlowsIn.Concat(dataFlow.DataFlowsOut)
+            .Where(IsCapturableVariable)
+            .ToHashSet(SymbolEqualityComparer.Default);
+
+        return (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic);
     }
 
     private static (MethodDeclarationSyntax NewMethod, StatementSyntax CallStatement)

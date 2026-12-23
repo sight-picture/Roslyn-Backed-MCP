@@ -30,6 +30,53 @@ internal static class ExtractMethodSafety
     }
 
     /// <summary>
+    /// The extracted method is a sibling of the enclosing member, so it sees nothing that member declares unless the
+    /// declaration moves with the selection or is carried in. A name left behind fails to bind, or binds to a member of
+    /// the same name and silently changes behavior. Symbols are compared, never names.
+    /// </summary>
+    public static string? FindUncarriedSymbolRefusal(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        IReadOnlySet<ISymbol> carried,
+        CancellationToken ct)
+    {
+        foreach (var symbol in ReferencedSymbols(model, moved, ct))
+        {
+            if (carried.Contains(symbol) || !IsDeclaredOutside(symbol, member, moved)) continue;
+            if (DescribeMemberScoped(symbol) is not { } kind) continue;
+
+            return $"Cannot extract: the selection uses the {kind} '{symbol.Name}', which is declared in the enclosing " +
+                "method outside the selection and would not reach the extracted method. Include its declaration in the selection.";
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<ISymbol> ReferencedSymbols(SemanticModel model, IEnumerable<SyntaxNode> nodes, CancellationToken ct) =>
+        nodes.SelectMany(node => node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+            .SelectMany(name =>
+            {
+                var info = model.GetSymbolInfo(name, ct);
+                return info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
+            })
+            .Select(symbol => symbol.OriginalDefinition);
+
+    private static bool IsDeclaredOutside(ISymbol symbol, SyntaxNode member, IReadOnlyList<StatementSyntax> moved) =>
+        symbol.DeclaringSyntaxReferences.Any(declaration =>
+            declaration.SyntaxTree == member.SyntaxTree
+            && member.Span.Contains(declaration.Span)
+            && !moved.Any(statement => statement.Span.Contains(declaration.Span)));
+
+    // Null for every symbol kind that stays visible from a sibling member.
+    private static string? DescribeMemberScoped(ISymbol symbol) => symbol switch
+    {
+        ILocalSymbol => "local",
+        IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "local function",
+        _ => null,
+    };
+
+    /// <summary>
     /// Compiles the projected solution and refuses any new error or nullable warning, so a preview never stores a
     /// result that breaks the build or loses state the compiler had proven at the original position.
     /// </summary>

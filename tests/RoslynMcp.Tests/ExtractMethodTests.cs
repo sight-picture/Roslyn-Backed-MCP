@@ -885,6 +885,27 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "CS8602");
     }
 
+    [TestMethod]
+    [DataRow(
+        "    public void Run()\n    {\n        int Twice(int v) => v * 2;\n        System.Console.WriteLine(Twice(1));\n    }",
+        "System.Console.WriteLine(Twice(1));",
+        "the local function 'Twice'")]
+    [DataRow(
+        "    private int count;\n\n    public void Run()\n    {\n        int count = 0;\n        count = 5;\n    }",
+        "count = 5;",
+        "the local 'count'")]
+    [DataRow(
+        "    public void Run(int value)\n    {\n        const int Limit = 5;\n        switch (value) { case Limit: System.Console.WriteLine(value); break; }\n    }",
+        "switch (value) { case Limit: System.Console.WriteLine(value); break; }",
+        "CS9135")]
+    public async Task ExtractMethod_UncarriedLocalSymbol_Refuses(string members, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: the new method cannot see the declaration, so the name fails to bind there
+        // or, when a member has the same name, silently binds to that member. A constant is carried in as a
+        // parameter, which is refused where the moved code needs it to stay constant.
+        await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 
