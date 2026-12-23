@@ -59,6 +59,10 @@ public sealed class ExtractMethodService : IExtractMethodService
                 semanticModel, statementsInSelection, enclosingMember,
                 _exceptionReporter, startLine, endLine);
 
+        if (ExtractMethodSafety.FindByReferenceRefusal(
+                semanticModel, enclosingMember, statementsInSelection, carried, ct) is { } byReferenceRefusal)
+            return Refused(methodName, byReferenceRefusal);
+
         if (ExtractMethodSafety.FindUncarriedSymbolRefusal(
                 semanticModel, enclosingMember, statementsInSelection, carried, ct) is { } uncarriedRefusal)
             return Refused(methodName, uncarriedRefusal);

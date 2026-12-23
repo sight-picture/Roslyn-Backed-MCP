@@ -952,6 +952,32 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
     }
 
+    [TestMethod]
+    [DataRow(
+        "public void Run()\n    {\n        ref var first = ref _values[0];\n        first++;\n    }",
+        "first++;",
+        "'first'")]
+    [DataRow(
+        "public void Run()\n    {\n        ref readonly var first = ref _values[0];\n        _values[0]++; System.Console.WriteLine(first);\n    }",
+        "_values[0]++; System.Console.WriteLine(first);",
+        "'first'")]
+    [DataRow(
+        "public void Run(in int seed)\n    {\n        _values[0]++; System.Console.WriteLine(seed);\n    }",
+        "_values[0]++; System.Console.WriteLine(seed);",
+        "'seed'")]
+    [DataRow(
+        "public void Run()\n    {\n        ref var first = ref _values[0];\n        first++;\n    }",
+        "ref var first = ref _values[0];",
+        "'first'")]
+    public async Task ExtractMethod_ByReferenceVariableCrossingTheSelection_Refuses(string method, string selectedLine, string expectedGuidance)
+    {
+        // Break it guards: a ref local or in parameter crossing into or out of the new method by value compiles
+        // but loses writes through the reference, or reads the value as it was before the call.
+        // Four rows: write, ref readonly read, in parameter and flow-out are distinct input classes.
+        var source = Probe("    private readonly int[] _values = new int[1];", "", "    " + method);
+        await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, expectedGuidance);
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 

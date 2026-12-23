@@ -30,6 +30,34 @@ internal static class ExtractMethodSafety
     }
 
     /// <summary>
+    /// Parameters and results are emitted by value. A ref local (writable or readonly) or an <c>in</c> parameter that
+    /// crosses the selection boundary would become a copy: writes through the reference are lost and later changes to
+    /// the referenced storage are not seen. Read-only use is refused too; writes cannot be detected reliably.
+    /// </summary>
+    public static string? FindByReferenceRefusal(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        IReadOnlySet<ISymbol> carried,
+        CancellationToken ct)
+    {
+        var copied = carried
+            .Concat(ReferencedSymbols(model, moved, ct).Where(symbol => IsDeclaredOutside(symbol, member, moved)))
+            .FirstOrDefault(IsReadThroughReference);
+        return copied is null
+            ? null
+            : $"Cannot extract: '{copied.Name}' refers to its storage by reference, and the extracted method would receive " +
+                "or return a copy of the value. Select the whole lifetime of the reference, or copy it into a local first.";
+    }
+
+    private static bool IsReadThroughReference(ISymbol symbol) => symbol switch
+    {
+        ILocalSymbol local => local.RefKind != RefKind.None,
+        IParameterSymbol parameter => parameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter,
+        _ => false,
+    };
+
+    /// <summary>
     /// The extracted method is a sibling of the enclosing member, so it sees nothing that member declares unless the
     /// declaration moves with the selection or is carried in. A name left behind fails to bind, or binds to a member of
     /// the same name and silently changes behavior. Symbols are compared, never names.
