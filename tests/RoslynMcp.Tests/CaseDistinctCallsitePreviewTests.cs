@@ -148,6 +148,35 @@ public sealed class CaseDistinctCallsitePreviewTests
             route == "restructure" ? "(value).ToString()" : "string.Empty");
     }
 
+    [TestMethod]
+    public async Task BulkReplaceType_LinkedOwnerThatCannotSeeTheNewType_RefusesWithGuidance()
+    {
+        // Break it guards: only the project that declares the replacement is compiled, and the apply breaks
+        // the other project that compiles the rewritten file.
+        var (solution, root) = BuildSharedFileSolution(
+            "public static class Caller { public static void Take(OldArg value) { } }",
+            secondReferencesFirst: false);
+        const string oldArg = "public sealed class OldArg { }";
+        foreach (var project in solution.Projects.ToArray())
+        {
+            solution = solution.AddDocument(DocumentId.CreateNewId(project.Id), "OldArg.cs",
+                SourceText.From(oldArg), filePath: Path.Combine(root, "OldArg.cs"));
+        }
+
+        var first = solution.Projects.Single(project => project.Name == "First").Id;
+        solution = solution.AddDocument(DocumentId.CreateNewId(first), "NewArg.cs",
+            SourceText.From("public sealed class NewArg { }"), filePath: Path.Combine(root, "NewArg.cs"));
+        var service = new BulkRefactoringService(CreateWorkspace(solution), new PreviewStore(), new PassThroughCompilationCache());
+
+        var preview = await service.PreviewBulkReplaceTypeAsync(
+            WorkspaceId, "OldArg", "NewArg", "parameters", CancellationToken.None);
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken);
+        Assert.IsNotNull(preview.GuidanceMessage);
+        StringAssert.Contains(preview.GuidanceMessage, "CS0246");
+        StringAssert.Contains(preview.GuidanceMessage, "Second");
+    }
+
     private static Task<RefactoringPreviewDto> PreviewParameterObjectAsync(Solution solution) =>
         new ParameterObjectService(CreateWorkspace(solution), new PreviewStore()).PreviewParameterObjectAsync(
             WorkspaceId,

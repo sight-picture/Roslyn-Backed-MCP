@@ -853,6 +853,31 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task ExtractMethod_SelectionStartingMidStatement_Refuses()
+    {
+        // Break it guards: the partly selected statement silently stays behind and only the later ones move.
+        var source = Probe(
+            "    public void Run()",
+            "    {",
+            "        System.Console.WriteLine(1);",
+            "        System.Console.WriteLine(2);",
+            "    }");
+        var lines = source.Split('\n');
+        var first = Array.FindIndex(lines, line => line.Trim() == "System.Console.WriteLine(1);");
+
+        var preview = await PreviewFixtureAsync(
+            "Probe.cs", source,
+            first + 1, lines[first].IndexOf("Console", StringComparison.Ordinal) + 1,
+            first + 2, lines[first + 1].Length + 1,
+            "Extracted",
+            (preview, _, _) => Task.FromResult(preview));
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken, string.Join('\n', preview.Changes.Select(c => c.UnifiedDiff)));
+        Assert.IsNotNull(preview.GuidanceMessage);
+        StringAssert.Contains(preview.GuidanceMessage, "starts inside a statement");
+    }
+
+    [TestMethod]
     public async Task ExtractMethod_UsingDeclarationWithLaterStatements_Refuses()
     {
         // Break it guards: moving the declaration alone disposes the resource when the new method returns,

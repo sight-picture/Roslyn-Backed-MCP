@@ -51,6 +51,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         var (enclosingMember, statementsInSelection, parentBlock) =
             FindEnclosingMethodAndStatements(root, selectionSpan);
 
+        if (parentBlock.Statements.Any(statement =>
+                statement.SpanStart < selectionSpan.Start && selectionSpan.Start < statement.Span.End))
+            return Refused(methodName,
+                "Cannot extract: the selection starts inside a statement, which would stay behind. " +
+                "Start the selection at the beginning of a statement.");
+
         if (ExtractMethodSafety.FindUsingDeclarationRefusal(statementsInSelection, parentBlock) is { } usingRefusal)
             return Refused(methodName, usingRefusal);
 

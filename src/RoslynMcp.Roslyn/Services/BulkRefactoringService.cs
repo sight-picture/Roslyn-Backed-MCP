@@ -73,11 +73,50 @@ public sealed class BulkRefactoringService : IBulkRefactoringService
 
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Replace {replacementCount} reference(s) of '{oldTypeName}' with '{newTypeName}' (scope: {normalizedScope})";
+        if (await FindIntroducedErrorRefusalAsync(solution, newSolution, ct).ConfigureAwait(false) is { } refusal)
+            return Refused($"Cannot replace '{oldTypeName}' with '{newTypeName}'", refusal);
+
         // preview-token-apply-route-provenance: tag the producer family so bulk_replace_type_apply
         // can refuse a foreign token before mutating the workspace.
         var token = _previewStore.Store(workspaceId, newSolution, _workspace.GetCurrentVersion(workspaceId), description, changes, PreviewKind.BulkReplaceType);
 
         return new RefactoringPreviewDto(token, description, changes, null);
+    }
+
+    /// <summary>The empty-token envelope: nothing is stored and <paramref name="reason"/> says why.</summary>
+    private static RefactoringPreviewDto Refused(string description, string reason) =>
+        new(string.Empty, description, [], null, GuidanceMessage: reason);
+
+    /// <summary>
+    /// Why the rewrite must not be offered: it adds compiler errors to a project that compiles a rewritten file, or to
+    /// a dependent. Call after the diff, which owns the refusal for linked owners that were rewritten differently.
+    /// </summary>
+    private static async Task<string?> FindIntroducedErrorRefusalAsync(
+        Solution baseline, Solution pending, CancellationToken ct)
+    {
+        // Verification only: the apply writes each file once, so every project that compiles it gets the new text.
+        var verification = pending;
+        try
+        {
+            verification = await pending.PropagateToLinkedOwnersAsync(baseline, ct).ConfigureAwait(false);
+        }
+        catch (PublicInvalidOperationException)
+        {
+            // The owners already differed before this preview; compile the rewrite as it will be stored.
+        }
+
+        var changed = verification.GetChanges(baseline).GetProjectChanges().Select(change => change.ProjectId).ToArray();
+        var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(
+            baseline, verification, changed, PreviewCompilationDelta.DocumentKey, ct).ConfigureAwait(false);
+        if (introduced.Count == 0) return null;
+
+        var projects = string.Join(", ", introduced.Select(error => error.ProjectName)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        var files = string.Join(", ", introduced.Select(error => Path.GetFileName(error.Diagnostic.Location.SourceTree?.FilePath))
+            .Where(name => !string.IsNullOrEmpty(name))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        return $"The rewrite would add compiler errors ({InterfaceNullableProjection.FormatIds(introduced.Select(error => error.Diagnostic))}) " +
+            $"in {projects} ({files}). Choose a replacement that compiles at every rewritten site.";
     }
 
     private static async Task<(Solution Solution, int Count)> ReplaceReferencesInDocumentAsync(
@@ -300,6 +339,9 @@ public sealed class BulkRefactoringService : IBulkRefactoringService
         var description =
             $"Replace {totalCallsites} call-site(s) of '{oldMethodSymbol.ToDisplayString()}' with '{newMethodSymbol.ToDisplayString()}' " +
             $"(argument reorder: [{string.Join(", ", indexMap)}])";
+
+        if (await FindIntroducedErrorRefusalAsync(solution, newSolution, ct).ConfigureAwait(false) is { } refusal)
+            return Refused($"Cannot replace '{oldMethod}' with '{newMethod}'", refusal);
 
         var callsiteUpdates = CallsiteUpdateProjection.Project(solution, perDocumentCallsites);
 
