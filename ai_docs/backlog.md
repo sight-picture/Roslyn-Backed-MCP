@@ -47,7 +47,6 @@
 
 | id | pri | deps | do | size | detail |
 |----|-----|------|----|------|--------|
-| `shared-expression-own-write-lost` | High | — | **Stop losing a write the shared expression makes** — the helper takes the variable by value, so the caller's value goes stale. [type: bug] [source: remediation 2026-12-23] | M | items/shared-expression-own-write-lost.md |
 
 ## Medium
 
@@ -167,7 +166,6 @@
 | `edit-path-guard-ancestor-swap` | Medium | — | **Bind the checked ancestor through source writes**; qualify the physical guard to native and fallback write race. [type: bug] [source: repeated-target re-review] | M | items/edit-path-guard-ancestor-swap.md |
 | `undo-plan-token-version-equality-survives-undo` | Medium | — | **Invalidate plan tokens after undo lowers version** — reject version-equality plan tokens and post-apply preview entries; red-first test; operator flag if semantics change [type: bug] [source: PR 2081 docs: file undo-cluster remainder rows] | M | items/undo-plan-token-version-equality-survives-undo.md |
 | `native-late-consumer-marker-intermittent-missing-output` | Medium | — | **Root-cause intermittent missing marker output in the native late-consumer test.** Four marker variants exit 0 yet leave no output on one hosted linux-2 run; add Describe() output to the asserts and find the cause. [type: test] [source: PR 2082 run 43371278172] | S | items/native-late-consumer-marker-intermittent-missing-output.md |
-| `composite-preview-complete-review-remaining-producers` | Medium | — | **Require a complete review before issuing class-split, package-migration and service-split tokens.** [type: bug] [source: 5.x composite cold plan 2026-11-14] | M | items/composite-preview-complete-review-remaining-producers.md |
 | `provider-sync-dispose-dependency-drain` | Medium | — | **Qualify synchronous container shutdown during owned workspace cleanup.** [type: bug] [source: 5.x workspace shutdown cold review] | M | items/provider-sync-dispose-dependency-drain.md |
 | `workspace-load-restore-command-shutdown-order` | Medium | — | **Qualify command-executor ownership during an admitted workspace load.** [type: bug] [source: 5.x workspace shutdown cold review] | M | items/workspace-load-restore-command-shutdown-order.md |
 | `cross-project-type-name-first-match` | Medium | — | **Resolve one logical type across cross-project previews** without choosing by source order. [type: bug] [source: 5.x nested-inversion closeout review] | M | items/cross-project-type-name-first-match.md |
@@ -239,7 +237,6 @@
 | `codeql-push-main-and-python-scan-cost` | Medium | — | **BLOCKED: operator decision on CodeQL triggers.** Default setup scans every merge to main and one Python file; changing it may detach the org security configuration. Options and safe order in the item file. [type: decision] [source: CI audit 2026-12-22] | M | items/codeql-push-main-and-python-scan-cost.md |
 | `test-run-mtp-detection-evaluated-metadata` | Medium | — | **Detect MTP/TUnit from evaluated metadata** — replace the raw csproj XML read in `TestRunnerService`. [type: bug] [source: remediation 2026-12-23] | S | items/test-run-mtp-detection-evaluated-metadata.md |
 | `experimental-preview-shape-refusals-swallowed` | Medium | — | **Surface shape-guard refusals in experimental split/parameter-object previews** — internal exceptions are masked at the wire. [type: bug] [source: remediation 2026-12-23] | M | items/experimental-preview-shape-refusals-swallowed.md |
-| `revert-reload-locked-project-reports-success` | Medium | — | **Fail revert_last_apply when reload drops a project** — a locked .csproj reloads with 0 documents yet returns reverted:true and consumes the undo target. [type: bug] [source: remediation 2026-12-23] | S | items/revert-reload-locked-project-reports-success.md |
 | `write-preview-external-edit-refusal-unwired` | Medium | — | **Wire or retire the write-preview external-edit refusal** — EnsureFreshForWritePreview has no production caller though docs promise it. [type: bug] [source: PR 2419] | M | items/write-preview-external-edit-refusal-unwired.md |
 | `workspace-drift-check-misses-new-and-preserved-mtime-files` | Medium | — | **Detect new files and preserved-timestamp edits in workspace_drift_check** — it compares only known documents by mtime. [type: bug] [source: PR 2421] | M | items/workspace-drift-check-misses-new-and-preserved-mtime-files.md |
 | `reload-staleness-content-comparison` | Medium | — | **Compare loaded document text to disk after reload** instead of trusting file mtimes: an edit that preserves mtime (touch -d, rsync -t, cp -p, unzip) or lands within timestamp granularity of load start is currently cleared. [type: bug] [source: PR 2050 review] | M | items/reload-staleness-content-comparison.md |
@@ -247,6 +244,8 @@
 | `apply-new-file-write-window-overwrite` | Medium | — | **Create added documents exclusively** — a file appearing between the check and the write is overwritten. [type: bug] [source: remediation 2026-12-23] | M | items/apply-new-file-write-window-overwrite.md |
 | `preview-gate-added-reference-metadata` | Medium | — | **Carry referenced projects' package references in preview gates** — a valid signature may be refused. [type: bug] [source: remediation 2026-12-23] | M | items/preview-gate-added-reference-metadata.md |
 | `suppression-confirm-ignores-later-pages` | Medium | — | **Read every diagnostic page when confirming a suppression** — results past 200 read as not firing. [type: bug] [source: remediation 2026-12-23] | S | items/suppression-confirm-ignores-later-pages.md |
+| `forward-reload-ignores-dropped-project` | Medium | — | **Fail a forward or compensation reload that drops a project** [type: bug] [source: 2026-12-24 remediation run, revert-reload plan review] | M | items/forward-reload-ignores-dropped-project.md |
+| `project-mutation-preview-truncated-diff-token` | Medium | — | **Refuse project-mutation previews whose diff is truncated** [type: bug] [source: 2026-12-24 remediation run, composite plan review] | S | items/project-mutation-preview-truncated-diff-token.md |
 
 ## Low
 
