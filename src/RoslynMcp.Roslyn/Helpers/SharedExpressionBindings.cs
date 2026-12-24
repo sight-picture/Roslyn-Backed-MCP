@@ -31,6 +31,12 @@ internal sealed class SharedExpressionBindings
 
     public BindingContext Context { get; }
 
+    /// <summary>
+    /// Set on a candidate whose captures are by-value parameters receiving the example's variables: a local and a
+    /// parameter in the same capture slot then match, whatever their ref kind. Type and constant value still must.
+    /// </summary>
+    public bool CapturesAreByValueCopies { get; init; }
+
     public bool Matches(SharedExpressionBindings candidate, CancellationToken ct)
     {
         if (!ReferenceEquals(Context.Model.Compilation, candidate.Context.Model.Compilation) ||
@@ -51,10 +57,11 @@ internal sealed class SharedExpressionBindings
         {
             ct.ThrowIfCancellationRequested();
             var (left, right) = pair;
-            if (left.Kind != right.Kind || left.IsImplicit != right.IsImplicit ||
+            var copiedCapture = candidate.CapturesAreByValueCopies && IsSameCapture(left, right, candidate);
+            if ((!copiedCapture && left.Kind != right.Kind) || left.IsImplicit != right.IsImplicit ||
                 !SameType(left.Type, right.Type) || !SameOptionalConstant(left.ConstantValue, right.ConstantValue) ||
                 left.ChildOperations.Count != right.ChildOperations.Count ||
-                !MatchesPayload(left, right, candidate, ct))
+                (!copiedCapture && !MatchesPayload(left, right, candidate, ct)))
             {
                 return false;
             }
@@ -306,9 +313,22 @@ internal sealed class SharedExpressionBindings
         var aCaptured = _captureSlots.TryGetValue(a, out var aSlot);
         var bCaptured = other._captureSlots.TryGetValue(b, out var bSlot);
         return aCaptured || bCaptured
-            ? aCaptured && bCaptured && aSlot == bSlot && GetRefKind(a) == GetRefKind(b)
+            ? aCaptured && bCaptured && aSlot == bSlot &&
+                (other.CapturesAreByValueCopies || GetRefKind(a) == GetRefKind(b))
             : SameSymbol(a, b);
     }
+
+    private bool IsSameCapture(IOperation example, IOperation candidate, SharedExpressionBindings other) =>
+        ReferencedVariable(example) is { } a && ReferencedVariable(candidate) is { } b &&
+        _captureSlots.TryGetValue(a, out var aSlot) && other._captureSlots.TryGetValue(b, out var bSlot) &&
+        aSlot == bSlot;
+
+    private static ISymbol? ReferencedVariable(IOperation operation) => operation switch
+    {
+        ILocalReferenceOperation { IsDeclaration: false } local => local.Local,
+        IParameterReferenceOperation parameter => parameter.Parameter,
+        _ => null,
+    };
 
     private int? GetDeclarationSlot(ISymbol symbol, CancellationToken ct)
     {
