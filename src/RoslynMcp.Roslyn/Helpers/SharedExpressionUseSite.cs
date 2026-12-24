@@ -15,6 +15,12 @@ internal enum SharedExpressionUseSiteKind
     StorageRequired,
 
     /// <summary>
+    /// The expression writes, or may write, a local or parameter it declares nowhere: a helper receives it by value,
+    /// so the caller would not see the write.
+    /// </summary>
+    WritesCapturedVariable,
+
+    /// <summary>
     /// The occurrence is inside a lambda that is converted to an <c>Expression&lt;T&gt;</c> (including implicit query
     /// lambdas over <c>IQueryable</c>): a helper call would change the tree a provider receives.
     /// </summary>
@@ -26,8 +32,9 @@ internal enum SharedExpressionUseSiteKind
 
 /// <summary>
 /// Use-site check for <c>extract_shared_expression_to_helper_preview</c>: a generated helper call is a value, so an
-/// occurrence whose enclosing syntax needs storage cannot be replaced by it. Decided from the compiler's own binding of
-/// the occurrence and its parents, for the example and for every candidate.
+/// occurrence whose enclosing syntax needs storage cannot be replaced by it, nor can one that writes a variable the
+/// helper would receive by value. Decided from the compiler's own binding of the occurrence, its parents and its
+/// variables, for the example and for every candidate.
 /// </summary>
 internal static class SharedExpressionUseSite
 {
@@ -35,6 +42,7 @@ internal static class SharedExpressionUseSite
     {
         if (IsInExpressionTree(expression, model, ct)) return SharedExpressionUseSiteKind.ExpressionTree;
         if (RequiresStorage(expression, model, ct)) return SharedExpressionUseSiteKind.StorageRequired;
+        if (WritesCapturedVariable(expression, model, ct)) return SharedExpressionUseSiteKind.WritesCapturedVariable;
         return RequiresConstant(expression, model, ct) ? SharedExpressionUseSiteKind.ConstantRequired : SharedExpressionUseSiteKind.Eligible;
     }
 
@@ -122,10 +130,44 @@ internal static class SharedExpressionUseSite
         _ => null,
     };
 
+    /// <summary>
+    /// Whether <paramref name="expression"/> writes a local or parameter declared outside it. Data flow misses writes
+    /// through type-parameter values and some member paths, so <see cref="ExtractMethodSafety.Mutation"/> is asked too.
+    /// </summary>
+    private static bool WritesCapturedVariable(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        var captured = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .Select(name => (Name: name, Symbol: model.GetSymbolInfo(name, ct).Symbol))
+            .Where(use => use.Symbol is ILocalSymbol or IParameterSymbol { IsThis: false }
+                && !use.Symbol.DeclaringSyntaxReferences.Any(declaration =>
+                    declaration.SyntaxTree == expression.SyntaxTree && expression.Span.Contains(declaration.Span)))
+            .ToList();
+        if (captured.Count == 0) return false;
+
+        var analysis = model.AnalyzeDataFlow(expression);
+        return analysis is not { Succeeded: true }
+            || captured.Any(use => analysis.WrittenInside.Contains(use.Symbol!, SymbolEqualityComparer.Default)
+                || ExtractMethodSafety.Mutation(use.Name, model, ct).Writes);
+    }
+
+    /// <summary>
+    /// The outermost expression that still denotes the same variable as <paramref name="expression"/>: parentheses,
+    /// <c>!</c>, <c>checked</c> and <c>unchecked</c> keep it.
+    /// </summary>
+    internal static ExpressionSyntax OutermostSameVariable(ExpressionSyntax expression)
+    {
+        while (expression.Parent is ExpressionSyntax parent && parent.Kind() is SyntaxKind.ParenthesizedExpression
+            or SyntaxKind.SuppressNullableWarningExpression or SyntaxKind.CheckedExpression or SyntaxKind.UncheckedExpression)
+        {
+            expression = parent;
+        }
+
+        return expression;
+    }
+
     internal static bool RequiresStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
-        var child = (SyntaxNode)expression;
-        while (child.Parent is ParenthesizedExpressionSyntax parenthesized) child = parenthesized;
+        var child = (SyntaxNode)OutermostSameVariable(expression);
 
         switch (child.Parent)
         {
