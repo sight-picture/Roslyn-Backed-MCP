@@ -180,8 +180,9 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
             var generatedNamespace = root.Members.Single() as BaseNamespaceDeclarationSyntax;
             Assert.IsNotNull(generatedNamespace);
             Assert.AreEqual(fileScoped, generatedNamespace is FileScopedNamespaceDeclarationSyntax);
-            Assert.AreEqual(namespaceName, generatedNamespace.Name.ToString());
-            StringAssert.Contains(generatedDiff, $"+namespace {namespaceName}");
+            Assert.AreEqual(namespaceName, string.Concat(generatedNamespace.Name.DescendantTokens().Select(t => t.Text)));
+            if (outerNamespaceSource is null)
+                StringAssert.Contains(generatedDiff, $"+namespace {namespaceName}");
         }
         Assert.AreEqual(0, generated.Split("license stays here").Length - 1);
         Assert.AreEqual(0, generated.Split("Worker documentation").Length - 1);
@@ -212,6 +213,14 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         Assert.AreEqual(expected, ((CSharpParseOptions)reloaded.Projects.Single(p => p.Name == "Contracts").ParseOptions!).LanguageVersion);
         await AssertCompilesAsync(reloaded);
         await AssertRuntimeAsync(reloaded.Projects.Single(p => p.Name == "Contracts"), metadataName);
+        if (outerNamespaceSource is not null)
+        {
+            // The other build of the same applied files declares one type under the other name.
+            var alternate = WithoutSymbol(reloaded, "Contracts", "FEATURE");
+            await AssertCompilesAsync(alternate);
+            await AssertRuntimeAsync(alternate.Projects.Single(p => p.Name == "Contracts"),
+                metadataName.Replace("Chosen", "Alternate", StringComparison.Ordinal));
+        }
         Assert.AreEqual(generated, await File.ReadAllTextAsync(newPath));
         CollectionAssert.AreEqual(projectBytes, await File.ReadAllBytesAsync(projectPath));
         CollectionAssert.AreEqual(unrelatedBytes, await File.ReadAllBytesAsync(unrelatedPath));
@@ -224,6 +233,140 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
     }
 
     public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    [DataRow("file-scoped-alternatives")]
+    [DataRow("block-alternatives")]
+    [DataRow("same-identity-shim")]
+    [DataRow("disabled-polyfill")]
+    public async Task Split_KeepsNamespaceIdentityInBothConfigurations(string shape)
+    {
+        var (source, defined, alternate) = shape switch
+        {
+            "file-scoped-alternatives" => ("#if FEATURE\nnamespace Chosen;\n#else\nnamespace Alternate;\n#endif\n" + SplitType,
+                "Chosen.Worker", "Alternate.Worker"),
+            "block-alternatives" => ("#if FEATURE\nnamespace Chosen\n#else\nnamespace Alternate\n#endif\n{\n" + SplitType + "}\n",
+                "Chosen.Worker", "Alternate.Worker"),
+            "same-identity-shim" => ("#if FEATURE\nnamespace Same;\n#else\nnamespace Same {\n#endif\n" + SplitType +
+                "#if !FEATURE\n}\n#endif\n", "Same.Worker", "Same.Worker"),
+            _ => ("#if POLYFILL\nnamespace System.Runtime.CompilerServices\n{\n    internal static class IsExternalInit { }\n}\n" +
+                "#endif\nnamespace Plain\n{\n" + SplitType + "}\n", "Plain.Worker", "Plain.Worker"),
+        };
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", null));
+        var (json, newPath) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), json);
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var generated = await File.ReadAllTextAsync(newPath);
+        await AssertCompilesAsync(reloaded);
+        await AssertRuntimeAsync(reloaded.Projects.Single(p => p.Name == "Contracts"), defined);
+        var other = WithoutSymbol(reloaded, "Contracts", "FEATURE");
+        await AssertCompilesAsync(other);
+        await AssertRuntimeAsync(other.Projects.Single(p => p.Name == "Contracts"), alternate);
+        if (shape is "same-identity-shim" or "disabled-polyfill")
+            Assert.IsFalse(generated.Contains("#if", StringComparison.Ordinal), generated);
+    }
+
+    [TestMethod]
+    public async Task Split_RefusesNamespaceAncestryThatDiffersByConfiguration()
+    {
+        await using var workspace = await LoadContractsAsync(
+            "#if FEATURE\nnamespace Extra {\n#endif\nnamespace Plain\n{\n" + SplitType + "}\n#if FEATURE\n}\n#endif\n",
+            ("FEATURE", null));
+        var (json, newPath) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.AreEqual(string.Empty, preview.PreviewToken, json);
+        StringAssert.Contains(preview.GuidanceMessage, "namespace");
+        Assert.IsFalse(File.Exists(newPath));
+    }
+
+    [TestMethod]
+    [DataRow("file-level", "extern alias Lib;\n", "", "")]
+    [DataRow("namespace-scoped", "", "    extern alias Lib;\n", "")]
+    [DataRow("guarded-before-using", "", "#if FEATURE\n    extern alias Lib;\n#endif\n    using System;\n", "")]
+    [DataRow("guarded-with-alternative", "",
+        "#if FEATURE\n    extern alias Lib;\n#else\n    extern alias Lib2;\n#endif\n    using System;\n", "")]
+    [DataRow("repeated-per-level", "", "#if FEATURE\n    extern alias Lib;\n#endif\n", "    extern alias Lib;\n")]
+    public async Task Split_CopiesExternAliasDirectives(string shape, string fileExterns, string externs, string innerExterns)
+    {
+        var alias = shape == "guarded-with-alternative"
+            ? "\n#if FEATURE\n        Lib::Library.Value.Number\n#else\n        Lib2::Library.Value.Number\n#endif\n        "
+            : "Lib::Library.Value.Number";
+        var type = "public class Worker\n{\n    public int Stay() => 3;\n    public int Move() => " + alias + ";\n}\n";
+        var body = innerExterns.Length == 0
+            ? type
+            : "namespace Inner\n{\n" + innerExterns + type + "}\n";
+        var source = fileExterns + "namespace Plain\n{\n" + externs + body + "}\n";
+        var metadataName = innerExterns.Length == 0 ? "Plain.Worker" : "Plain.Inner.Worker";
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", "Lib,Lib2"));
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        var (json, _) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), json);
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertCompilesAsync(reloaded);
+        await AssertRuntimeAsync(reloaded.Projects.Single(p => p.Name == "Contracts"), metadataName);
+        if (shape == "guarded-with-alternative")
+            await AssertCompilesAsync(WithoutSymbol(reloaded, "Contracts", "FEATURE"));
+    }
+
+    private const string SplitType =
+        "public class Worker\n{\n    public int Stay() => 3;\n    public int Move() => 7;\n}\n";
+
+    private async Task<IsolatedWorkspaceScope> LoadContractsAsync(string source, (string Symbol, string? Aliases) settings)
+    {
+        var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        var projectPath = workspace.GetPath("Contracts", "Contracts.csproj");
+        var xml = XDocument.Load(projectPath);
+        xml.Root!.Add(new XElement("PropertyGroup", new XElement("LangVersion", "14.0"),
+            new XElement("ImplicitUsings", "disable"), new XElement("Nullable", "disable"),
+            new XElement("DefineConstants", settings.Symbol)));
+        if (settings.Aliases is { } aliases)
+        {
+            AddProjectToCopiedSolution(workspace.RootPath, "Library", "net10.0");
+            await File.WriteAllTextAsync(workspace.GetPath("Library", "Value.cs"),
+                "namespace Library { public static class Value { public const int Number = 7; } }\n");
+            xml.Root!.Add(new XElement("ItemGroup", new XElement("ProjectReference",
+                new XAttribute("Include", @"..\Library\Library.csproj"), new XAttribute("Aliases", aliases))));
+        }
+
+        xml.Save(projectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Worker.cs"), source);
+        await workspace.LoadAsync();
+        return workspace;
+    }
+
+    private async Task<(string Json, string NewPath)> PreviewMoveAsync(IsolatedWorkspaceScope workspace)
+    {
+        _previews = new CompositePreviewStore();
+        var json = await OrchestrationTools.PreviewSplitClass(WorkspaceExecutionGate,
+            new ClassSplitOrchestrator(WorkspaceManager, _previews, Helpers.ForkStorageFixtureBoundary.ValidateAsync),
+            workspace.WorkspaceId, workspace.GetPath("Contracts", "Worker.cs"), "Worker", ["Move"], "Worker.Move.cs",
+            CancellationToken.None);
+        TestContext.WriteLine(json);
+        return (json, workspace.GetPath("Contracts", "Worker.Move.cs"));
+    }
+
+    private CompositePreviewStore _previews = null!;
+
+    private async Task ApplyAsync(IsolatedWorkspaceScope workspace, string token)
+    {
+        var result = await OrchestrationTools.ApplyComposite(WorkspaceExecutionGate,
+            new CompositeApplyOrchestrator(WorkspaceManager, _previews), _previews, token, CancellationToken.None);
+        Assert.IsTrue(JsonSerializer.Deserialize<ApplyResultDto>(result, JsonOptions)!.Success, result);
+        await workspace.ReloadAsync();
+    }
+
+    private static Solution WithoutSymbol(Solution solution, string projectName, string symbol)
+    {
+        var project = solution.Projects.Single(p => p.Name == projectName);
+        var options = (CSharpParseOptions)project.ParseOptions!;
+        return solution.WithProjectParseOptions(project.Id,
+            options.WithPreprocessorSymbols(options.PreprocessorSymbolNames.Where(name => name != symbol)));
+    }
 
     [TestMethod]
     [DataRow("class", false, false)]

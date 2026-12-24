@@ -64,6 +64,179 @@ internal static class NamespaceMemberClassifier
         GetContainingNamespaceName(node, static token => token.Text);
 
     /// <summary>
+    /// The namespace header a new file needs to declare the same identity as the namespaces around
+    /// <paramref name="node"/> in every build configuration, not only the loaded one.
+    /// </summary>
+    internal static NamespaceHeader ReadContainingNamespaceHeader(SyntaxNode node)
+    {
+        var name = GetContainingNamespaceName(node);
+        var plain = new NamespaceHeader(name, null, false, false);
+        var refused = plain with { Unrepresentable = true };
+        var root = node.SyntaxTree.GetRoot();
+        var scopes = node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().ToArray();
+        var text = root.ToFullString();
+        var interior = false;
+        (int Start, int End, bool Complete, bool Braces)? outer = null;
+
+        foreach (var opening in root.DescendantTrivia(descendIntoTrivia: true)
+                     .Select(trivia => trivia.GetStructure()).OfType<IfDirectiveTriviaSyntax>())
+        {
+            var chain = opening.GetRelatedDirectives();
+            if (chain.Count < 2 || !chain[^1].IsKind(SyntaxKind.EndIfDirectiveTrivia))
+                continue;
+
+            var first = chain[0].SpanStart;
+            var last = chain[^1].SpanStart;
+            bool Inside(int start, int end) => chain.Any(part => part.SpanStart > start && part.SpanStart < end);
+            var touched = scopes.Where(scope => Inside(scope.NamespaceKeyword.FullSpan.Start - 1,
+                Delimiter(scope).GetNextToken(includeZeroWidth: true).SpanStart)).ToArray();
+            var enclosed = scopes.Where(scope =>
+                first < scope.NamespaceKeyword.SpanStart && last > scope.NamespaceKeyword.SpanStart).ToArray();
+            var surroundsDeclaration = scopes.Length == 0 && first < node.SpanStart;
+            if (touched.Length == 0 && enclosed.Length == 0 && !surroundsDeclaration)
+                continue;
+
+            var branches = Enumerable.Range(0, chain.Count - 1).Select(index => ReadBranch(
+                text[chain[index].FullSpan.End..chain[index + 1].FullSpan.Start])).ToList();
+            if (!chain.Any(part => part.IsKind(SyntaxKind.ElseDirectiveTrivia)))
+                branches.Add(ReadBranch(string.Empty));
+
+            var inHeader = scopes.Any(scope => first > scope.NamespaceKeyword.SpanStart && last < Delimiter(scope).SpanStart);
+            var reshapesScope = branches.Any(branch => branch.Dangling.Count > 0);
+            var wrapsAlternative = enclosed.Length > 0 && branches.Any(branch => branch.DeclaresNamespace) &&
+                chain.Any(part => part.IsKind(SyntaxKind.ElseDirectiveTrivia) || part.IsKind(SyntaxKind.ElifDirectiveTrivia));
+            if (!inHeader && !reshapesScope && !wrapsAlternative)
+                continue;
+
+            if (inHeader)
+            {
+                if (branches.Any(branch => branch.Braces || branch.Semicolons || branch.DeclaresNamespace))
+                    return refused;
+                interior = true;
+                continue;
+            }
+
+            // Every alternative declaring the same namespaces gives one identity in every build.
+            if (branches[0].Dangling.Count > 0 &&
+                branches.All(branch => branch.Dangling.SequenceEqual(branches[0].Dangling, StringComparer.Ordinal)))
+                continue;
+
+            // Alternative headers: the chain must hold the whole of the only scope's header.
+            if (scopes.Length != 1 || outer is not null || enclosed.Length != 1)
+                return refused;
+            var scope = scopes[0];
+            if (last < Delimiter(scope).SpanStart)
+            {
+                if (branches.Any(branch => !branch.IsHeaderOnly || branch.Braces || branch.Semicolons))
+                    return refused;
+                outer = (chain[0].FullSpan.Start, Delimiter(scope).SpanStart, false, false);
+            }
+            else if (branches.All(branch => branch.IsHeaderOnly && branch.Semicolons) ||
+                     branches.All(branch => branch.IsHeaderOnly && branch.Braces))
+            {
+                outer = (chain[0].FullSpan.Start, chain[^1].FullSpan.End, true, branches[0].Braces);
+            }
+            else if (branches.All(branch => branch.IsHeaderOnly && !branch.Braces && !branch.Semicolons))
+            {
+                outer = (chain[0].FullSpan.Start, Delimiter(scope).SpanStart, false, false);
+            }
+            else
+            {
+                return refused;
+            }
+        }
+
+        if (outer is { } region)
+        {
+            if (interior)
+                return refused;
+            return plain with
+            {
+                Text = text[region.Start..region.End],
+                HasDelimiter = region.Complete,
+                OpensBlock = region.Braces
+            };
+        }
+
+        if (!interior)
+            return plain;
+
+        var names = scopes.Select(scope =>
+        {
+            var part = text[scope.NamespaceKeyword.Span.End..Delimiter(scope).SpanStart].Trim();
+            // A directive owns its line, so whatever follows one starts on the next.
+            var lastLine = part[(part.LastIndexOf('\n') + 1)..].TrimStart();
+            return lastLine.StartsWith('#') ? part + Environment.NewLine : part;
+        }).ToArray();
+        var joined = string.Join(".", names);
+        return plain with
+        {
+            Text = "namespace" + (joined.StartsWith('#') ? Environment.NewLine : " ") + joined
+        };
+    }
+
+    private static SyntaxToken Delimiter(BaseNamespaceDeclarationSyntax scope) => scope switch
+    {
+        NamespaceDeclarationSyntax block => block.OpenBraceToken,
+        _ => ((FileScopedNamespaceDeclarationSyntax)scope).SemicolonToken
+    };
+
+    /// <summary>
+    /// What one branch of a conditional holds. <c>Dangling</c> names the namespaces it declares and
+    /// does not close; <c>IsHeaderOnly</c> is true for exactly one namespace header and nothing else.
+    /// </summary>
+    private static NamespaceBranch ReadBranch(string branch)
+    {
+        var tokens = SyntaxFactory.ParseTokens(branch).Where(token => !token.IsKind(SyntaxKind.EndOfFileToken)).ToArray();
+        var open = new Stack<string?>();
+        var dangling = new List<string>();
+        var declares = false;
+        string? pending = null;
+        var headerOnly = tokens.Length > 1 && tokens[0].IsKind(SyntaxKind.NamespaceKeyword);
+        for (var index = 0; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (token.IsKind(SyntaxKind.NamespaceKeyword))
+            {
+                declares = true;
+                var name = string.Empty;
+                while (index + 1 < tokens.Length && (tokens[index + 1].IsKind(SyntaxKind.IdentifierToken) ||
+                           tokens[index + 1].IsKind(SyntaxKind.DotToken)))
+                    name += tokens[++index].ValueText;
+                pending = name;
+                if (index + 1 < tokens.Length && tokens[index + 1].IsKind(SyntaxKind.SemicolonToken))
+                {
+                    dangling.Add(name);
+                    pending = null;
+                    index++;
+                }
+
+                headerOnly &= index >= tokens.Length - 1 || index == tokens.Length - 2 &&
+                    tokens[^1].IsKind(SyntaxKind.OpenBraceToken);
+            }
+            else if (token.IsKind(SyntaxKind.OpenBraceToken))
+            {
+                open.Push(pending);
+                pending = null;
+            }
+            else if (token.IsKind(SyntaxKind.CloseBraceToken) && open.Count > 0)
+            {
+                open.Pop();
+            }
+        }
+
+        dangling.AddRange(open.Reverse().OfType<string>());
+        if (pending is not null)
+            dangling.Add(pending);
+        return new NamespaceBranch(dangling, declares, headerOnly,
+            tokens.Any(token => token.IsKind(SyntaxKind.OpenBraceToken) || token.IsKind(SyntaxKind.CloseBraceToken)),
+            tokens.Any(token => token.IsKind(SyntaxKind.SemicolonToken)));
+    }
+
+    private sealed record NamespaceBranch(
+        IReadOnlyList<string> Dangling, bool DeclaresNamespace, bool IsHeaderOnly, bool Braces, bool Semicolons);
+
+    /// <summary>
     /// True when <paramref name="root"/> still declares a type-like member directly inside the
     /// namespace named <paramref name="namespaceName"/>, in any namespace block of the file.
     /// Compares identifier values so source spelling differences do not hide a sibling type.
@@ -99,4 +272,19 @@ internal static class NamespaceMemberClassifier
             return true;
         return root.DescendantTrivia().Any(t => t.IsKind(SyntaxKind.DisabledTextTrivia));
     }
+}
+
+/// <summary>
+/// The namespace around a declaration. <c>Name</c> is its spelling in the loaded configuration.
+/// <c>Text</c> is null unless other configurations spell it differently; then it is the source header,
+/// directives and disabled branches included. <c>HasDelimiter</c> marks text that already holds its
+/// <c>;</c> or <c>{</c> (<c>OpensBlock</c>).
+/// </summary>
+internal sealed record NamespaceHeader(
+    string Name, string? Text, bool HasDelimiter, bool OpensBlock, bool Unrepresentable = false)
+{
+    internal const string RefusalMessage =
+        "The namespace around this type differs between build configurations in a way a new file cannot repeat " +
+        "(its nesting or braces depend on a conditional). Make the namespace declarations the same in every " +
+        "configuration, then split.";
 }
