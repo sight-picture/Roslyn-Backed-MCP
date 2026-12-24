@@ -60,10 +60,12 @@ public sealed class ExtractMethodService : IExtractMethodService
             return Refused(methodName,
                 "Cannot extract: the selection contains only declarations that code outside it uses, so nothing would move.");
 
-        var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic) =
+        var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic, dataFlow, outputs) =
             AnalyzeFlowAndInferSignature(
-                semanticModel, statementsInSelection, movedStatements, enclosingMember,
-                _exceptionReporter, startLine, endLine, ct);
+                semanticModel, statementsInSelection, enclosingMember,
+                _exceptionReporter, startLine, endLine);
+        PassSharedStorageByReference(
+            semanticModel, enclosingMember, movedStatements, dataFlow, outputs, parameters, flowsOut, ct);
 
         if (ExtractMethodSafety.FindByReferenceRefusal(
                 semanticModel, enclosingMember, movedStatements, carried, ct) is { } byReferenceRefusal)
@@ -271,16 +273,14 @@ public sealed class ExtractMethodService : IExtractMethodService
     private sealed record ExtractedParameter(
         string Name, ITypeSymbol? Type, SyntaxToken Modifier = default, bool SuppressNullArgument = false);
 
-    private static (List<ExtractedParameter> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic)
+    private static (List<ExtractedParameter> Parameters, List<(string Name, ITypeSymbol? Type)> FlowsOut, HashSet<ISymbol> Carried, HashSet<string> VariablesDeclaredInRegion, bool IsStatic, DataFlowAnalysis DataFlow, List<ISymbol> Outputs)
         AnalyzeFlowAndInferSignature(
             SemanticModel semanticModel,
             List<StatementSyntax> statementsInSelection,
-            List<StatementSyntax> movedStatements,
             MemberDeclarationSyntax enclosingMember,
             IUnexpectedExceptionReporter? exceptionReporter,
             int startLine,
-            int endLine,
-            CancellationToken ct)
+            int endLine)
     {
         var firstStatement = statementsInSelection[0];
         var lastStatement = statementsInSelection[^1];
@@ -310,21 +310,6 @@ public sealed class ExtractMethodService : IExtractMethodService
             throw new InvalidOperationException(
                 "Cannot extract: the selection contains return statements. " +
                 "Extract method requires a single-exit region without return statements.");
-
-        // Item #9 — extract-method-preview-fabricates-this-parameter. `DataFlowsIn`
-        // includes the implicit `this` pointer when the extracted region reads instance
-        // state via an unqualified member access (e.g. `_field`). Roslyn models `this`
-        // as an `IParameterSymbol` subtype (`IThisParameterSymbol`) whose Name is
-        // literally "this" and Type is the containing type. Without the explicit
-        // exclusion below, the filter `s is ILocalSymbol or IParameterSymbol` accepts
-        // it, the rendered parameter list becomes `(MusicManager this, Audio item, …)`,
-        // and the generated method fails to compile (audit: Jellyfin stress test §5).
-        // The extracted method is always declared on the same containing type (isStatic
-        // is derived from the enclosing member below), so `this` is implicitly available
-        // — the exclusion is correct for every branch.
-        static bool IsCapturableVariable(ISymbol s)
-            => s is ILocalSymbol
-               || (s is IParameterSymbol parameter && !parameter.IsThis);
 
         // extract-method-input-null-flow: the parameter type follows the flow state where the moved
         // code is entered, not only the declared annotation. Written inputs keep the declared type.
@@ -395,10 +380,38 @@ public sealed class ExtractMethodService : IExtractMethodService
         var carried = dataFlow.DataFlowsIn.Where(IsCapturableVariable).Concat(outputs)
             .ToHashSet(SymbolEqualityComparer.Default);
 
-        // A copy of a ref or out parameter, or of a variable whose storage is shared, loses writes and misses later
-        // changes, so the new method receives the reference itself and does not return it. This follows the output
-        // checks above, which keep deciding on every output.
         var signature = parameters.Select(p => new ExtractedParameter(p.Name, p.Type)).ToList();
+        return (signature, flowsOut, carried, variablesDeclaredInRegion, isStatic, dataFlow, outputs);
+    }
+
+    // Item #9 — extract-method-preview-fabricates-this-parameter. `DataFlowsIn`
+    // includes the implicit `this` pointer when the extracted region reads instance
+    // state via an unqualified member access (e.g. `_field`). Roslyn models `this`
+    // as an `IParameterSymbol` subtype (`IThisParameterSymbol`) whose Name is
+    // literally "this" and Type is the containing type. Without the explicit
+    // exclusion below, the filter `s is ILocalSymbol or IParameterSymbol` accepts
+    // it, the rendered parameter list becomes `(MusicManager this, Audio item, …)`,
+    // and the generated method fails to compile (audit: Jellyfin stress test §5).
+    // The extracted method is always declared on the same containing type (isStatic
+    // is derived from the enclosing member below), so `this` is implicitly available
+    // — the exclusion is correct for every branch.
+    private static bool IsCapturableVariable(ISymbol s)
+        => s is ILocalSymbol
+           || (s is IParameterSymbol parameter && !parameter.IsThis);
+
+    private static void PassSharedStorageByReference(
+        SemanticModel semanticModel,
+        MemberDeclarationSyntax enclosingMember,
+        List<StatementSyntax> movedStatements,
+        DataFlowAnalysis dataFlow,
+        List<ISymbol> outputs,
+        List<ExtractedParameter> signature,
+        List<(string Name, ITypeSymbol? Type)> flowsOut,
+        CancellationToken ct)
+    {
+        // A copy of a ref or out parameter, or of a variable whose storage is shared, loses writes and misses later
+        // changes, so the new method receives the reference itself and does not return it. This runs after the output
+        // checks of the signature inference, which keep deciding on every output.
         var byReference = dataFlow.DataFlowsIn.Concat(outputs)
             .Where(IsCapturableVariable)
             .Distinct(SymbolEqualityComparer.Default)
@@ -431,8 +444,6 @@ public sealed class ExtractMethodService : IExtractMethodService
             }
             flowsOut.RemoveAll(output => output.Name == symbol.Name);
         }
-
-        return (signature, flowsOut, carried, variablesDeclaredInRegion, isStatic);
     }
 
     private static (MethodDeclarationSyntax NewMethod, StatementSyntax CallStatement)
