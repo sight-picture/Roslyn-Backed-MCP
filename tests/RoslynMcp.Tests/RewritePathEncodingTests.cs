@@ -164,12 +164,15 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
     [TestMethod]
     public async Task ParameterObject_MultiTarget_CallCompiledByBothFrameworks_IsRefused()
     {
-        var (workspaceId, _) = await LoadMultiTargetAsync("public static int Run() => MultiTargetMath.Sum(1, 2);", explicitItems: false);
+        var (workspaceId, projectPath) = await LoadMultiTargetAsync("public static int Run() => MultiTargetMath.Sum(1, 2);", explicitItems: false);
 
-        var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
             () => PreviewMultiTargetAsync(workspaceId));
 
         StringAssert.Contains(refusal.Message, "does not resolve to a direct invocation");
+        Assert.IsFalse(
+            refusal.Message.Contains(Path.GetDirectoryName(projectPath)!, StringComparison.OrdinalIgnoreCase),
+            refusal.Message);
     }
 
     private async Task<(string WorkspaceId, string ProjectPath)> LoadMultiTargetAsync(string callerMember, bool explicitItems)

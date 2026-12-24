@@ -483,7 +483,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             ("ChainedService",
                 "namespace SampleLib;\n\npublic abstract class ChainedBase\n{\n    protected ChainedBase(int seed) { }\n}\n\n" +
                 "public sealed class ChainedService : ChainedBase\n{\n    public ChainedService() : base(1) { }\n    public int A() => 1;\n    public int B() => 2;\n}\n",
-                "base(1)"),
+                "chains to 'base(...)'"),
             // Retained get-only property assigned by the dropped constructor would stay unset.
             ("PropertyService",
                 "namespace SampleLib;\n\npublic sealed class PropertyService\n{\n    public PropertyService(string name) { Name = name; }\n" +
@@ -580,7 +580,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             await workspace.LoadAsync(CancellationToken.None);
 
             var service = CreateSymbolRefactorService(new CompositePreviewStore());
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.PreviewSplitServiceWithDiAsync(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.PreviewSplitServiceWithDiAsync(
                 workspace.WorkspaceId,
                 serviceFilePath,
                 typeName,
@@ -588,7 +588,47 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 hostRegistrationFile: null,
                 CancellationToken.None));
             StringAssert.Contains(ex.Message, expectedFragment, $"Refusal for '{typeName}' must explain the unsupported constructor shape.");
+            foreach (var sourceText in new[] { Path.GetDirectoryName(serviceFilePath)!, "base(1)", "x = x", "int n = Def" })
+            {
+                Assert.IsFalse(ex.Message.Contains(sourceText, StringComparison.OrdinalIgnoreCase),
+                    $"Refusal for '{typeName}' must not publish a path or copied source: {ex.Message}");
+            }
         }
+    }
+
+    [TestMethod]
+    [DataRow("document", "Document not found")]
+    [DataRow("type", "was not found in the source file")]
+    [DataRow("method", "partitions[0].memberNames[1]")]
+    [DataRow("chained", "chains to 'this(...)'")]
+    [DataRow("primary", "primary constructor")]
+    public async Task Split_Service_With_Di_Preview_Publishes_Request_Shape_Refusals(string shape, string expectedFragment)
+    {
+        var source = shape switch
+        {
+            "chained" => "namespace SampleLib;\n\npublic sealed class ShapeService\n{\n    public ShapeService() : this(\"PRIVATE_literal\") { }\n" +
+                "    private ShapeService(string name) { }\n    public int A() => 1;\n}\n",
+            "primary" => "namespace SampleLib;\n\npublic sealed class ShapeService(int seed)\n{\n    public int A() => seed;\n}\n",
+            _ => "namespace SampleLib;\n\npublic sealed class ShapeService\n{\n    public int A() => 1;\n}\n",
+        };
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "ShapeService.cs");
+        await File.WriteAllTextAsync(serviceFilePath, source, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CreateSymbolRefactorService(new CompositePreviewStore()).PreviewSplitServiceWithDiAsync(
+                workspace.WorkspaceId,
+                shape == "document" ? workspace.GetPath("SampleLib", "PRIVATE_missing.cs") : serviceFilePath,
+                shape == "type" ? "PRIVATE_type" : "ShapeService",
+                [new SplitServicePartition("ShapeServicePart", shape == "method" ? ["A", "PRIVATE_member"] : ["A"])],
+                hostRegistrationFile: null,
+                CancellationToken.None));
+
+        StringAssert.Contains(ex.Message, expectedFragment);
+        Assert.IsFalse(ex.Message.Contains("PRIVATE", StringComparison.Ordinal), ex.Message);
+        Assert.IsFalse(
+            ex.Message.Contains(Path.GetDirectoryName(serviceFilePath)!, StringComparison.OrdinalIgnoreCase), ex.Message);
     }
 
     [TestMethod]

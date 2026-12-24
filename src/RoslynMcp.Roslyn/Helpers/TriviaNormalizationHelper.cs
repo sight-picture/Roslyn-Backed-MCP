@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
@@ -13,17 +14,190 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal static class TriviaNormalizationHelper
 {
     /// <summary>
-    /// Removes trivia preceding the first copied using directive, preserving the rest of the list.
+    /// A file's usings for a new document that shares its namespace header: complete directive
+    /// chains only, without the file header above the first directive. <c>Tail</c> is the trivia
+    /// that closes (or follows) those usings and belongs before the next emitted token.
     /// </summary>
-    public static SyntaxList<UsingDirectiveSyntax> StripLeadingTriviaFromFirstUsing(SyntaxList<UsingDirectiveSyntax> usings)
+    public static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail) CopyFileImports(
+        CompilationUnitSyntax root)
     {
-        if (usings.Count == 0)
+        // Directive chains are read on the original nodes, before anything is stripped from them.
+        var (copied, tail) = CopyWithCompleteDirectives(root.Usings, GetTriviaAfterImports(root));
+        var usings = SyntaxFactory.List(copied);
+        if (usings.Count > 0)
         {
-            return usings;
+            var leading = usings[0].GetLeadingTrivia();
+            usings = usings.Replace(usings[0], usings[0].WithLeadingTrivia(
+                leading.Skip(MovedDeclarationFileWriter.GetPrelude(leading).Count)));
         }
 
-        var first = usings[0];
-        return usings.Replace(first, first.WithoutLeadingTrivia());
+        return (usings, tail);
+    }
+
+    /// <summary>
+    /// The trivia on the first token after a scope's imports. A directive chain around the last
+    /// imports ends here, and a disabled block of imports lives here entirely.
+    /// </summary>
+    public static SyntaxTriviaList GetTriviaAfterImports(SyntaxNode scope) => scope switch
+    {
+        CompilationUnitSyntax unit => (unit.AttributeLists.FirstOrDefault()?.GetFirstToken()
+            ?? unit.Members.FirstOrDefault()?.GetFirstToken() ?? unit.EndOfFileToken).LeadingTrivia,
+        NamespaceDeclarationSyntax block =>
+            (block.Members.FirstOrDefault()?.GetFirstToken() ?? block.CloseBraceToken).LeadingTrivia,
+        FileScopedNamespaceDeclarationSyntax file => (file.Members.FirstOrDefault()?.GetFirstToken()
+            ?? ((CompilationUnitSyntax)file.Parent!).EndOfFileToken).LeadingTrivia,
+        _ => default
+    };
+
+    /// <summary>
+    /// Copies nodes keeping only the conditional and region chains that are complete within the
+    /// copied set (the nodes plus <paramref name="afterImports"/>). A directive whose partner stays
+    /// behind is dropped on its own; disabled text travels only inside a kept conditional chain.
+    /// A chain that ends in <paramref name="afterImports"/> is carried only when it concerns imports
+    /// and disables nothing but imports and comments there. Kept trivia of that text is returned as
+    /// <c>Tail</c>, still positioned in the source tree.
+    /// </summary>
+    public static (IReadOnlyList<T> Nodes, IReadOnlyList<SyntaxTrivia> Tail) CopyWithCompleteDirectives<T>(
+        IEnumerable<T> nodes, SyntaxTriviaList afterImports = default) where T : SyntaxNode
+    {
+        var pieces = nodes.ToArray();
+        var trivia = pieces.SelectMany(node => node.DescendantTrivia(descendIntoTrivia: true)).ToArray();
+        var onPieces = trivia.ToHashSet();
+        var copied = onPieces.Concat(afterImports).ToHashSet();
+        var directives = trivia.Concat(afterImports).Select(item => item.GetStructure()).OfType<DirectiveTriviaSyntax>()
+            .Where(directive => IsBlockDirective(directive.ParentTrivia)).ToArray();
+        var retained = new HashSet<SyntaxTrivia>();
+        var conditionalSpans = new List<(SyntaxTree? Tree, TextSpan Span)>();
+        var tailSpans = new List<TextSpan>();
+        foreach (var directive in directives)
+        {
+            var related = directive.GetRelatedDirectives();
+            if (related.Count == 0 || !related.All(part => copied.Contains(part.ParentTrivia)))
+                continue;
+            var first = related[0];
+            var last = related[^1];
+            if (!(first.IsKind(SyntaxKind.IfDirectiveTrivia) && last.IsKind(SyntaxKind.EndIfDirectiveTrivia))
+                && !(first.IsKind(SyntaxKind.RegionDirectiveTrivia) && last.IsKind(SyntaxKind.EndRegionDirectiveTrivia)))
+                continue;
+            var span = TextSpan.FromBounds(first.FullSpan.Start, last.FullSpan.End);
+            if (related.Any(part => !onPieces.Contains(part.ParentTrivia)))
+            {
+                var disabled = afterImports
+                    .Where(item => item.IsKind(SyntaxKind.DisabledTextTrivia) && span.Contains(item.FullSpan)).ToArray();
+                if (!disabled.All(IsImportsOrComments) ||
+                    !(onPieces.Contains(first.ParentTrivia) || disabled.Any(IsDisabledImportText)))
+                    continue;
+                tailSpans.Add(span);
+            }
+
+            foreach (var part in related)
+                retained.Add(part.ParentTrivia);
+            if (first.IsKind(SyntaxKind.IfDirectiveTrivia))
+                conditionalSpans.Add((first.SyntaxTree, span));
+        }
+
+        var removed = directives.Select(directive => directive.ParentTrivia).Where(item => !retained.Contains(item))
+            .Concat(trivia.Concat(afterImports).Where(item => item.IsKind(SyntaxKind.DisabledTextTrivia)
+                && !conditionalSpans.Any(scope => scope.Tree == item.SyntaxTree && scope.Span.Contains(item.FullSpan))))
+            .ToHashSet();
+        var copies = pieces.Select(node => node.ReplaceTrivia(
+            node.DescendantTrivia(descendIntoTrivia: true).Where(removed.Contains), (_, _) => default)).ToArray();
+
+        var tail = new List<SyntaxTrivia>();
+        for (var index = 0; index < afterImports.Count; index++)
+        {
+            var item = afterImports[index];
+            // Indentation in front of a chain's opening directive sits just outside its span.
+            var indentation = item.IsKind(SyntaxKind.WhitespaceTrivia) && index + 1 < afterImports.Count
+                && retained.Contains(afterImports[index + 1]);
+            if (!removed.Contains(item) && (indentation || tailSpans.Any(span => span.Contains(item.FullSpan))))
+                tail.Add(item);
+        }
+
+        return (copies, tail);
+    }
+
+    /// <summary>A directive that is one part of a conditional or region chain.</summary>
+    public static bool IsBlockDirective(SyntaxTrivia trivia) => trivia.Kind() is
+        SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia
+        or SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.RegionDirectiveTrivia or SyntaxKind.EndRegionDirectiveTrivia;
+
+    /// <summary>
+    /// <c>#define</c> and <c>#undef</c> govern a whole file, from above its first token. A new file
+    /// that carries a conditional gets the source's definitions, ahead of its first directive.
+    /// </summary>
+    public static CompilationUnitSyntax CarrySymbolDefinitions(
+        CompilationUnitSyntax source, CompilationUnitSyntax output)
+    {
+        if (!output.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsKind(SyntaxKind.IfDirectiveTrivia)))
+            return output;
+        var definitions = GetSymbolDefinitions(source);
+        if (definitions.Length == 0)
+            return output;
+        // A copied node may already hold some of them, possibly out of order or below a token.
+        output = output.ReplaceTrivia(
+            output.DescendantTrivia(descendIntoTrivia: true).Where(IsSymbolDefinition), (_, _) => default);
+        var leading = output.GetLeadingTrivia();
+        return output.WithLeadingTrivia(leading.InsertRange(
+            MovedDeclarationFileWriter.GetPrelude(leading).Count, SyntaxFactory.ParseLeadingTrivia(definitions)));
+    }
+
+    private static bool IsSymbolDefinition(SyntaxTrivia trivia) =>
+        trivia.Kind() is SyntaxKind.DefineDirectiveTrivia or SyntaxKind.UndefDirectiveTrivia;
+
+    /// <summary>
+    /// The definitions in a file's header, each inside the conditionals that enclose it, so that one
+    /// which holds only under some configuration still does. Empty when the file defines nothing.
+    /// </summary>
+    private static string GetSymbolDefinitions(CompilationUnitSyntax source)
+    {
+        var open = new Stack<(string Text, bool Defines)>();
+        open.Push((string.Empty, false));
+        void Append(string text, bool defines)
+        {
+            var block = open.Pop();
+            open.Push((block.Text + text, block.Defines || defines));
+        }
+        void Close(string endIf)
+        {
+            var block = open.Pop();
+            if (block.Defines)
+                Append(block.Text + endIf, true);
+        }
+
+        foreach (var trivia in source.GetLeadingTrivia().Where(t => t.IsDirective))
+        {
+            var text = trivia.ToFullString();
+            if (trivia.IsKind(SyntaxKind.IfDirectiveTrivia))
+                open.Push((text, false));
+            else if (trivia.IsKind(SyntaxKind.EndIfDirectiveTrivia) && open.Count > 1)
+                Close(text);
+            else if (trivia.Kind() is SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia)
+                Append(text, false);
+            else if (IsSymbolDefinition(trivia))
+                Append(text, true);
+        }
+
+        // A conditional that stays open past the header is closed where the header ends.
+        while (open.Count > 1)
+            Close("#endif" + Environment.NewLine);
+        return open.Peek() is (var definitions, true) ? definitions : string.Empty;
+    }
+
+    /// <summary>Emits carried trivia ahead of a node's own leading trivia.</summary>
+    public static T Prefix<T>(T node, IReadOnlyList<SyntaxTrivia> trivia) where T : SyntaxNode =>
+        node.WithLeadingTrivia(node.GetLeadingTrivia().InsertRange(0, trivia));
+
+    /// <summary>A disabled branch that holds imports (and comments) and no declaration or attribute.</summary>
+    public static bool IsDisabledImportText(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.DisabledTextTrivia) && IsImportsOrComments(trivia) &&
+        SyntaxFactory.ParseCompilationUnit(trivia.ToFullString()) is var branch &&
+        (branch.Usings.Count > 0 || branch.Externs.Count > 0);
+
+    private static bool IsImportsOrComments(SyntaxTrivia trivia)
+    {
+        var branch = SyntaxFactory.ParseCompilationUnit(trivia.ToFullString());
+        return !branch.ContainsDiagnostics && branch.Members.Count == 0 && branch.AttributeLists.Count == 0;
     }
 
     /// <summary>

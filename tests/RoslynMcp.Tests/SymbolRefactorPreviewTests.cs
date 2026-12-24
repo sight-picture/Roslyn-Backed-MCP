@@ -285,7 +285,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
         }
         else
         {
-            var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 service.PreviewAsync(workspaceId, operations, CancellationToken.None));
             StringAssert.Contains(refusal.Message, "500-file diff cap");
         }
@@ -655,12 +655,50 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
             service.PreviewAsync(workspace.WorkspaceId, [new SymbolRefactorOperation("PRIVATE-kind")], cancelled.Token));
         var ordinary = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
             service.PreviewAsync(workspace.WorkspaceId,
-                [new SymbolRefactorOperation("restructure", Pattern: "42", Goal: "43",
-                    ScopeProjectName: "PRIVATE_missing_project")], CancellationToken.None));
+                [new SymbolRefactorOperation("rename", MetadataName: "System.String", NewName: "PRIVATE_name")],
+                CancellationToken.None));
         Assert.IsNotNull(ordinary.InnerException);
         using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ordinary, "symbol_refactor_preview"));
         Assert.AreEqual("InvalidOperation", payload.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(payload.RootElement.GetRawText().Contains("PRIVATE", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(0, "at least one operation")]
+    [DataRow(26, "at most 25 operations")]
+    public async Task CompositeOperationCountRefusal_IsPublic(int count, string expectedReason)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var service = CreateSymbolRefactorService(new CompositePreviewStore());
+        var operations = Enumerable.Repeat(new SymbolRefactorOperation("rename"), count).ToArray();
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            service.PreviewAsync(workspace.WorkspaceId, operations, CancellationToken.None));
+
+        StringAssert.Contains(refusal.PublicMessage, expectedReason);
+    }
+
+    [TestMethod]
+    [DataRow("syntax", "C# syntax error")]
+    [DataRow("missing-symbol", "operation #1 failed")]
+    public async Task CompositeNestedPublicRefusal_SurvivesTheOperationWrapper(string shape, string expectedReason)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "NestedRefusal.cs");
+        await File.WriteAllTextAsync(path, "public class NestedRefusal {}\n");
+        var workspaceId = await workspace.LoadAsync();
+        var operation = shape == "syntax"
+            ? new SymbolRefactorOperation("edit", FileEdits: [new(path, [new(1, 1, 1, 1, "{")])])
+            : new SymbolRefactorOperation("rename", MetadataName: "SampleLib.PRIVATE_missing", NewName: "Replacement");
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            CreateSymbolRefactorService(new CompositePreviewStore())
+                .PreviewAsync(workspaceId, [operation], CancellationToken.None));
+
+        var inner = Assert.IsInstanceOfType<IPublicMessageException>(refusal.InnerException);
+        StringAssert.Contains(refusal.PublicMessage, "operation #1");
+        StringAssert.Contains(refusal.PublicMessage, inner.PublicMessage);
+        StringAssert.Contains(refusal.PublicMessage, expectedReason);
     }
 
     private static SymbolRefactorService CreateSymbolRefactorService(CompositePreviewStore compositeStore)

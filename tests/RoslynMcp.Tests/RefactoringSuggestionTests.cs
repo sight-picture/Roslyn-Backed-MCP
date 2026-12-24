@@ -182,7 +182,7 @@ public sealed class RefactoringSuggestionTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(0, argument.Data.Count);
         Assert.IsTrue(ParameterObjectRefusals.IsExpected(argument));
         var operation = ParameterObjectRefusals.InvalidOperation("authored refusal");
-        Assert.AreEqual(typeof(InvalidOperationException), operation.GetType());
+        Assert.AreEqual(typeof(PublicInvalidOperationException), operation.GetType());
         Assert.AreEqual("authored refusal", operation.Message);
         Assert.IsTrue(ParameterObjectRefusals.IsExpected(operation));
         Assert.IsFalse(ParameterObjectRefusals.IsExpected(new InvalidOperationException("authored refusal")));
