@@ -172,7 +172,8 @@ internal static class OrchestrationMsBuildXml
     /// </summary>
     internal static string FormatProjectXml(XDocument document, string originalContent)
     {
-        var lineEnding = DetectLineEnding(document);
+        // XML parsing drops CR, so the parsed document cannot say which ending the file uses.
+        var lineEnding = DominantLineEnding(originalContent) ?? DetectLineEnding(document);
         var hadXmlDeclaration = originalContent.AsSpan().TrimStart().StartsWith("<?xml".AsSpan(), StringComparison.Ordinal);
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         var settings = new XmlWriterSettings
@@ -250,6 +251,26 @@ internal static class OrchestrationMsBuildXml
         }
 
         return null;
+    }
+
+    /// <summary>The more frequent of CRLF and bare LF; on a tie, the first one; null without a line break.</summary>
+    private static string? DominantLineEnding(string content)
+    {
+        var total = content.AsSpan().Count('\n');
+        if (total == 0)
+        {
+            return null;
+        }
+
+        var crlf = content.AsSpan().Count("\r\n");
+        var bareLf = total - crlf;
+        if (crlf != bareLf)
+        {
+            return crlf > bareLf ? "\r\n" : "\n";
+        }
+
+        var first = content.IndexOf('\n');
+        return first > 0 && content[first - 1] == '\r' ? "\r\n" : "\n";
     }
 
     private static string DetectLineEnding(XDocument? document)

@@ -71,6 +71,48 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             string.Equals((string?)element.Attribute("Include"), "Humanizer.Core", StringComparison.OrdinalIgnoreCase)));
     }
 
+    // project-xml-dominant-line-ending: XML parsing drops CR, so the rewrite must take the file's
+    // dominant ending from its text. Turns red if a CRLF file comes back as LF, or if one stray
+    // CRLF flips a mostly-LF file.
+    [TestMethod]
+    [DataRow("\r\n", false, 0, 1)]
+    [DataRow("\n", true, 1, 2)]
+    public async Task Add_Package_Reference_Preview_Keeps_Dominant_Line_Ending(
+        string ending, bool strayCrLf, int removedLines, int addedLines)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        var projectFilePath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var lines = new[]
+        {
+            "<Project Sdk=\"Microsoft.NET.Sdk\">",
+            "  <PropertyGroup>",
+            "    <TargetFramework>net10.0</TargetFramework>",
+            "  </PropertyGroup>",
+            "  <ItemGroup>",
+            "    <PackageReference Include=\"Existing.Package\" />",
+            "  </ItemGroup>",
+            "</Project>",
+        };
+        var expected = string.Join(ending, lines);
+        var original = strayCrLf ? expected.Replace(lines[0] + ending, lines[0] + "\r\n", StringComparison.Ordinal) : expected;
+        await File.WriteAllTextAsync(projectFilePath, original, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ProjectMutationService.PreviewAddPackageReferenceAsync(
+            workspace.WorkspaceId,
+            new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
+            CancellationToken.None);
+        var diffLines = preview.Changes.Single().UnifiedDiff.Split('\n');
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var written = await File.ReadAllTextAsync(projectFilePath, CancellationToken.None);
+        var addedLine = written.Split(ending).Single(line => line.Contains("Humanizer.Core", StringComparison.Ordinal));
+        Assert.AreEqual(expected.Replace(ending + "  </ItemGroup>", ending + addedLine + ending + "  </ItemGroup>", StringComparison.Ordinal), written);
+        Assert.AreEqual(removedLines, diffLines.Count(line => line.StartsWith('-') && !line.StartsWith("---", StringComparison.Ordinal)));
+        Assert.AreEqual(addedLines, diffLines.Count(line => line.StartsWith('+') && !line.StartsWith("+++", StringComparison.Ordinal)));
+    }
+
     [TestMethod]
     public async Task Add_Package_Reference_Preview_Preserves_ItemGroup_Indentation()
     {
