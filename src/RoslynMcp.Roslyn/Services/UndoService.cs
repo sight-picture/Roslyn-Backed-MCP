@@ -620,19 +620,20 @@ public sealed class UndoService : IUndoService, IDisposable
         UndoSnapshot snapshot, int? restoreVersion, bool filesRestored, CancellationToken cancellationToken)
     {
         var workspaceId = snapshot.WorkspaceId;
-        var recovery = (filesRestored
-                ? "The files are already restored on disk; do not undo them by hand. "
-                : "The file restore is not confirmed complete. ")
-            + "Once the project loads, retry the same call: revert_apply_by_sequence with the same sequence number, "
-            + "or revert_last_apply only if that was the failed call and nothing has been applied since.";
+        var disk = filesRestored
+            ? "The files are already restored on disk; do not undo them by hand."
+            : "The file restore is not confirmed complete.";
+        const string Retry =
+            "after a failed revert_apply_by_sequence, repeat it with the same sequence number; after any other failure "
+            + "(a verify rollback included), call revert_last_apply, only if nothing has been applied since.";
         try
         {
             var status = await _workspaceManager.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
             if (FindLostProject(status, snapshot.LoadedProjectFiles) is { } lostProject)
             {
                 _logger.LogWarning(
-                    "Undo workspace reload for {WorkspaceId} did not load project {ProjectFile}. {Recovery}",
-                    workspaceId, lostProject, recovery);
+                    "Undo workspace reload for {WorkspaceId} did not load project {ProjectFile}. {DiskState} Once the project loads, {Retry}",
+                    workspaceId, lostProject, disk, Retry);
                 return false;
             }
 
@@ -644,8 +645,8 @@ public sealed class UndoService : IUndoService, IDisposable
         {
             _logger.LogWarning(
                 ex,
-                "Undo workspace reload or version restore failed for {WorkspaceId}. {Recovery}",
-                workspaceId, recovery);
+                "Undo workspace reload or version restore failed for {WorkspaceId}. {DiskState} Once the cause is resolved, {Retry}",
+                workspaceId, disk, Retry);
             return false;
         }
     }
