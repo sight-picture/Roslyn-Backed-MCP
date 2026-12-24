@@ -65,9 +65,7 @@ internal static class TriviaNormalizationHelper
         var onPieces = trivia.ToHashSet();
         var copied = onPieces.Concat(afterImports).ToHashSet();
         var directives = trivia.Concat(afterImports).Select(item => item.GetStructure()).OfType<DirectiveTriviaSyntax>()
-            .Where(directive => directive.Kind() is SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia
-                or SyntaxKind.ElseDirectiveTrivia or SyntaxKind.EndIfDirectiveTrivia
-                or SyntaxKind.RegionDirectiveTrivia or SyntaxKind.EndRegionDirectiveTrivia).ToArray();
+            .Where(directive => IsBlockDirective(directive.ParentTrivia)).ToArray();
         var retained = new HashSet<SyntaxTrivia>();
         var conditionalSpans = new List<(SyntaxTree? Tree, TextSpan Span)>();
         var tailSpans = new List<TextSpan>();
@@ -117,6 +115,73 @@ internal static class TriviaNormalizationHelper
         }
 
         return (copies, tail);
+    }
+
+    /// <summary>A directive that is one part of a conditional or region chain.</summary>
+    public static bool IsBlockDirective(SyntaxTrivia trivia) => trivia.Kind() is
+        SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia
+        or SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.RegionDirectiveTrivia or SyntaxKind.EndRegionDirectiveTrivia;
+
+    /// <summary>
+    /// <c>#define</c> and <c>#undef</c> govern a whole file, from above its first token. A new file
+    /// that carries a conditional gets the source's definitions, ahead of its first directive.
+    /// </summary>
+    public static CompilationUnitSyntax CarrySymbolDefinitions(
+        CompilationUnitSyntax source, CompilationUnitSyntax output)
+    {
+        if (!output.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsKind(SyntaxKind.IfDirectiveTrivia)))
+            return output;
+        var definitions = GetSymbolDefinitions(source);
+        if (definitions.Length == 0)
+            return output;
+        // A copied node may already hold some of them, possibly out of order or below a token.
+        output = output.ReplaceTrivia(
+            output.DescendantTrivia(descendIntoTrivia: true).Where(IsSymbolDefinition), (_, _) => default);
+        var leading = output.GetLeadingTrivia();
+        return output.WithLeadingTrivia(leading.InsertRange(
+            MovedDeclarationFileWriter.GetPrelude(leading).Count, SyntaxFactory.ParseLeadingTrivia(definitions)));
+    }
+
+    private static bool IsSymbolDefinition(SyntaxTrivia trivia) =>
+        trivia.Kind() is SyntaxKind.DefineDirectiveTrivia or SyntaxKind.UndefDirectiveTrivia;
+
+    /// <summary>
+    /// The definitions in a file's header, each inside the conditionals that enclose it, so that one
+    /// which holds only under some configuration still does. Empty when the file defines nothing.
+    /// </summary>
+    private static string GetSymbolDefinitions(CompilationUnitSyntax source)
+    {
+        var open = new Stack<(string Text, bool Defines)>();
+        open.Push((string.Empty, false));
+        void Append(string text, bool defines)
+        {
+            var block = open.Pop();
+            open.Push((block.Text + text, block.Defines || defines));
+        }
+        void Close(string endIf)
+        {
+            var block = open.Pop();
+            if (block.Defines)
+                Append(block.Text + endIf, true);
+        }
+
+        foreach (var trivia in source.GetLeadingTrivia().Where(t => t.IsDirective))
+        {
+            var text = trivia.ToFullString();
+            if (trivia.IsKind(SyntaxKind.IfDirectiveTrivia))
+                open.Push((text, false));
+            else if (trivia.IsKind(SyntaxKind.EndIfDirectiveTrivia) && open.Count > 1)
+                Close(text);
+            else if (trivia.Kind() is SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia)
+                Append(text, false);
+            else if (IsSymbolDefinition(trivia))
+                Append(text, true);
+        }
+
+        // A conditional that stays open past the header is closed where the header ends.
+        while (open.Count > 1)
+            Close("#endif" + Environment.NewLine);
+        return open.Peek() is (var definitions, true) ? definitions : string.Empty;
     }
 
     /// <summary>Emits carried trivia ahead of a node's own leading trivia.</summary>

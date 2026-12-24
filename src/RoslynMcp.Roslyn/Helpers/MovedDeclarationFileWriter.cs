@@ -47,6 +47,11 @@ internal static class MovedDeclarationFileWriter
         var usings = SyntaxFactory.List(copiedUsings.Select(u =>
             GlobalizeImport(StripPrelude(sourceRoot, u, prelude), globalizedExternAliases)));
         var afterImports = GetFileImportsTail(sourceRoot, copiedUsings);
+        var stranded = GetStrandedDirectives(sourceRoot.Externs, Names(externs), member);
+        if (usings.Count > 0)
+            usings = usings.Replace(usings[0], TriviaNormalizationHelper.Prefix(usings[0], stranded));
+        else
+            afterImports = [.. stranded, .. afterImports];
 
         MemberDeclarationSyntax outputMember;
         if (destinationNamespace is null)
@@ -75,7 +80,8 @@ internal static class MovedDeclarationFileWriter
             .WithEndOfFileToken(sourceRoot.EndOfFileToken);
         // Set the prefix after the first real token exists; a prefix set on an empty factory
         // unit belongs to its EOF token and can disappear when members are subsequently added.
-        root = root.WithLeadingTrivia(prelude.AddRange(root.GetLeadingTrivia()));
+        root = TriviaNormalizationHelper.CarrySymbolDefinitions(
+            sourceRoot, root.WithLeadingTrivia(prelude.AddRange(root.GetLeadingTrivia())));
         if (root.Members.Single() is NamespaceDeclarationSyntax block &&
             !block.Members.Last().ToFullString().EndsWith('\n'))
         {
@@ -111,7 +117,10 @@ internal static class MovedDeclarationFileWriter
         var externQualifiers = GetExternQualifiers(member, semanticModel, ct).ToArray();
         var movedMember = Globalize(member, externQualifiers
             .Where(name => globalizedExternAliases.Contains(name.Identifier.ValueText)));
-        var (namespaceUsings, afterNamespaceImports, carriedByScopes) = GetNamespaceUsings(member, semanticModel, ct);
+        // Which extern aliases are emitted depends on these imports; what the others leave behind
+        // depends on that, so the imports are read again once the aliases are known.
+        var (namespaceUsings, afterNamespaceImports, carriedByScopes) =
+            GetNamespaceUsings(member, semanticModel, emittedExterns: null, ct);
         // File-level directives are shared by a same-file copy, so only a new file repeats them.
         var afterFileImports = endOfFileTravelsWithMember
             ? GetFileImportsTail(sourceRoot, copiedUsings)
@@ -136,10 +145,24 @@ internal static class MovedDeclarationFileWriter
             .Where(directive => endOfFileTravelsWithMember || directive.Parent is BaseNamespaceDeclarationSyntax)
             .OrderBy(directive => directive.SpanStart).ToArray();
 
+        var externNames = Names(externs);
+        (namespaceUsings, afterNamespaceImports, carriedByScopes) =
+            GetNamespaceUsings(member, semanticModel, externNames, ct);
+        localUsings = SyntaxFactory.List(namespaceUsings.Select(u => GlobalizeImport(u, globalizedExternAliases)));
+        var emittedScopes = member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Select(scope => scope.Externs);
+        if (endOfFileTravelsWithMember)
+            emittedScopes = emittedScopes.Append(sourceRoot.Externs);
+        var relocated = emittedScopes.SelectMany(declared => declared)
+            .Where(directive => !externNames.Contains(directive.Identifier.ValueText))
+            .SelectMany(directive => directive.GetLeadingTrivia())
+            .Where(trivia => IsStrandable(trivia, member));
+
         var retained = copiedUsings.Select(u => u.FullSpan)
             .Concat(member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().SelectMany(n => n.Usings).Select(u => u.FullSpan))
             .Concat(externs.Select(e => e.FullSpan))
             .Concat(carried)
+            .Concat(relocated.Select(trivia => trivia.FullSpan))
             .Append(member.FullSpan);
         if (endOfFileTravelsWithMember)
             retained = retained.Append(sourceRoot.EndOfFileToken.FullSpan);
@@ -148,10 +171,14 @@ internal static class MovedDeclarationFileWriter
             movedMember.WithLeadingTrivia(before.AddRange(movedMember.GetLeadingTrivia())), afterNamespaceImports);
         movedMember = movedMember.WithTrailingTrivia(movedMember.GetTrailingTrivia().AddRange(after));
         var emittedExterns = SyntaxFactory.List(externs.Select(directive =>
-            directive.Parent is BaseNamespaceDeclarationSyntax
-                ? directive.WithLeadingTrivia(directive.GetLeadingTrivia().SkipWhile(trivia =>
-                    trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia)))
-                : StripPrelude(sourceRoot, directive, prelude)));
+            TriviaNormalizationHelper.Prefix(
+                directive.Parent is BaseNamespaceDeclarationSyntax
+                    ? directive.WithLeadingTrivia(directive.GetLeadingTrivia().SkipWhile(trivia =>
+                        trivia.IsKind(SyntaxKind.WhitespaceTrivia) || trivia.IsKind(SyntaxKind.EndOfLineTrivia)))
+                    : StripPrelude(sourceRoot, directive, prelude),
+                GetStrandedDirectives(directive.Parent is BaseNamespaceDeclarationSyntax owner
+                    ? owner.Externs
+                    : sourceRoot.Externs, externNames, member, directive))));
         return (movedMember, emittedExterns, localUsings);
     }
 
@@ -345,11 +372,39 @@ internal static class MovedDeclarationFileWriter
             ? node.WithLeadingTrivia(node.GetLeadingTrivia().Skip(prelude.Count))
             : node;
 
+    private static IReadOnlySet<string> Names(IEnumerable<ExternAliasDirectiveSyntax> externs) =>
+        externs.Select(directive => directive.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>A directive of a chain that is over before the moved declaration begins.</summary>
+    private static bool IsStrandable(SyntaxTrivia trivia, MemberDeclarationSyntax member) =>
+        TriviaNormalizationHelper.IsBlockDirective(trivia) &&
+        ((DirectiveTriviaSyntax)trivia.GetStructure()!).GetRelatedDirectives() is { Count: > 0 } chain &&
+        chain[^1].SpanStart < member.SpanStart;
+
+    /// <summary>
+    /// The directives written on the extern aliases that are not emitted, for the run of them just
+    /// ahead of <paramref name="next"/> (<c>null</c>: the run that ends the list). Left behind, they
+    /// would put the other half of their chain on an emitted import with nothing to open it.
+    /// </summary>
+    private static IReadOnlyList<SyntaxTrivia> GetStrandedDirectives(
+        SyntaxList<ExternAliasDirectiveSyntax> declared, IReadOnlySet<string> emitted,
+        MemberDeclarationSyntax member, ExternAliasDirectiveSyntax? next = null)
+    {
+        var end = next is null ? declared.Count : declared.IndexOf(next);
+        var start = end;
+        while (start > 0 && !emitted.Contains(declared[start - 1].Identifier.ValueText))
+            start--;
+        return [.. declared.Skip(start).Take(end - start)
+            .SelectMany(directive => directive.GetLeadingTrivia())
+            .Where(trivia => IsStrandable(trivia, member))];
+    }
+
     /// <summary>The carried directives that follow the file-level imports of a new document.</summary>
     private static IReadOnlyList<SyntaxTrivia> GetFileImportsTail(
         CompilationUnitSyntax sourceRoot, SyntaxList<UsingDirectiveSyntax> copiedUsings) =>
         TriviaNormalizationHelper.CopyWithCompleteDirectives(
-            copiedUsings, TriviaNormalizationHelper.GetTriviaAfterImports(sourceRoot)).Tail;
+            sourceRoot.Externs.Cast<SyntaxNode>().Concat(copiedUsings),
+            TriviaNormalizationHelper.GetTriviaAfterImports(sourceRoot)).Tail;
 
     /// <summary>
     /// The enclosing namespace scopes' imports, outermost first, each scope's carried directives
@@ -358,13 +413,16 @@ internal static class MovedDeclarationFileWriter
     /// </summary>
     private static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail,
         IReadOnlyList<SyntaxTrivia> Carried) GetNamespaceUsings(
-        MemberDeclarationSyntax member, SemanticModel semanticModel, CancellationToken ct)
+        MemberDeclarationSyntax member, SemanticModel semanticModel, IReadOnlySet<string>? emittedExterns,
+        CancellationToken ct)
     {
         var result = new List<UsingDirectiveSyntax>();
         var pending = new List<SyntaxTrivia>();
         var carried = new List<SyntaxTrivia>();
         foreach (var scope in member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse())
         {
+            if (emittedExterns is not null)
+                pending.AddRange(GetStrandedDirectives(scope.Externs, emittedExterns, member));
             foreach (var import in scope.Usings)
             {
                 if (import.Alias is { } alias)

@@ -28,6 +28,17 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
     private const string ClosedAfterType = "#if !NEVER\nusing System.Text;\n\n";
     private const string GuardedOuterAlias = "using System.Text;\n#if !NEVER\nusing Chosen = System.Int32;\n#endif\n";
 
+    /// <summary>
+    /// The guard is dead only because the file defines FOO. No enabled import follows the definition,
+    /// so no copied node carries it.
+    /// </summary>
+    private const string DefinedGuard = "#define FOO\n#if !FOO\nusing Missing.Ns;\n#endif\n\n";
+    private const string ConditionallyDefinedGuard = "#if !NEVER\n#define FOO\n#endif\n" + "#if !FOO\nusing Missing.Ns;\n#endif\n\n";
+
+    /// <summary>A chain that starts on an extern alias the moved type does not need, so it is not emitted.</summary>
+    private const string ExternOwnedChain = "#if !NEVER\nextern alias Unused;\nusing System.Text;\n#endif\n\n";
+    private const string GuardedExtern = "#if !NEVER\nextern alias Unused;\n#endif\nusing System.Text;\n\n";
+
     /// <summary>A rejected chain (it disables a declaration) and an open region precede the carried chain.</summary>
     private const string MixedPrefix =
         "#if !NEVER\nusing System;\n#else\npublic class Alternative { }\n#endif\n#region Body\n#if FOO\nusing System.Text;\n#endif\n\n";
@@ -53,11 +64,22 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
     [DataRow("split-service", AboveNamespace, "")]
     [DataRow("split-service", Region, "")]
     [DataRow("split-service", ClosedAfterType, "#endif\n")]
+    [DataRow("split-class", DefinedGuard, "")]
+    [DataRow("split-service", DefinedGuard, "")]
+    [DataRow("extract-type", DefinedGuard, "")]
+    [DataRow("move-to-project", ConditionallyDefinedGuard, "")]
+    [DataRow("change-namespace-scoped", ExternOwnedChain, "")]
+    [DataRow("change-namespace-same-file", ExternOwnedChain, "")]
+    [DataRow("move-to-project", GuardedExtern, "")]
     public async Task NewDeclaration_KeepsGuardedImports(string route, string header, string footer)
     {
         await using var workspace = CreateIsolatedSampleLibrarySolutionCopy();
         var sourcePath = workspace.GetPath("SampleLib", "Worker.cs");
-        var members = "public class Worker\n{" + Member + "    public int Stay() => 2;\n}\n";
+        // A header without the import leaves the member to name the type in full.
+        var member = header.Contains("using System.Text;", StringComparison.Ordinal)
+            ? Member
+            : Member.Replace("new StringBuilder()", "new System.Text.StringBuilder()");
+        var members = "public class Worker\n{" + member + "    public int Stay() => 2;\n}\n";
         var source = route switch
         {
             "move-to-project-global" => header + "public class Stays { }\n" + members,
@@ -66,6 +88,7 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
                 + "namespace Inner\n{\nusing Chosen = System.String;\n" + members + "}\n}\n",
             // The imports are scoped to the namespace, and a sibling precedes the moved type.
             "change-namespace-same-file" => "namespace Sample\n{\n" + header + "public class Stays { }\n" + members + "}\n",
+            "change-namespace-scoped" => "namespace Sample\n{\n" + header + members + "}\n",
             "split-class" or "split-service" or "extract-type" => header + "namespace Sample\n{\n" + members + "}\n" + footer,
             _ => header + "namespace Sample\n{\npublic class Stays { }\n" + members + "}\n" + footer,
         };
@@ -77,6 +100,8 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
                 _ => "Sample.Worker",
             }, symbols);
         await File.WriteAllTextAsync(sourcePath, source);
+        if (source.Contains("extern alias Unused;", StringComparison.Ordinal))
+            AddUnusedExternReference(workspace);
         if (route.StartsWith("move-to-project", StringComparison.Ordinal))
             AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
         await workspace.LoadAsync();
@@ -103,7 +128,8 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
 
             case "change-namespace-new-file":
             case "change-namespace-same-file":
-                var newPath = route == "change-namespace-new-file"
+            case "change-namespace-scoped":
+                var newPath = route != "change-namespace-same-file"
                     ? workspace.GetPath("SampleLib", "Moved.cs")
                     : null;
                 var relocated = await new NamespaceRelocationService(
@@ -145,12 +171,24 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
         store.Retrieve(preview.PreviewToken, null)!.Value.Mutations
             .Single(mutation => Path.GetFileName(mutation.FilePath) == fileName).UpdatedContent!;
 
+    private static void AddUnusedExternReference(IsolatedWorkspaceScope workspace)
+    {
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var project = System.Xml.Linq.XDocument.Load(projectPath);
+        project.Root!.Add(new System.Xml.Linq.XElement("ItemGroup",
+            new System.Xml.Linq.XElement("Reference", new System.Xml.Linq.XAttribute("Include", "Microsoft.CodeAnalysis"),
+                new System.Xml.Linq.XElement("HintPath", typeof(SyntaxNode).Assembly.Location),
+                new System.Xml.Linq.XElement("Aliases", "Unused"))));
+        project.Save(projectPath);
+    }
+
     private static void AssertCompiles(string text, string typeName, string[] symbols)
     {
         var tree = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(preprocessorSymbols: symbols));
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path));
+            .Select(path => MetadataReference.CreateFromFile(path))
+            .Append(MetadataReference.CreateFromFile(typeof(SyntaxNode).Assembly.Location).WithAliases(["Unused"]));
         var compilation = CSharpCompilation.Create("Generated", [tree], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         var label = symbols.Length == 0 ? "FOO undefined" : "FOO defined";

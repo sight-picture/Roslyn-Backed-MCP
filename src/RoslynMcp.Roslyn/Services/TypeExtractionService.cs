@@ -1269,7 +1269,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
         // style (and the audit fixture) expects. Post-process to guarantee a blank line sits
         // between the namespace and the extracted type, matching the layout users author by
         // hand and the shape `dotnet format` / editorconfig defaults produce.
-        return EnsureBlankLineBetweenNamespaceAndType(compilationUnit);
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(
+            sourceRoot, EnsureBlankLineBetweenNamespaceAndType(compilationUnit));
     }
 
     /// <summary>

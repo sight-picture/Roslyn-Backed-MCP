@@ -433,7 +433,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
             var partitionContent = BuildPartitionFile(
                 context.NamespaceName, partition.TypeName, referencedFields, partitionInjections, partitionMethods, context.Usings,
-                context.UsingsTail, receivingOptions);
+                context.Root, context.UsingsTail, receivingOptions);
             edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
     }
@@ -956,6 +956,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<ConstructorInjection> partitionInjections,
         IReadOnlyList<MethodDeclarationSyntax> methods,
         SyntaxList<UsingDirectiveSyntax> usings,
+        CompilationUnitSyntax sourceRoot,
         IReadOnlyList<SyntaxTrivia> usingsTail,
         CSharpParseOptions receivingOptions)
     {
@@ -983,7 +984,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         compilationUnit = WrapInNamespace(compilationUnit, namespaceName, classDecl, receivingOptions);
         var wrapped = compilationUnit.Members[0];
         compilationUnit = compilationUnit.ReplaceNode(wrapped, TriviaNormalizationHelper.Prefix(wrapped, usingsTail));
-        return compilationUnit.NormalizeWhitespace().ToFullString() + Environment.NewLine;
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.NormalizeWhitespace())
+            .ToFullString() + Environment.NewLine;
     }
 
     /// <summary>

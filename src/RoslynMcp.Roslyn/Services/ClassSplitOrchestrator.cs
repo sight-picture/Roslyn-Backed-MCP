@@ -183,8 +183,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         var nsDecl = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
         if (nsDecl is null)
         {
-            return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
-                TriviaNormalizationHelper.Prefix(declaration, usingsTail)));
+            return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
+                SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
+                    TriviaNormalizationHelper.Prefix(declaration, usingsTail))));
         }
 
         nsDecl = nsDecl
@@ -202,7 +203,8 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
                     .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed))
                 .WithCloseBraceToken(closingBrace);
         }
-        return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
-            TriviaNormalizationHelper.Prefix(nsDecl, usingsTail)));
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
+            SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
+                TriviaNormalizationHelper.Prefix(nsDecl, usingsTail))));
     }
 }
