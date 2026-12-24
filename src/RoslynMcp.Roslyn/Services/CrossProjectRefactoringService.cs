@@ -115,13 +115,17 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // Extern aliases belong to the source project's references. A receiver without the alias gets
         // global:: when that reaches the same symbols; anything else is refused.
         var (movedDocument, movedTypeIdentifier) = ProjectMovedType(new HashSet<string>());
+        if (await IsCompiledOutAsync(movedDocument, movedTypeIdentifier, ct).ConfigureAwait(false))
+            throw CompiledOutInDestination([targetProject.Name]);
+
         var unresolved = await MovedDeclarationFileWriter.FindUnresolvedExternAliasesAsync(
-            sourceRoot, typeDeclaration, semanticModel, movedDocument, ct).ConfigureAwait(false);
+            sourceRoot, typeDeclaration, semanticModel, movedDocument, movedTypeIdentifier, ct).ConfigureAwait(false);
         if (unresolved.Count > 0)
         {
             (movedDocument, movedTypeIdentifier) = ProjectMovedType(unresolved);
             if ((await MovedDeclarationFileWriter.FindUnresolvedExternAliasesAsync(
-                    sourceRoot, typeDeclaration, semanticModel, movedDocument, ct).ConfigureAwait(false)).Count > 0)
+                    sourceRoot, typeDeclaration, semanticModel, movedDocument, movedTypeIdentifier, ct)
+                    .ConfigureAwait(false)).Count > 0)
             {
                 throw new PublicInvalidOperationException(
                     "The destination project cannot resolve an extern alias that the moved declaration uses to the same " +
@@ -148,11 +152,30 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             .Select(id => solution.GetDocument(id)!).ToArray();
         var referencingProjects = await FindProjectsNeedingTargetReferenceAsync(
             sourceDocument, copies, typeSymbol, typeDeclaration, targetProject, ct).ConfigureAwait(false);
+        // A head that builds the moved declaration today has to find it in the destination head it will reference.
+        // Other destination heads may compile it out, as heads of the source project may.
+        var movedSourceIdentifier = NamespaceMemberClassifier.GetTypeLikeIdentifier(typeDeclaration).Span;
+        var compiledOut = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var referencing in referencingProjects)
         {
             var targetHead = CompatibleHead(referencing, targetProject);
             updatedSolution = EnsureProjectReference(updatedSolution, referencing.Id, targetHead);
+
+            var copy = copies.FirstOrDefault(document => document.Project.Id == referencing.Id);
+            if (copy is null)
+                continue;
+            var copyRoot = await copy.GetSyntaxRootAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("A source document has no syntax root.");
+            var movedIntoHead = updatedSolution.GetDocument(movedDocuments.Single(moved => moved.Head == targetHead).Document)!;
+            if (MovedDeclarationFileWriter.DeclaresTypeAt(copyRoot, movedSourceIdentifier) &&
+                await IsCompiledOutAsync(movedIntoHead, movedTypeIdentifier, ct).ConfigureAwait(false))
+            {
+                compiledOut.Add(movedIntoHead.Project.Name);
+            }
         }
+
+        if (compiledOut.Count > 0)
+            throw CompiledOutInDestination(compiledOut);
 
         var dependencies = await FindUnresolvedSourceTypesAsync(
             solution, targetHeads, typeSymbol, typeDeclaration, semanticModel, ct).ConfigureAwait(false);
@@ -397,6 +420,21 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
+
+    /// <summary>
+    /// Whether the head that holds <paramref name="moved"/> skips the declaration under its preprocessor symbols.
+    /// Text the head parses as something else is left to the compile gate, which names the compiler errors.
+    /// </summary>
+    private static async Task<bool> IsCompiledOutAsync(Document moved, TextSpan identifier, CancellationToken ct)
+    {
+        var root = await moved.GetSyntaxRootAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The moved document has no syntax root.");
+        return root.FindTrivia(identifier.Start).IsKind(SyntaxKind.DisabledTextTrivia);
+    }
+
+    private static PublicInvalidOperationException CompiledOutInDestination(IEnumerable<string> heads) =>
+        new($"The moved declaration is compiled out by conditional-compilation symbols in: {string.Join(", ", heads)}. " +
+            "Define the symbol there or choose another destination, then preview again.");
 
     /// <summary>All compilation heads of <paramref name="project"/>'s project file, <paramref name="project"/> first.</summary>
     private static Project[] Heads(Project project) =>

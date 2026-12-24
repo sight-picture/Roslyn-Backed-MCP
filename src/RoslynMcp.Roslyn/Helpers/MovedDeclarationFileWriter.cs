@@ -183,13 +183,28 @@ internal static class MovedDeclarationFileWriter
     }
 
     /// <summary>
+    /// Whether <paramref name="root"/> parses a type declaration whose identifier is at <paramref name="identifier"/>:
+    /// false when that text is compiled out or an older language version reads it as something else.
+    /// </summary>
+    internal static bool DeclaresTypeAt(SyntaxNode root, TextSpan identifier)
+    {
+        if (!root.FullSpan.Contains(identifier))
+            return false;
+        var token = root.FindToken(identifier.Start);
+        return token.Span == identifier && token.Parent is { } parent &&
+            NamespaceMemberClassifier.GetTypeLikeIdentifier(parent) == token;
+    }
+
+    /// <summary>
     /// The extern aliases that the previewed declaration cannot resolve, in its receiving project,
     /// to the symbols it was written against: a directive with no matching reference, or an
-    /// extern-qualified name or import that binds differently there.
+    /// extern-qualified name or import that binds differently there. When the receiver reads no type
+    /// declaration at <paramref name="movedIdentifier"/>, only the directives are reported and the
+    /// compile gate names the errors.
     /// </summary>
     internal static async Task<IReadOnlySet<string>> FindUnresolvedExternAliasesAsync(
         CompilationUnitSyntax sourceRoot, MemberDeclarationSyntax member, SemanticModel sourceModel,
-        Document moved, CancellationToken ct)
+        Document moved, TextSpan movedIdentifier, CancellationToken ct)
     {
         var unresolved = new HashSet<string>(StringComparer.Ordinal);
         var model = await moved.GetSemanticModelAsync(ct).ConfigureAwait(false)
@@ -207,6 +222,9 @@ internal static class MovedDeclarationFileWriter
             INamespaceSymbol => symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
             _ => symbol.ContainingAssembly?.Name + "|" + symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
         };
+
+        if (!DeclaresTypeAt(root, movedIdentifier))
+            return unresolved;
 
         var movedMember = root.Members.Single() is BaseNamespaceDeclarationSyntax scope
             ? scope.Members.Single()
