@@ -148,7 +148,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 9, column: 23),
@@ -215,7 +215,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 11, column: 16),
@@ -228,6 +228,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
             StringAssert.Contains(ex.Message, "(value-type member assignment)");
             StringAssert.Contains(ex.Message, "POValueTypeFixture.cs:13");
             StringAssert.Contains(ex.Message, "POValueTypeFixture.cs:14");
+            AssertNoDirectory(ex, fixturePath);
         }
         finally
         {
@@ -267,7 +268,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 16, column: 16),
@@ -444,15 +445,16 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var invalid = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var invalid = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b"], "Args", ParameterName: "bad-name"),
                     CancellationToken.None));
             StringAssert.Contains(invalid.Message, "not a valid C# identifier");
+            Assert.IsFalse(invalid.Message.Contains("bad-name", StringComparison.Ordinal), invalid.Message);
 
-            var invalidDefault = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var invalidDefault = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
@@ -784,7 +786,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 17),
@@ -853,13 +855,14 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs"),
                     CancellationToken.None));
             StringAssert.Contains(ex.Message, "omits 'b'");
+            AssertNoDirectory(ex, fixturePath);
         }
         finally
         {
@@ -970,7 +973,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
     [TestMethod]
     public void NullDtoProjectCompilation_RefusesWithNamedProjectInsteadOfNullReference()
     {
-        var error = Assert.ThrowsExactly<InvalidOperationException>(
+        var error = Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ParameterObjectService.RequireDtoCompilation(null, "NonCompilableProject"));
 
         StringAssert.Contains(error.Message, "NonCompilableProject");
@@ -1966,7 +1969,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 8, column: 16),
@@ -2005,19 +2008,48 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
                 Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs"),
                     CancellationToken.None));
             StringAssert.Contains(ex.Message, "without a direct invocation");
+            AssertNoDirectory(ex, fixturePath);
         }
         finally
         {
             Services.WorkspaceManager.Close(workspaceId);
         }
     }
+
+    [TestMethod]
+    [DataRow("SampleLib.POBoundaryFixture", "requires a method symbol")]
+    [DataRow("System.Math.Atan2", "declared in source")]
+    public async Task TargetThatCannotBeRewritten_RefusesWithPublicReason(string metadataName, string expectedReason)
+    {
+        var (workspaceId, _, _) = await SetupSingleProjectFixtureAsync(BoundaryFixtureSource, "POBoundaryFixture.cs");
+
+        try
+        {
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+                () => Services.ParameterObjectService.PreviewParameterObjectAsync(
+                    workspaceId,
+                    SymbolLocator.ByMetadataName(metadataName),
+                    new ParameterObjectPreviewRequest(["y", "x"], "AtanArgs"),
+                    CancellationToken.None));
+            StringAssert.Contains(ex.Message, expectedReason);
+        }
+        finally
+        {
+            Services.WorkspaceManager.Close(workspaceId);
+        }
+    }
+
+    private static void AssertNoDirectory(Exception refusal, string fixturePath) =>
+        Assert.IsFalse(
+            refusal.Message.Contains(Path.GetDirectoryName(fixturePath)!, StringComparison.OrdinalIgnoreCase),
+            $"a public refusal must not publish a directory path: {refusal.Message}");
 
     private const string BoundaryFixtureSource = """
         namespace SampleLib;
@@ -2052,7 +2084,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
@@ -2081,13 +2113,14 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs", DtoFolders: ["C:/Temp"]),
                     CancellationToken.None));
-            StringAssert.Contains(ex.Message, "C:/Temp", "refusal must name the offending entry");
+            StringAssert.Contains(ex.Message, "dtoFolders entry 1 is a rooted path", "refusal must name the offending entry");
+            Assert.IsFalse(ex.Message.Contains("C:/Temp", StringComparison.Ordinal), ex.Message);
         }
         finally
         {
@@ -2103,15 +2136,16 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         try
         {
-            var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),
                     new ParameterObjectPreviewRequest(["a", "b", "c"], "SumArgs", DtoNamespace: "Sample-Lib.Generated"),
                     CancellationToken.None));
-            StringAssert.Contains(ex.Message, "Sample-Lib", "refusal must name the offending namespace part");
+            StringAssert.Contains(ex.Message, "dtoNamespace part 1", "refusal must name the offending namespace part");
+            Assert.IsFalse(ex.Message.Contains("Sample-Lib", StringComparison.Ordinal), ex.Message);
 
-            var emptyPart = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            var emptyPart = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
                 () => Services.ParameterObjectService.PreviewParameterObjectAsync(
                     workspaceId,
                     SymbolLocator.BySource(fixturePath, line: 5, column: 16),

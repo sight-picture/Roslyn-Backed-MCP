@@ -53,12 +53,12 @@ public sealed partial class ParameterObjectService : IParameterObjectService
     {
         target.Validate();
         ValidateRequest(request);
-        IdentifierValidation.ThrowIfInvalidIdentifier(request.NewTypeName, "newTypeName");
+        RequireIdentifier(request.NewTypeName, "newTypeName");
 
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var symbol = await SymbolResolver.ResolveAsync(solution, target, ct).ConfigureAwait(false);
         if (symbol is not IMethodSymbol method)
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"parameter_object_preview requires a method symbol; resolved {symbol?.Kind.ToString() ?? "null"} instead.");
 
         if (ParameterObjectTargetContract.GetRefusalReason(method) is { } refusalReason)
@@ -69,7 +69,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         EnforceParameterShapeRefusals(method, groupedParameters);
 
         var newParameterName = request.ParameterName ?? CamelCase(request.NewTypeName);
-        IdentifierValidation.ThrowIfInvalidIdentifier(newParameterName, "parameterName");
+        RequireIdentifier(newParameterName, "parameterName");
         await EnforceNewParameterNameIsAvailableAsync(
             solution, method, groupedParameters, newParameterName, ct).ConfigureAwait(false);
         await EnforceGroupedParametersAreReadOnlyAsync(
@@ -90,7 +90,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             solution, groupedParameters, callSites, ct).ConfigureAwait(false);
         if (defaultValueWarnings.Count > 0)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 "parameter_object_preview refuses: one or more call sites omit a grouped parameter and rely on its default value. " +
                 "Either add the explicit argument at every site first, or remove the omitted parameter from parameterNames. " +
                 "Affected sites: " + string.Join("; ", defaultValueWarnings));
@@ -137,7 +137,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             .DistinctBy(change => change.FilePath, FileSystemPath.Comparer)
             .ToList();
         if (changes.Count == 0)
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 "parameter_object_preview produced no changes — verify the target method actually has parameters to group.");
 
         var description = $"Group {groupedParameters.Count} parameter(s) of {method.ToDisplayString()} into new record '{request.NewTypeName}'";
@@ -477,9 +477,9 @@ public sealed partial class ParameterObjectService : IParameterObjectService
                 if (useKind is null) continue;
 
                 var lineSpan = reference.GetLocation().GetLineSpan();
-                var filePath = document.FilePath ?? document.Name;
+                var fileName = Path.GetFileName(document.FilePath ?? document.Name);
                 unsupportedUses.Add(new UnsupportedParameterUse(parameter.Ordinal,
-                    $"'{parameterName}' at {filePath}:{lineSpan.StartLinePosition.Line + 1} ({useKind})"));
+                    $"'{parameterName}' at {fileName}:{lineSpan.StartLinePosition.Line + 1} ({useKind})"));
             }
         }
 
@@ -697,8 +697,9 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         Solution solution, IMethodSymbol method, ParameterObjectPreviewRequest request)
     {
         var methodProject = solution.GetProject(method.ContainingAssembly)
-            ?? throw new InvalidOperationException(
-                $"Could not resolve a project for the method's containing assembly '{method.ContainingAssembly?.Name}'.");
+            ?? throw new PublicInvalidOperationException(
+                "parameter_object_preview requires a target declared in source; " +
+                $"assembly '{method.ContainingAssembly?.Name}' is not a project in this workspace.");
 
         if (string.IsNullOrWhiteSpace(request.DtoProjectName))
         {
@@ -795,11 +796,12 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             var doc = solution.GetDocument(docId);
             if (doc is null) continue;
             var filePath = doc.FilePath ?? doc.Name;
+            var fileName = Path.GetFileName(filePath);
             var root = await doc.GetSyntaxRootAsync(ct).ConfigureAwait(false);
             var semanticModel = await doc.GetSemanticModelAsync(ct).ConfigureAwait(false);
             if (root is null || semanticModel is null)
                 throw ParameterObjectRefusals.InvalidOperation(
-                    $"parameter_object_preview refuses: caller document '{filePath}' has no syntax root or semantic model, " +
+                    $"parameter_object_preview refuses: caller document '{fileName}' has no syntax root or semantic model, " +
                     "so its references cannot be verified for an atomic rewrite.");
 
             var seenInvocationSpans = new HashSet<TextSpan>();
@@ -812,7 +814,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
                     var line = node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
                     throw ParameterObjectRefusals.InvalidOperation(
                         $"parameter_object_preview refuses: '{method.ToDisplayString()}' is referenced without a direct invocation " +
-                        $"(method group, delegate conversion, nameof, or doc-comment reference) at {filePath}:{line}. " +
+                        $"(method group, delegate conversion, nameof, or doc-comment reference) at {fileName}:{line}. " +
                         "The rewrite is atomic-or-refused; convert or remove this reference first.");
                 }
                 if (!seenInvocationSpans.Add(invocation.Span)) continue;
@@ -861,7 +863,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         CancellationToken ct)
     {
         var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-        var site = $"{filePath}:{line}";
+        var site = $"{Path.GetFileName(filePath)}:{line}";
         static InvalidOperationException Unmappable(string site) => ParameterObjectRefusals.InvalidOperation(
             $"parameter_object_preview refuses: the call at {site} has an argument shape that cannot be mapped " +
             "completely onto the target's parameters (unsupported params/collection expansion or synthesized argument).");
@@ -1176,13 +1178,14 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             if (doc is null) continue;
             var text = await doc.GetTextAsync(ct).ConfigureAwait(false);
             var filePath = doc.FilePath ?? doc.Name;
+            var fileName = Path.GetFileName(filePath);
             foreach (var binding in bindings)
             {
                 foreach (var parameter in grouped)
                 {
                     if (binding.SlotArgIndices[parameter.Ordinal] is not null) continue;
                     var line = text.Lines.GetLinePosition(binding.Span.Start).Line + 1;
-                    warnings.Add($"{filePath}:{line} omits '{parameter.Name}'");
+                    warnings.Add($"{fileName}:{line} omits '{parameter.Name}'");
                 }
             }
         }
@@ -1204,13 +1207,14 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             // Caller-supplied namespace is untrusted boundary input: it is emitted into the
             // DTO source AND (when dtoFolders is omitted) split into folder segments that
             // feed Path.Combine, so every dot-separated part must be a legal identifier.
-            foreach (var part in ns.Split('.'))
+            var parts = ns.Split('.');
+            for (var index = 0; index < parts.Length; index++)
             {
-                if (part.Length == 0)
-                    throw new InvalidOperationException(
-                        $"dtoNamespace '{ns}' contains an empty namespace part " +
+                if (parts[index].Length == 0)
+                    throw new PublicInvalidOperationException(
+                        "dtoNamespace contains an empty namespace part " +
                         "(check for doubled, leading, or trailing dots).");
-                IdentifierValidation.ThrowIfInvalidIdentifier(part, $"dtoNamespace part '{part}'");
+                RequireIdentifier(parts[index], $"dtoNamespace part {index + 1}");
             }
         }
 
@@ -1239,19 +1243,35 @@ public sealed partial class ParameterObjectService : IParameterObjectService
     private static IReadOnlyList<string> SplitCallerSuppliedFolders(IReadOnlyList<string> dtoFolders)
     {
         var segments = new List<string>();
-        foreach (var entry in dtoFolders)
+        for (var index = 0; index < dtoFolders.Count; index++)
         {
+            var entry = dtoFolders[index];
             if (string.IsNullOrWhiteSpace(entry))
-                throw new InvalidOperationException(
-                    "dtoFolders contains an empty or whitespace entry; " +
+                throw new PublicInvalidOperationException(
+                    $"dtoFolders entry {index + 1} is empty or whitespace; " +
                     "each entry must name a directory inside the target project.");
             if (Path.IsPathRooted(entry))
-                throw new InvalidOperationException(
-                    $"dtoFolders entry '{entry}' is a rooted path; " +
+                throw new PublicInvalidOperationException(
+                    $"dtoFolders entry {index + 1} is a rooted path; " +
                     "entries must be relative directory paths inside the target project.");
             segments.AddRange(entry.Split(['/', '\\']));
         }
         return segments;
+    }
+
+    // The shared validator echoes the rejected name; this boundary publishes only the input's label.
+    private static void RequireIdentifier(string value, string label)
+    {
+        try
+        {
+            IdentifierValidation.ThrowIfInvalidIdentifier(value, label);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new PublicInvalidOperationException(
+                $"parameter_object_preview refuses: {label} is not a valid C# identifier, or is a reserved C# keyword. " +
+                "Use a verbatim (@) spelling for a keyword.", ex);
+        }
     }
 
     private static IReadOnlyList<string> ResolveFolderSegmentsForNamespace(string typeNamespace, string projectName)

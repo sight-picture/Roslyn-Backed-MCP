@@ -1,3 +1,4 @@
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -20,23 +21,23 @@ public class ProjectRelativePathValidationTests
 
     [TestMethod]
     public void Empty_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["Models", ""], "dtoFolders"));
 
     [TestMethod]
     public void Whitespace_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["   "], "dtoFolders"));
 
     [TestMethod]
     public void Single_Dot_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["."], "dtoFolders"));
 
     [TestMethod]
     public void Traversal_Segment_Throws()
     {
-        var ex = Assert.ThrowsExactly<InvalidOperationException>(
+        var ex = Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments([".."], "dtoFolders"));
         StringAssert.Contains(ex.Message, "..");
         StringAssert.Contains(ex.Message, "dtoFolders");
@@ -44,12 +45,12 @@ public class ProjectRelativePathValidationTests
 
     [TestMethod]
     public void ForwardSlash_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["Models/Requests"], "dtoFolders"));
 
     [TestMethod]
     public void BackSlash_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["Models\\Requests"], "dtoFolders"));
 
     [TestMethod]
@@ -57,16 +58,16 @@ public class ProjectRelativePathValidationTests
     {
         // "/abs" reads as rooted on Windows and Unix alike — but it also carries a
         // separator, so exercise the rooted arm with a drive-relative Windows form too.
-        Assert.ThrowsExactly<InvalidOperationException>(
+        Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["/abs"], "dtoFolders"));
         if (OperatingSystem.IsWindows())
-            Assert.ThrowsExactly<InvalidOperationException>(
+            Assert.ThrowsExactly<PublicInvalidOperationException>(
                 () => ProjectRelativePathValidation.ValidateFolderSegments(["C:Temp"], "dtoFolders"));
     }
 
     [TestMethod]
     public void Nul_Char_Segment_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.ValidateFolderSegments(["Mod\0els"], "dtoFolders"));
 
     [TestMethod]
@@ -79,16 +80,17 @@ public class ProjectRelativePathValidationTests
 
     [TestMethod]
     public void Root_Itself_Throws()
-        => Assert.ThrowsExactly<InvalidOperationException>(
+        => Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.EnsureDescendantOfRoot(Root, Root, "dtoFolders"));
 
     [TestMethod]
     public void Parent_Escape_Throws()
     {
         var candidate = Path.Combine(Root, "Models", "..", "..", "Escaped.cs");
-        var ex = Assert.ThrowsExactly<InvalidOperationException>(
+        var ex = Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.EnsureDescendantOfRoot(Root, candidate, "dtoFolders"));
         StringAssert.Contains(ex.Message, "outside");
+        Assert.IsFalse(ex.Message.Contains(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase), ex.Message);
     }
 
     [TestMethod]
@@ -97,7 +99,7 @@ public class ProjectRelativePathValidationTests
         // The StartsWith(root) trap: "<root>2/file.cs" string-prefixes "<root>" but is a
         // sibling directory, not a descendant.
         var candidate = Path.Combine(Root + "2", "file.cs");
-        Assert.ThrowsExactly<InvalidOperationException>(
+        Assert.ThrowsExactly<PublicInvalidOperationException>(
             () => ProjectRelativePathValidation.EnsureDescendantOfRoot(Root, candidate, "dtoFolders"));
     }
 
@@ -122,10 +124,10 @@ public class ProjectRelativePathValidationTests
         }
         else
         {
-            var error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            var error = Assert.ThrowsExactly<PublicInvalidOperationException>(() =>
                 ProjectRelativePathValidation.EnsureDescendantOfRoot(Root, candidate, "outputFolders"));
             StringAssert.Contains(error.Message, "outputFolders");
-            StringAssert.Contains(error.Message, Path.GetFullPath(candidate));
+            Assert.IsFalse(error.Message.Contains(Path.GetFullPath(candidate), StringComparison.Ordinal), error.Message);
         }
     }
 
