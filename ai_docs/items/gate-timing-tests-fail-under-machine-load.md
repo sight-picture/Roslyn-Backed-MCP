@@ -27,3 +27,5 @@
 ## Notes
 
 2026-11-20: re-derived at 847d7f94: verdict test moved :50->:72; third test now located at PwshScriptRunnerTests.cs:357 (the row said it had no anchor).
+
+2026-12-24: `tests/RoslynMcp.Tests/Workspace/ForkStorageBoundaryTests.cs:72` two-minute deadline cancels under heavy CPU load (CanonicalPool case; 1 of 12 runs on base `009ca3cc` with 8 CPU burners). P2, origin pre-existing.
