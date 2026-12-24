@@ -57,11 +57,89 @@ public sealed class BulkRefactoringTests : SharedWorkspaceTestBase
     [TestMethod]
     public async Task BulkReplaceType_Preview_ReturnsChanges()
     {
-        var result = await BulkRefactoringService.PreviewBulkReplaceTypeAsync(
-            WorkspaceId, "IAnimal", "Shape", null, CancellationToken.None);
+        var result = await PreviewInFixtureAsync(_compatiblePair, id =>
+            BulkRefactoringService.PreviewBulkReplaceTypeAsync(
+                id, "BulkPairOld", "BulkPairNew", null, CancellationToken.None));
 
         Assert.IsNotNull(result);
         Assert.IsFalse(string.IsNullOrWhiteSpace(result.PreviewToken));
+    }
+
+    [TestMethod]
+    public async Task BulkReplaceType_ReplacementLackingAUsedMember_RefusesWithGuidance()
+    {
+        // Break it guards: the preview hands out a token whose apply leaves consumers calling missing members.
+        const string source = """
+            namespace SampleLib;
+
+            public interface IBulkNarrow { }
+            public sealed class BulkWide : IBulkNarrow { public int Size => 1; }
+            public static class BulkWideConsumer { public static int Read(BulkWide value) => value.Size; }
+            """;
+
+        var result = await PreviewInFixtureAsync(source, id =>
+            BulkRefactoringService.PreviewBulkReplaceTypeAsync(
+                id, "BulkWide", "IBulkNarrow", "parameters", CancellationToken.None));
+
+        AssertCompileRefusal(result, "CS1061");
+    }
+
+    [TestMethod]
+    public async Task ReplaceInvocation_ResultThatDoesNotCompile_RefusesWithGuidance()
+    {
+        // Break it guards: the shared apply route receives a call-site rewrite that does not compile.
+        const string source = """
+            namespace SampleLib;
+
+            public static class BulkCalls
+            {
+                public static int Old(int value) => value;
+                public static object New(int value) => value;
+                public static System.TypeCode Caller() => Old(1).GetTypeCode();
+            }
+            """;
+
+        var result = await PreviewInFixtureAsync(source, id =>
+            BulkRefactoringService.PreviewReplaceInvocationAsync(
+                id, "SampleLib.BulkCalls.Old(int)", "SampleLib.BulkCalls.New(int)", null, CancellationToken.None));
+
+        AssertCompileRefusal(result, "CS1061");
+    }
+
+    private const string _compatiblePair = """
+        namespace SampleLib;
+
+        public sealed class BulkPairOld { }
+        public sealed class BulkPairNew { }
+        public static class BulkPairConsumer { public static void Take(BulkPairOld value) { } }
+        """;
+
+    private static void AssertCompileRefusal(RefactoringPreviewDto result, string diagnosticId)
+    {
+        Assert.AreEqual(string.Empty, result.PreviewToken);
+        Assert.AreEqual(0, result.Changes.Count);
+        Assert.IsNotNull(result.GuidanceMessage);
+        StringAssert.Contains(result.GuidanceMessage, diagnosticId);
+        StringAssert.Contains(result.GuidanceMessage, "BulkGateFixture.cs");
+    }
+
+    /// <summary>Runs <paramref name="preview"/> against an isolated solution copy holding <paramref name="source"/>.</summary>
+    private static async Task<T> PreviewInFixtureAsync<T>(string source, Func<string, Task<T>> preview)
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var root = Path.GetDirectoryName(solutionPath)!;
+        string? workspaceId = null;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(root, "SampleLib", "BulkGateFixture.cs"), source);
+            workspaceId = (await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+            return await preview(workspaceId);
+        }
+        finally
+        {
+            if (workspaceId is not null) WorkspaceManager.Close(workspaceId);
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+        }
     }
 
     /// <summary>
@@ -73,10 +151,12 @@ public sealed class BulkRefactoringTests : SharedWorkspaceTestBase
     [TestMethod]
     public async Task BulkReplaceType_Preview_TagsTokenWithBulkReplaceTypeKind()
     {
-        var result = await BulkRefactoringService.PreviewBulkReplaceTypeAsync(
-            WorkspaceId, "IAnimal", "Shape", null, CancellationToken.None);
+        // Closing the fixture workspace drops its tokens, so the kind is read while it is loaded.
+        var kind = await PreviewInFixtureAsync(_compatiblePair, async id =>
+            PreviewStore.PeekKind((await BulkRefactoringService.PreviewBulkReplaceTypeAsync(
+                id, "BulkPairOld", "BulkPairNew", null, CancellationToken.None)).PreviewToken));
 
-        Assert.AreEqual(PreviewKind.BulkReplaceType, PreviewStore.PeekKind(result.PreviewToken),
+        Assert.AreEqual(PreviewKind.BulkReplaceType, kind,
             "bulk_replace_type_preview must record its producer family so its apply route can " +
             "refuse foreign tokens.");
     }

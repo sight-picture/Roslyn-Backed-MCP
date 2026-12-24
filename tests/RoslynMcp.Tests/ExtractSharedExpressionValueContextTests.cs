@@ -84,6 +84,9 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
         "public static int Read() { return ValueContextTarget.Field; }\n    public static void Write() { ((ValueContextTarget.Field, ValueContextTarget.Value), _) = ((1, 2), 3); }")]
     [DataRow("foreach deconstruction variable", "ValueContextTarget.Field",
         "public static int Read() { return ValueContextTarget.Field; }\n    public static void Write() { foreach ((ValueContextTarget.Field, ValueContextTarget.Value) in new[] { (1, 2) }) { } }")]
+    // A wrapper that keeps the variable (`!`, `checked`) does not hide the mutating receiver.
+    [DataRow("null-forgiven mutating struct receiver", "ValueContextTarget.Count",
+        "public static ValueCounter Read() { return ValueContextTarget.Count; }\n    public static void Write() { ValueContextTarget.Count!.Increment(); }")]
     public async Task WritableTarget_RefusesBeforeToken_ForExampleOnEitherSide(string label, string expression, string members)
     {
         var source = TargetSource + "public static class WritableCase\n{\n    " + members + "\n}\n";
@@ -99,6 +102,61 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
             });
         }
     }
+
+    // The helper takes a local or parameter by value, so a write the expression makes to it would be lost.
+    [TestMethod]
+    [DataRow("int n", "n++ + 10")]
+    // Data flow reports none of the writes below: they go through a type-parameter value.
+    [DataRow("T t", "t.F() + 10")]
+    [DataRow("T t", "t.P++ + 1")]
+    [DataRow("T t", "(t?.P = 3) + 1")]
+    [DataRow("T t", "t?.F().ToString() + \"a\"")]
+    [DataRow("T t", "(t!.P = 3) + 1")]
+    // A fixed-size buffer is typed as a pointer but lives inside the struct.
+    [DataRow("Holder h", "(h.Items[0] = 1) + 1")]
+    // Nullable<T>.ToString() runs on the stored value, so a mutating override writes it.
+    [DataRow("Mutable? m", "m.ToString() + \"a\"")]
+    public async Task ExpressionWritingCapturedVariable_RefusesBeforeToken(string parameter, string expression)
+    {
+        var source = CapturedSource(parameter, expression);
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+                () => PreviewAsync(workspaceId, path, source, expression, 0));
+            StringAssert.Contains(error.PublicMessage, "may write", error.PublicMessage);
+            FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
+        });
+    }
+
+    // Neither writes the variable: an `in` argument only reads what its path reaches, a span element
+    // lives outside the variable, and Nullable<T> members cannot change a value that is itself immutable.
+    [TestMethod]
+    [DataRow("int a", "ValueContextTarget.Peek(in a) + 1")]
+    [DataRow("Span<int> span", "(span[0] = 3) + 1")]
+    [DataRow("ValueCounter s", "ValueContextTarget.Peek(in s.N) + 1")]
+    [DataRow("int? n", "n.ToString() + \"a\"")]
+    [DataRow("DayOfWeek? d", "d.ToString() + \"a\"")]
+    public async Task ExpressionNotWritingCapturedVariable_Extracts(string parameter, string expression)
+    {
+        var source = CapturedSource(parameter, expression);
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var json = await PreviewAsync(workspaceId, path, source, expression, 0);
+            using var preview = JsonDocument.Parse(json);
+            var token = preview.RootElement.GetProperty("previewToken").GetString()!;
+            await GetCleanCompilationAsync(PreviewStore.Retrieve(token)!.Value.ModifiedSolution);
+        });
+    }
+
+    private static string CapturedSource(string parameter, string expression) =>
+        "using System;\n" + TargetSource +
+        "public interface IHas { int P { get; set; } int F(); }\n" +
+        "public unsafe struct Holder { public fixed int Items[1]; }\n" +
+        "public struct Mutable { public int N; public override string ToString() { N++; return \"\"; } }\n" +
+        "public static unsafe class CapturedCase<T> where T : IHas\n{\n" +
+        $"    public static void A({parameter}) {{ var r = {expression}; }}\n" +
+        $"    public static void B({parameter}) {{ var r = {expression}; }}\n" +
+        "}\n";
 
     // One row per constant-only slot the classifier knows. Each row's slot syntax is reached by exactly one
     // classifier arm, so deleting that arm turns the row red. Occurrence 0 is an ordinary `var q = 6 * 7;`.

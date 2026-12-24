@@ -100,8 +100,8 @@ internal static class ExtractMethodSafety
     /// <summary>
     /// Whether a by-value copy of <paramref name="variable"/> can behave differently from the variable itself. A closure
     /// shares its storage: one created by the moved statements keeps the copy, and one that can run while they execute
-    /// reads or writes the original instead of it. Without either, data flow returns every write except a call through
-    /// a type-parameter receiver, which mutates a value-type argument in place.
+    /// reads or writes the original instead of it. Without either, data flow returns the writes it reports; one it
+    /// does not report (through a type-parameter value or a struct member path) mutates the copy in place.
     /// </summary>
     public static bool CopyCanDiverge(
         SemanticModel model,
@@ -136,14 +136,21 @@ internal static class ExtractMethodSafety
             .ToHashSet();
         if (running.Count > 0 && uses.Any(use => use.Writes && (use.InMoved || running.Contains(use)))) return true;
 
-        var calls = uses.Where(use => use.InMoved).Select(use => use.TypeParameterCall).OfType<string>().ToList();
-        if (calls.Count == 0) return false;
+        // Data flow returns the writes it reports. It reports no call through a type-parameter receiver, nor writes
+        // such as a property set through one or a struct event subscription: those change only a by-value copy.
+        var reported = moved.Any(statement => model.AnalyzeDataFlow(statement) is { Succeeded: true } flow
+            && flow.WrittenInside.Contains(variable, SymbolEqualityComparer.Default));
+        var unreported = uses
+            .Where(use => use.InMoved && use.Writes && (use.TypeParameterCall is not null || !reported))
+            .ToList();
+        if (unreported.Count == 0) return false;
 
         // The mutation matters only where the variable is observed again; Dispose observes a using variable.
         return hasGoto || sharingLoops.Count > 0
             || uses.Any(use => !use.InMoved && (use.Function is not null || use.Name.SpanStart >= moved[^1].Span.End))
             || (variable is ILocalSymbol { IsUsing: true }
-                && calls.Any(call => call is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
+                && unreported.Any(use =>
+                    use.TypeParameterCall is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
     }
 
     /// <summary>
@@ -235,38 +242,45 @@ internal static class ExtractMethodSafety
     /// Whether this use can change the variable's storage, following value-type receivers (<c>s.Field.Bump()</c>,
     /// <c>s[0] = 1</c>). A type that is not known to be a reference type counts as a value type.
     /// </summary>
-    private static (bool Writes, string? TypeParameterCall) Mutation(
+    internal static (bool Writes, string? TypeParameterCall) Mutation(
         ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
         while (true)
         {
-            while (expression.Parent is ParenthesizedExpressionSyntax parenthesized) expression = parenthesized;
+            var operand = expression;
+            expression = SharedExpressionUseSite.OutermostSameVariable(expression);
             if (model.GetTypeInfo(expression, ct).Type is not { IsReferenceType: false } type) break;
 
-            if (expression.Parent is MemberAccessExpressionSyntax member && member.Expression == expression)
+            // The step from the value to what it contains: `value.Member`, `value[…]`, or the leftmost binding of
+            // `value?.…`.
+            ExpressionSyntax? path = expression.Parent switch
             {
-                if (member.Parent is InvocationExpressionSyntax call && call.Expression == member)
-                    return CallMutation(type, call, model, ct);
-                expression = member;
+                MemberAccessExpressionSyntax member when member.Expression == expression => member,
+                ElementAccessExpressionSyntax element when element.Expression == expression => element,
+                ConditionalAccessExpressionSyntax conditional when conditional.Expression == expression =>
+                    conditional.WhenNotNull.DescendantNodesAndSelf().OfType<ExpressionSyntax>().FirstOrDefault(node =>
+                        node is MemberBindingExpressionSyntax or ElementBindingExpressionSyntax),
+                _ => null,
+            };
+            if (path is null) break;
+            // A write through a pointer changes what it points to, not the variable. A fixed-size buffer is typed as a
+            // pointer too but lives inside its struct; `operand` is that member before widening.
+            if (type.TypeKind == TypeKind.Pointer
+                && model.GetSymbolInfo(operand, ct).Symbol is not IFieldSymbol { IsFixedSizeBuffer: true })
+            {
+                return (false, null);
             }
-            else if (expression.Parent is ElementAccessExpressionSyntax element && element.Expression == expression)
-            {
-                expression = element;
-            }
-            else if (expression.Parent is ConditionalAccessExpressionSyntax
-            {
-                WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } conditionalCall,
-            } conditional && conditional.Expression == expression)
-            {
-                return CallMutation(type, conditionalCall, model, ct);
-            }
-            else
-            {
-                break;
-            }
+            if (path.Parent is InvocationExpressionSyntax call && call.Expression == path)
+                return CallMutation(type, call, model, ct);
+
+            // A readonly struct cannot change through its members: what `span[0] = x` writes lives elsewhere.
+            if (type.IsReadOnly) return (false, null);
+            expression = path;
         }
 
-        return (SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
+        // An `in` argument cannot write what it passes, however deep the path that reaches it.
+        var passedIn = expression.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.InKeyword };
+        return (!passedIn && SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
     }
 
     private static (bool Writes, string? TypeParameterCall) CallMutation(
@@ -280,8 +294,14 @@ internal static class ExtractMethodSafety
         else if (receiver is ITypeParameterSymbol)
             writes = !method.IsStatic && !method.IsReadOnly && method.Name != nameof(GetType);
         else
+            // Nullable<T>.ToString, Equals and GetHashCode run on the stored value, so they write when it can change.
             writes = !method.IsStatic && !method.IsReadOnly
-                && method.ContainingType is { IsValueType: true, IsReadOnly: false };
+                && method.ContainingType is { IsValueType: true, IsReadOnly: false }
+                && method.ContainingType is not
+                {
+                    OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+                    TypeArguments: [{ IsReadOnly: true } or { TypeKind: TypeKind.Enum }],
+                };
 
         return (writes, writes && receiver is ITypeParameterSymbol ? method.Name : null);
     }
