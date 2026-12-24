@@ -226,10 +226,10 @@ internal static class MovedDeclarationFileWriter
         if (!DeclaresTypeAt(root, movedIdentifier))
             return unresolved;
 
-        // An older parser leaves a stray `record` member beside `class` or `struct`, so only type declarations count.
-        // More than one of those means the receiver switched on a disabled neighbour, which must not pass.
+        // An older parser leaves a stray incomplete `record` member beside `class` or `struct`, so those do not count.
+        // Any other second member means the receiver switched on a disabled neighbour, which must not pass.
         var members = root.Members is [BaseNamespaceDeclarationSyntax scope] ? scope.Members : root.Members;
-        var movedMember = members.Single(NamespaceMemberClassifier.IsTypeLike);
+        var movedMember = members.Single(candidate => candidate is not IncompleteMemberSyntax);
         var sourceNames = member.DescendantNodes().OfType<SimpleNameSyntax>().ToList();
         var movedNames = movedMember.DescendantNodes().OfType<SimpleNameSyntax>().ToArray();
         foreach (var qualifier in GetExternQualifiers(member, sourceModel, ct))

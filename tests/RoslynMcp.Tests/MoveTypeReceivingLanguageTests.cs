@@ -66,6 +66,19 @@ public sealed class MoveTypeReceivingLanguageTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task StoresNoTokenWhenTheReceiverSwitchesOnADisabledNeighbouringNamespace()
+    {
+        await using var workspace = await CreateAsync(SingleFramework, SingleFramework,
+            "#if !DST\nnamespace Sub { public class Helper { } }\n#endif\npublic class Moved { }\n",
+            sourceProperties: [Defines("DST")]);
+        var store = new PreviewStore();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PreviewAsync(workspace, store, "Dst"));
+
+        Assert.AreEqual(0, StoreCount(store));
+    }
+
+    [TestMethod]
     [DataRow("namespace Src;\npublic record Moved(int Value);\n")]
     [DataRow("namespace Src;\npublic record Moved\n{\n    public int Value { get; set; }\n    public int Read() => Value;\n}\n")]
     [DataRow("namespace Src;\npublic record class Moved { }\n")]
