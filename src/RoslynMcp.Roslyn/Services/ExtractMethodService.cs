@@ -51,6 +51,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         var (enclosingMember, statementsInSelection, parentBlock) =
             FindEnclosingMethodAndStatements(root, selectionSpan);
 
+        if (parentBlock.Statements.Any(statement =>
+                statement.SpanStart < selectionSpan.Start && selectionSpan.Start < statement.Span.End))
+            return Refused(methodName,
+                "Cannot extract: the selection starts inside a statement, which would stay behind. " +
+                "Start the selection at the beginning of a statement.");
+
         if (ExtractMethodSafety.FindUsingDeclarationRefusal(statementsInSelection, parentBlock) is { } usingRefusal)
             return Refused(methodName, usingRefusal);
 
@@ -921,6 +927,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             exampleExpression, new SharedExpressionBindings.BindingContext(exampleModel),
             exampleFreeVars.Select(variable => variable.Symbol), ct);
         var helperIdentifier = IdentifierValidation.CreateMemberIdentifierToken(helperName).ValueText;
+        ThrowIfHelperNameIsTaken(exampleModel, exampleType, helperIdentifier);
         var (hits, expressionTreeOccurrences) = await CollectMatchingExpressionHitsAsync(
             exampleDocument, exampleExpression, exampleType, exampleFreeVars, exampleBindings, helperOwner, ownerTypeSyntax,
             helperIdentifier, allowCrossFile, ct)
@@ -953,7 +960,8 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         // Verify the projected solution before any token exists (see SharedExpressionProjectionVerifier).
         var refusal = await SharedExpressionProjectionVerifier.VerifyAsync(
-            solution, accumulator, exampleDocument.Project.Id,
+            solution, accumulator,
+            new ProjectedHelper(exampleDocument, exampleType, exampleExpression, CaptureSymbols),
             hits.Select(h => new ProjectedHit(h.Document, h.Expression, h.Index)).ToList(), ct)
             .ConfigureAwait(false);
         if (refusal is not null) throw new PublicInvalidOperationException(refusal);
@@ -967,6 +975,26 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         return new RefactoringPreviewDto(token, description, fileChanges, null);
     }
+
+    /// <summary>
+    /// Refuses a helper name that already names a member visible where the helper is declared (declared, inherited,
+    /// of a containing type or imported by <c>using static</c>): adding the helper could rebind existing calls to it,
+    /// including the helper body's own, which then calls itself.
+    /// </summary>
+    private static void ThrowIfHelperNameIsTaken(SemanticModel model, TypeDeclarationSyntax type, string helperName)
+    {
+        // The closing brace sees the type's members without any method's locals hiding them.
+        if (model.LookupSymbols(type.CloseBraceToken.SpanStart, name: helperName).Any(symbol =>
+                symbol.Kind is SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event))
+        {
+            throw new PublicInvalidOperationException(
+                $"'{helperName}' already names a member visible in '{type.Identifier.ValueText}', so a helper of that " +
+                "name could change the binding of existing code. Choose a different helper name.");
+        }
+    }
+
+    private static IEnumerable<ISymbol> CaptureSymbols(ExpressionSyntax expression, SemanticModel model) =>
+        CollectFreeVariables(expression, model).Select(variable => variable.Symbol);
 
     /// <summary>
     /// Phase 2 of <see cref="PreviewExtractSharedExpressionToHelperAsync"/>: scan documents in the
@@ -1370,7 +1398,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             .WithParameterList(parameterList)
             .WithBody(body)
             .WithLeadingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed)
-            .WithAdditionalAnnotations(Formatter.Annotation);
+            .WithAdditionalAnnotations(Formatter.Annotation, SharedExpressionProjectionVerifier.HelperAnnotation);
     }
 
     private static ExpressionSyntax BuildInvocation(

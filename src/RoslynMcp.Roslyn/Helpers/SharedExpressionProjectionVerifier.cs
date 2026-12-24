@@ -1,7 +1,9 @@
 using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
@@ -9,14 +11,27 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal readonly record struct ProjectedHit(Document Original, ExpressionSyntax OriginalExpression, int Index);
 
 /// <summary>
+/// The example occurrence a helper was built from, in its original document.
+/// <paramref name="Captures"/> lists the variables an expression captures, in helper parameter order.
+/// </summary>
+internal sealed record ProjectedHelper(
+    Document ExampleDocument,
+    TypeDeclarationSyntax ExampleType,
+    ExpressionSyntax ExampleExpression,
+    Func<ExpressionSyntax, SemanticModel, IEnumerable<ISymbol>> Captures);
+
+/// <summary>
 /// The post-rewrite seam of <c>extract_shared_expression_to_helper_preview</c>: checks the projected (rewritten) solution
-/// before a preview token is stored. Each step returns a refusal message; later steps (helper-body bindings, capture
-/// timing) are added here without touching the preview's call site. Compiler-error and call-site checks need the
-/// compiler's own binding of the projected code, which only exists after the rewrite.
+/// before a preview token is stored. Each step returns a refusal message; later steps (capture timing) are added here.
+/// Compiler-error and call-site checks need the compiler's own binding of the projected code, which only exists after
+/// the rewrite.
 /// </summary>
 internal static class SharedExpressionProjectionVerifier
 {
     public const string HitAnnotationKind = "RoslynMcp.SharedExpressionHit";
+
+    /// <summary>Marks the generated helper declaration.</summary>
+    public static readonly SyntaxAnnotation HelperAnnotation = new("RoslynMcp.SharedExpressionHelper");
 
     /// <summary>Marks a generated helper invocation so the verifier can find it again after formatting.</summary>
     public static SyntaxAnnotation CreateHitAnnotation(int index) =>
@@ -24,11 +39,62 @@ internal static class SharedExpressionProjectionVerifier
 
     /// <returns>A refusal message, or null when every check passed.</returns>
     public static async Task<string?> VerifyAsync(
-        Solution baseline, Solution projected, ProjectId project, IReadOnlyList<ProjectedHit> hits, CancellationToken ct)
+        Solution baseline, Solution projected, ProjectedHelper helper, IReadOnlyList<ProjectedHit> hits,
+        CancellationToken ct)
     {
-        // Compile errors first: the call-site comparison assumes the projection binds.
-        return await VerifyNoIntroducedErrorsAsync(baseline, projected, project, ct).ConfigureAwait(false)
-            ?? await VerifyCallSitesAsync(projected, hits, ct).ConfigureAwait(false);
+        // Compile errors first: the binding comparisons assume the projection binds.
+        return await VerifyNoIntroducedErrorsAsync(baseline, projected, helper.ExampleDocument.Project.Id, ct)
+                .ConfigureAwait(false)
+            ?? await VerifyCallSitesAsync(projected, hits, ct).ConfigureAwait(false)
+            ?? await VerifyHelperBodyAsync(projected, helper, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Helper-body binding: the moved expression must mean in the helper what it meant at the example site. Symbols are
+    /// only comparable inside one compilation, so the probe is the original example document plus the projected
+    /// helper's text, reparsed.
+    /// </summary>
+    private static async Task<string?> VerifyHelperBodyAsync(
+        Solution projected, ProjectedHelper helper, CancellationToken ct)
+    {
+        const string refusal =
+            "The generated helper body would not keep the binding of the selected expression (a different overload, " +
+            "constant value, checked context or local declaration), so it cannot be extracted without changing " +
+            "behavior. Select a different example or narrow the extraction scope.";
+
+        var projectedDocument = projected.GetDocument(helper.ExampleDocument.Id);
+        if (projectedDocument is null) return refusal;
+        var projectedRoot = await projectedDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+        var declaration = projectedRoot?.GetAnnotatedNodes(HelperAnnotation).SingleOrDefault();
+        if (declaration is null) return refusal;
+
+        var text = await helper.ExampleDocument.GetTextAsync(ct).ConfigureAwait(false);
+        var insertAt = helper.ExampleType.CloseBraceToken.FullSpan.Start;
+        var probe = helper.ExampleDocument.WithText(
+            text.WithChanges(new TextChange(new TextSpan(insertAt, 0), declaration.ToFullString())));
+        var root = await probe.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+        var model = await probe.GetSemanticModelAsync(ct).ConfigureAwait(false);
+        if (root is null || model is null) return refusal;
+
+        // The insertion follows the example, so its span is unchanged; the helper is the first method after it.
+        var example = root.DescendantNodes().OfType<ExpressionSyntax>().FirstOrDefault(node =>
+            node.Span == helper.ExampleExpression.Span && node.RawKind == helper.ExampleExpression.RawKind);
+        var method = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .FirstOrDefault(node => node.SpanStart >= insertAt);
+        if (example is null ||
+            method?.Body?.Statements is not [ReturnStatementSyntax { Expression: { } body }] ||
+            model.GetDeclaredSymbol(method, ct) is not { } methodSymbol)
+        {
+            return refusal;
+        }
+
+        var context = new SharedExpressionBindings.BindingContext(model);
+        var original = new SharedExpressionBindings(example, context, helper.Captures(example, model), ct);
+        var moved = new SharedExpressionBindings(body, context, methodSymbol.Parameters, ct)
+        {
+            CapturesAreByValueCopies = true,
+        };
+        return original.Matches(moved, ct) ? null : refusal;
     }
 
     /// <summary>

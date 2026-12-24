@@ -532,6 +532,88 @@ public sealed class ExtractSharedExpressionBindingTests : IsolatedWorkspaceTestB
         await AssertBehaviorAsync(WorkspaceManager.GetCurrentSolution(workspaceId), ownerPath, callerPath);
     }
 
+    [TestMethod]
+    // A constant capture becomes a parameter, so another overload is selected.
+    [DataRow(
+        "private static int Bind(byte value) => 1; private static int Bind(long value) => 2;",
+        "const int n = 0; return Bind(n) + Bind( n );",
+        "Bind(n)")]
+    // A local function is not visible to the helper, which binds the same-named type method.
+    [DataRow(
+        "private static int Bind(long value) => 2;",
+        "static int Bind(int value) => 1; return Bind(offset) + Bind( offset );",
+        "Bind(offset)")]
+    // The helper body is outside the checked block.
+    [DataRow(
+        "",
+        "checked { return (offset+1) * (offset + 1); }",
+        "offset+1")]
+    // The helper name is an existing member, so the helper body and the sites would call the helper itself.
+    [DataRow(
+        "private static int SharedValue(long value) => 1;",
+        "return (SharedValue(offset)+1) * (SharedValue(offset) + 1);",
+        "SharedValue(offset)+1")]
+    // The same for a member imported by using static.
+    [DataRow(
+        "public static int Unrelated() => SharedValue(2);",
+        "return (offset+1) * (offset + 1);",
+        "offset+1")]
+    public async Task ExtractSharedExpression_RejectsAHelperThatWouldBindDifferently(
+        string members, string body, string expression)
+    {
+        var owner = $$"""
+            using static BindingImports;
+
+            public static class BindingImports
+            {
+                public static int SharedValue(long value) => 3;
+            }
+
+            public class BindingOwner
+            {
+                {{members}}
+                public static int Read(int offset) { {{body}} }
+            }
+            """;
+
+        await AssertBindingRefusalAsync(owner, "public class BindingCaller { }", expression);
+    }
+
+    [TestMethod]
+    public async Task ExtractSharedExpression_CopiesAByReferenceCaptureByValue()
+    {
+        // Break it guards: the projected-binding check refuses a read of an `in` parameter or ref local.
+        const string owner = """
+            public partial class BindingOwner
+            {
+                private static readonly int[] Values = { 0 };
+                public static int Read(int offset) => Sum(in offset);
+                private static int Sum(in int seed)
+                {
+                    ref readonly var first = ref Values[0];
+                    return (seed+first) * 7;
+                }
+            }
+            """;
+        const string caller = """
+            public partial class BindingOwner
+            {
+                internal static int Again(in int seed)
+                {
+                    ref readonly var first = ref Values[0];
+                    return (seed + first) * 7;
+                }
+            }
+
+            public class BindingCaller
+            {
+                public static int Read(int offset) => BindingOwner.Again(in offset);
+            }
+            """;
+
+        await AssertQualifiedPreviewAndApplyAsync(owner, caller, "seed+first");
+    }
+
     private static async Task AssertBindingRefusalAsync(string owner, string caller, string expression)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
