@@ -145,10 +145,29 @@ internal static class SharedExpressionUseSite
         if (captured.Count == 0) return false;
 
         var analysis = model.AnalyzeDataFlow(expression);
-        return analysis is not { Succeeded: true }
+        if (analysis is not { Succeeded: true }
             || captured.Any(use => analysis.WrittenInside.Contains(use.Symbol!, SymbolEqualityComparer.Default)
-                || ExtractMethodSafety.Mutation(use.Name, model, ct).Writes);
+                || ExtractMethodSafety.Mutation(use.Name, model, ct).Writes))
+        {
+            return true;
+        }
+
+        // The helper receives each value before the expression runs. Code that runs or writes during it can change a
+        // shared variable, which the original reads afterwards.
+        var member = expression.Ancestors().OfType<MemberDeclarationSyntax>().FirstOrDefault();
+        return member is not null && CanRunCodeOrWrite(expression, model, ct)
+            && captured.Any(use => ExtractMethodSafety.SharesStorage(model, member, use.Symbol!, ct));
     }
+
+    // Unknown operations count.
+    private static bool CanRunCodeOrWrite(ExpressionSyntax expression, SemanticModel model, CancellationToken ct) =>
+        model.GetOperation(expression, ct) is not { } root || root.DescendantsAndSelf().Any(operation => operation
+            is IInvocationOperation or IFunctionPointerInvocationOperation or IDynamicInvocationOperation
+            or IObjectCreationOperation or IDynamicObjectCreationOperation
+            or IPropertyReferenceOperation or IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation
+            or IAssignmentOperation or IIncrementOrDecrementOperation or IAwaitOperation or IInterpolatedStringOperation
+            or IBinaryOperation { OperatorMethod: not null } or IUnaryOperation { OperatorMethod: not null }
+            or IConversionOperation { OperatorMethod: not null });
 
     /// <summary>
     /// The outermost expression that still denotes the same variable as <paramref name="expression"/>: parentheses,

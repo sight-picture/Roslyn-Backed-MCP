@@ -449,6 +449,142 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
             helperName: "Describe", expectedParameter: "string? s");
     }
 
+    private const string DoublingOwner = """
+        namespace SampleLib;
+        public static class Lib { public static int Twice(long v) => 100; }
+        public partial class Owner
+        {
+            public static int A(int x) => x * 2;
+            public static int B(int x) => x * 2;
+        }
+        """;
+
+    [TestMethod]
+    // Another declaration of the type imports the name and calls it unqualified.
+    [DataRow("private", DoublingOwner,
+        "using static SampleLib.Lib;\nnamespace SampleLib;\npublic partial class Owner { public static int C() => Twice(3); }")]
+    // A derived type inherits a non-private helper, which then wins over the import.
+    [DataRow("internal", DoublingOwner,
+        "using static SampleLib.Lib;\nnamespace SampleLib;\npublic class Derived : Owner { public static int C() => Twice(3); }")]
+    [DataRow("internal", """
+        namespace SampleLib;
+        public static class Lib { public static int Twice(long v) => 100; }
+        public partial interface Owner
+        {
+            static int A(int x) => x * 2;
+            static int B(int x) => x * 2;
+        }
+        """,
+        "using static SampleLib.Lib;\nnamespace SampleLib;\npublic interface IDerived : Owner { static int C() => Twice(3); }")]
+    // A file importing the owner beside another source of the name would bind to the new helper.
+    [DataRow("internal", DoublingOwner,
+        "using static SampleLib.Lib;\nusing static SampleLib.Owner;\nnamespace SampleLib;\npublic static class Caller { public static int C() => Twice(3); }")]
+    public async Task ExtractSharedExpression_HelperNameBoundElsewhere_IsRefused(string accessibility, string owner, string other)
+    {
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewSharedAsync(owner, other, "x * 2", "Twice", accessibility));
+
+        StringAssert.Contains(refusal.Message, "already names");
+    }
+
+    [TestMethod]
+    [DataRow("private")]
+    [DataRow("internal")]
+    public async Task ExtractSharedExpression_HelperNameUnusedByOtherDeclarations_Previews(string accessibility)
+    {
+        // The importer's qualified and member-access uses of the name cannot rebind.
+        var preview = await PreviewSharedAsync(DoublingOwner, """
+            using static SampleLib.Owner;
+            namespace SampleLib;
+            public static class Caller { public static int C() => Lib.Twice(3) + A(1); }
+            """, "x * 2", "Twice", accessibility);
+
+        Assert.AreNotEqual(string.Empty, preview.PreviewToken);
+    }
+
+    [TestMethod]
+    // The helper's argument is read before the expression runs, so a write through the alias or closure is lost.
+    [DataRow("var s = new System.Span<int>(ref n);", "Set(s) + n")]
+    [DataRow("System.Func<int> set = () => { n = 5; return 0; };", "set() + n")]
+    public async Task ExtractSharedExpression_CapturedStorageChangedWhileEvaluating_IsRefused(string setup, string expression)
+    {
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewSharedAsync(StorageProbe(setup, expression), null, expression, "Helper", "private"));
+
+        StringAssert.Contains(refusal.Message, "receive by value");
+    }
+
+    [TestMethod]
+    public async Task ExtractSharedExpression_AliasedCaptureReadWithoutRunningCode_Previews()
+    {
+        var preview = await PreviewSharedAsync(
+            StorageProbe("var s = new System.Span<int>(ref n);", "n * 2"), null, "n * 2", "Helper", "private");
+
+        Assert.AreNotEqual(string.Empty, preview.PreviewToken);
+    }
+
+    [TestMethod]
+    // `value` and an accessor's indexer parameter have no declaration syntax of their own.
+    [DataRow("public int P { set { a = System.Math.Abs(value); b = System.Math.Abs(value); } }", "value")]
+    [DataRow("public int this[int i] { set { a = System.Math.Abs(i); b = System.Math.Abs(i); } }", "i")]
+    public async Task ExtractSharedExpression_AccessorParameter_Previews(string member, string parameter)
+    {
+        var preview = await PreviewSharedAsync(
+            "namespace SampleLib;\npublic class Owner\n{\n    int a, b;\n    " + member + "\n}\n",
+            null, $"System.Math.Abs({parameter})", "Helper", "private");
+
+        Assert.AreNotEqual(string.Empty, preview.PreviewToken);
+    }
+
+    [TestMethod]
+    [DataRow("public class Owner { int a, b; static int Run(System.Action act) { act(); return 0; } "
+        + "public int P { set { System.Action bump = () => value = 5; a = Run(bump) + value; b = Run(bump) + value; } } }",
+        "Run(bump) + value")]
+    // A primary constructor parameter is shared by every member of the type.
+    [DataRow("public class Owner(int p) { int Bump() => p++; public int A(Owner o) => o.Bump() + p; "
+        + "public int B(Owner o) => o.Bump() + p; }", "o.Bump() + p")]
+    public async Task ExtractSharedExpression_ParameterWrittenElsewhere_IsRefused(string type, string expression)
+    {
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewSharedAsync("namespace SampleLib;\n" + type + "\n", null, expression, "Helper", "private"));
+
+        StringAssert.Contains(refusal.Message, "receive by value");
+    }
+
+    private static string StorageProbe(string setup, string expression) => $$"""
+        namespace SampleLib;
+        public static class Owner
+        {
+            static int Set(System.Span<int> s) { s[0] = 5; return 0; }
+            public static int Run()
+            {
+                int n = 1;
+                {{setup}}
+                var a = {{expression}};
+                var b = {{expression}};
+                return a + b;
+            }
+        }
+        """;
+
+    private static async Task<RefactoringPreviewDto> PreviewSharedAsync(
+        string owner, string? other, string expression, string helperName, string accessibility)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "SharedNameProbe.cs");
+        await File.WriteAllTextAsync(path, owner);
+        if (other is not null)
+            await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "SharedNameOther.cs"), other);
+        await workspace.LoadAsync();
+
+        var lines = owner.Replace("\r\n", "\n").Split('\n');
+        var line = Array.FindIndex(lines, text => text.Contains(expression, StringComparison.Ordinal));
+        var column = lines[line].IndexOf(expression, StringComparison.Ordinal) + 1;
+        return await ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
+            workspace.WorkspaceId, path, line + 1, column, line + 1, column + expression.Length,
+            helperName, accessibility, allowCrossFile: false, CancellationToken.None);
+    }
+
     private async Task AssertSharedHelperNullFlowAsync(
         string source, int exampleLine, int exampleStartColumn, int exampleEndColumn,
         string helperName, string expectedParameter)
