@@ -250,13 +250,17 @@ internal class RestoreStalenessDetector
             return false;
         }
 
-        if (state.Expectations.Count == 0)
-        {
-            return false;
-        }
-
+        // A project with only implicit packages (netstandard2.0, for example) has no version
+        // expectation, but its restored assets can still name packages that were purged. Without
+        // expectations, missing or unusable assets are not evidence that a restore is needed.
+        var hasExpectations = state.Expectations.Count > 0;
         if (state.ExistingAssetsPath is null)
         {
+            if (!hasExpectations)
+            {
+                return false;
+            }
+
             logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
             return true;
         }
@@ -266,6 +270,11 @@ internal class RestoreStalenessDetector
             var assets = LoadAssetsPackageVersions(state.ExistingAssetsPath);
             if (assets is null)
             {
+                if (!hasExpectations)
+                {
+                    return false;
+                }
+
                 logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
                 return true;
             }
@@ -302,6 +311,11 @@ internal class RestoreStalenessDetector
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
+            if (!hasExpectations)
+            {
+                return false;
+            }
+
             // Known package expectations cannot be verified against unusable assets. Preserve
             // the restore-required signal without retaining file content, paths, or exception text.
             logger.LogDebug("restore-drift assets could not be read ({FailureType}); restore is required.",

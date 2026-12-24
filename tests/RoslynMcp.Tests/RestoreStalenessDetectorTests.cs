@@ -345,12 +345,24 @@ public sealed class RestoreStalenessDetectorTests
     }
 
     [TestMethod]
-    [DataRow("primary", false)]
-    [DataRow("fallback", false)]
-    [DataRow("none", true)]
-    public void IsRestoreRequired_RestoredPackageDirectory_MustExistInSomePackageFolder(string location, bool expected)
+    [DataRow("primary", true, false)]
+    [DataRow("fallback", true, false)]
+    [DataRow("none", true, true)]
+    // Only SDK-implicit packages (NETStandard.Library), so there is no version expectation.
+    [DataRow("primary", false, false)]
+    [DataRow("none", false, true)]
+    public void IsRestoreRequired_RestoredPackageDirectory_MustExistInSomePackageFolder(
+        string location, bool explicitReference, bool expected)
     {
-        var project = WriteProject("Purged.csproj", PackageReferenceProject);
+        var project = WriteProject("Purged.csproj", explicitReference
+            ? PackageReferenceProject
+            : """
+              <Project Sdk="Microsoft.NET.Sdk">
+                <PropertyGroup>
+                  <TargetFramework>netstandard2.0</TargetFramework>
+                </PropertyGroup>
+              </Project>
+              """);
         var primary = Path.Combine(_tempRoot, "primary") + Path.DirectorySeparatorChar;
         var fallback = Path.Combine(_tempRoot, "fallback");
         if (location != "none")
