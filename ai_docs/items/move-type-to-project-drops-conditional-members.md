@@ -1,6 +1,6 @@
 # move-type-to-project-drops-conditional-members — Keep conditional members active when moving a type
 
-**row:** `move-type-to-project-drops-conditional-members` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1` · **deps:** `move-type-to-project-receiving-language-gate`
+**row:** `move-type-to-project-drops-conditional-members` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1`
 
 ## Anchors
 

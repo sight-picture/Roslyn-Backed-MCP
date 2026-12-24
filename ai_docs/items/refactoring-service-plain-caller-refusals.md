@@ -20,3 +20,5 @@
 ## Notes
 
 5.x remediation screen (2026-11-11, base 52f2c418): RefactoringService.cs:64 and :150 share the metadata/built-in rename refusal. The former serves stable rename_preview; ToolErrorHandler currently replaces its plain exception message with generic InvalidOperation guidance. The complete acceptance would publish a different message for the same stable input, even if category and exceptionType stayed unchanged. Preserve the current message throughout 5.x. Resume at the next operator-approved major with an ADR, migration note and both protocol eras on the raw wire; then re-check all remaining refusal sites and the construction ratchet.
+
+2026-12-24: `symbol_refactor_preview` also masks plain refusals thrown by the nested rename, edit and restructure services (PR #2437 publishes only the already-public ones). Include that route when the sites above are converted.

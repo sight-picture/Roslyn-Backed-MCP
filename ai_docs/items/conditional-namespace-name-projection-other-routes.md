@@ -1,6 +1,6 @@
 # conditional-namespace-name-projection-other-routes — Keep a conditional namespace name in extract and cross-project output
 
-**row:** `conditional-namespace-name-projection-other-routes` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1` · **deps:** `split-namespace-alternate-configuration`
+**row:** `conditional-namespace-name-projection-other-routes` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1`
 
 ## Anchors
 

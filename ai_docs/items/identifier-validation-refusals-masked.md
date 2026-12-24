@@ -1,6 +1,6 @@
 # identifier-validation-refusals-masked — Publish invalid-identifier refusals from rename and scaffold previews
 
-**row:** `identifier-validation-refusals-masked` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1`
+**row:** `identifier-validation-refusals-masked` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
