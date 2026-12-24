@@ -1222,7 +1222,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
         // slot (override, abstract, virtual-with-overrides), so only a never-overridden `virtual` and a
         // hiding `new` can reach here; strip them after the widening because neither means anything
         // in a base-less sealed class.
-        var extractedMembers = CopyScopeNodes(membersToExtract)
+        var extractedMembers = TriviaNormalizationHelper.CopyWithCompleteDirectives(membersToExtract).Nodes
             .Select(member => WidenIfReferencedByRetainedCode(member, referencedExtractedNames))
             .Select(StripInheritanceOnlyModifiers)
             .ToList();
@@ -1241,16 +1241,22 @@ public sealed class TypeExtractionService : ITypeExtractionService
             BaseNamespaceDeclarationSyntax shell = scope is FileScopedNamespaceDeclarationSyntax
                 ? SyntaxFactory.FileScopedNamespaceDeclaration(name)
                 : SyntaxFactory.NamespaceDeclaration(name);
-            var imports = CopyScopeNodes(scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings));
+            var (imports, afterImports) = TriviaNormalizationHelper.CopyWithCompleteDirectives(
+                scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings),
+                TriviaNormalizationHelper.GetTriviaAfterImports(scope));
             topLevelMember = shell
                 .WithExterns(SyntaxFactory.List(imports.OfType<ExternAliasDirectiveSyntax>()))
                 .WithUsings(SyntaxFactory.List(imports.OfType<UsingDirectiveSyntax>()))
-                .WithMembers(SyntaxFactory.SingletonList(topLevelMember));
+                .WithMembers(SyntaxFactory.SingletonList(
+                    TriviaNormalizationHelper.Prefix(topLevelMember, afterImports)));
         }
 
         // Global imports remain in the original document and already apply to this same project.
-        var rootImports = CopyScopeNodes(sourceRoot.Externs.Cast<SyntaxNode>().Concat(sourceRoot.Usings
-            .Where(usingDirective => !usingDirective.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))));
+        var (rootImports, afterRootImports) = TriviaNormalizationHelper.CopyWithCompleteDirectives(
+            sourceRoot.Externs.Cast<SyntaxNode>().Concat(sourceRoot.Usings
+                .Where(usingDirective => !usingDirective.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))),
+            TriviaNormalizationHelper.GetTriviaAfterImports(sourceRoot));
+        topLevelMember = TriviaNormalizationHelper.Prefix(topLevelMember, afterRootImports);
         var compilationUnit = SyntaxFactory.CompilationUnit()
             .WithExterns(SyntaxFactory.List(rootImports.OfType<ExternAliasDirectiveSyntax>()))
             .WithUsings(SyntaxFactory.List(rootImports.OfType<UsingDirectiveSyntax>()))
@@ -1263,45 +1269,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
         // style (and the audit fixture) expects. Post-process to guarantee a blank line sits
         // between the namespace and the extracted type, matching the layout users author by
         // hand and the shape `dotnet format` / editorconfig defaults produce.
-        return EnsureBlankLineBetweenNamespaceAndType(compilationUnit);
-    }
-
-    // Each transplanted scope keeps complete internal directive chains, including chains
-    // spanning selected members or imports. Chains crossing omitted wrappers/pieces stay in
-    // the source. Inactive sibling text travels only inside a complete retained conditional.
-    private static IReadOnlyList<T> CopyScopeNodes<T>(IEnumerable<T> nodes) where T : SyntaxNode
-    {
-        var pieces = nodes.ToArray();
-        var trivia = pieces.SelectMany(node => node.DescendantTrivia(descendIntoTrivia: true)).ToArray();
-        var copied = trivia.ToHashSet();
-        var directives = trivia.Select(item => item.GetStructure()).OfType<DirectiveTriviaSyntax>()
-            .Where(directive => directive.Kind() is SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia
-                or SyntaxKind.ElseDirectiveTrivia or SyntaxKind.EndIfDirectiveTrivia
-                or SyntaxKind.RegionDirectiveTrivia or SyntaxKind.EndRegionDirectiveTrivia).ToArray();
-        var retained = new HashSet<SyntaxTrivia>();
-        var conditionalSpans = new List<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span)>();
-        foreach (var directive in directives)
-        {
-            var related = directive.GetRelatedDirectives();
-            if (related.Count == 0 || !related.All(part => copied.Contains(part.ParentTrivia)))
-                continue;
-            var first = related[0];
-            var last = related[^1];
-            if (!(first.IsKind(SyntaxKind.IfDirectiveTrivia) && last.IsKind(SyntaxKind.EndIfDirectiveTrivia))
-                && !(first.IsKind(SyntaxKind.RegionDirectiveTrivia) && last.IsKind(SyntaxKind.EndRegionDirectiveTrivia)))
-                continue;
-            foreach (var part in related)
-                retained.Add(part.ParentTrivia);
-            if (first.IsKind(SyntaxKind.IfDirectiveTrivia))
-                conditionalSpans.Add((first.SyntaxTree,
-                    Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(first.FullSpan.Start, last.FullSpan.End)));
-        }
-        var removed = directives.Select(directive => directive.ParentTrivia).Where(item => !retained.Contains(item))
-            .Concat(trivia.Where(item => item.IsKind(SyntaxKind.DisabledTextTrivia)
-                && !conditionalSpans.Any(scope => scope.Tree == item.SyntaxTree && scope.Span.Contains(item.FullSpan))))
-            .ToHashSet();
-        return pieces.Select(node => node.ReplaceTrivia(
-            node.DescendantTrivia(descendIntoTrivia: true).Where(removed.Contains), (_, _) => default)).ToArray();
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(
+            sourceRoot, EnsureBlankLineBetweenNamespaceAndType(compilationUnit));
     }
 
     /// <summary>

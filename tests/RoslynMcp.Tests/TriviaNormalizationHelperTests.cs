@@ -12,14 +12,18 @@ public class TriviaNormalizationHelperTests
     [DataRow("// header\nusing System; // trailing\n", "using System; // trailing\n")]
     [DataRow("// header\nusing System; // trailing\n\n// later\nusing System.Linq;\n",
         "using System; // trailing\n\n// later\nusing System.Linq;\n")]
-    public void StripLeadingTriviaFromFirstUsing_PreservesOtherTriviaAndSource(string source, string expected)
+    // A guard completed by the copied imports survives the header strip.
+    [DataRow("// header\n#if X\nusing System;\n#endif\nusing System.Linq;\n",
+        "#if X\nusing System;\n#endif\nusing System.Linq;\n")]
+    public void CopyFileImports_DropsOnlyTheFileHeader(string source, string expected)
     {
-        var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
+        var root = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(preprocessorSymbols: ["X"]))
+            .GetCompilationUnitRoot();
 
-        var result = TriviaNormalizationHelper.StripLeadingTriviaFromFirstUsing(root.Usings);
+        var (result, _) = TriviaNormalizationHelper.CopyFileImports(root);
 
         Assert.AreEqual(expected, result.ToFullString());
-        Assert.AreEqual(source, root.Usings.ToFullString());
+        Assert.AreEqual(source, root.ToFullString());
     }
 
     #region NormalizeLeadingTrivia

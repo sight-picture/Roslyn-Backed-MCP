@@ -2946,8 +2946,32 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
             }
             if (scenario is "conditional" or "region")
             {
-                Assert.IsFalse(root.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsDirective || t.IsKind(SyntaxKind.DisabledTextTrivia)));
+                // The whole chain around the imports travels: exactly one, with every partner.
+                var directives = root.DescendantTrivia(descendIntoTrivia: true).Where(t => t.IsDirective)
+                    .Select(t => (DirectiveTriviaSyntax)t.GetStructure()!).ToArray();
+                SyntaxKind[] chain = scenario == "conditional"
+                    ? [SyntaxKind.IfDirectiveTrivia, SyntaxKind.ElseDirectiveTrivia, SyntaxKind.EndIfDirectiveTrivia]
+                    : [SyntaxKind.RegionDirectiveTrivia, SyntaxKind.EndRegionDirectiveTrivia];
+                CollectionAssert.AreEqual(chain, directives.Select(d => d.Kind()).ToArray(), root.ToFullString());
+                CollectionAssert.AreEqual(directives, directives[0].GetRelatedDirectives().ToArray());
                 StringAssert.Contains(root.ToFullString(), "// active import");
+            }
+            if (scenario == "conditional")
+            {
+                // The other branch travels too, so the new file binds as the source did under either setting.
+                var options = (CSharpParseOptions)baselineProject.ParseOptions!;
+                foreach (var (defined, expected) in new[] { (false, "string"), (true, "int") })
+                {
+                    var symbols = options.PreprocessorSymbolNames.Where(s => s != "NEVER_DEFINED_SYMBOL")
+                        .Concat(defined ? ["NEVER_DEFINED_SYMBOL"] : Array.Empty<string>());
+                    var configured = (await reconstructed.WithProjectParseOptions(baselineProject.Id,
+                        options.WithPreprocessorSymbols(symbols)).GetProject(baselineProject.Id)!.GetCompilationAsync())!;
+                    AssertImportCompilation(configured);
+                    var configuredTree = SingleType(configured, "ImportedHelper").DeclaringSyntaxReferences.Single().SyntaxTree;
+                    var typeOf = (await configuredTree.GetRootAsync()).DescendantNodes().OfType<TypeOfExpressionSyntax>().Single();
+                    Assert.AreEqual(expected,
+                        configured.GetSemanticModel(configuredTree).GetTypeInfo(typeOf.Type).Type!.ToDisplayString());
+                }
             }
             if (scenario.EndsWith("-internal", StringComparison.Ordinal) || scenario.EndsWith("-selected-pair", StringComparison.Ordinal))
                 Assert.IsTrue(root.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsDirective), "Balanced member directives must travel with the member.");
