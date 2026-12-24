@@ -28,7 +28,9 @@ public static class MultiFileEditTools
     /// else on the full solution (several owners, linked sharers or dependents) — and the new-error set is
     /// attached as Verification (pre-existing errors are filtered out). When
     /// <c>autoRevertOnError</c> is true AND new errors appeared, the whole batch is rolled back
-    /// through that single batch-level undo snapshot.
+    /// through that single batch-level undo snapshot. A compile that cannot run is never
+    /// <c>clean</c>: with auto-revert an uncompilable baseline refuses the batch and an
+    /// uncompilable result reverts it; without it the status is <c>skipped</c>.
     /// </remarks>
     [McpServerTool(Name = "apply_multi_file_edit", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("editing", "experimental", false, true,
@@ -43,7 +45,7 @@ public static class MultiFileEditTools
         CancellationToken ct = default,
         [Description("When false (default), each C# file is parsed after edits; parser errors block that file's apply.")] bool skipSyntaxCheck = false,
         [Description("When true, run compile_check once after the batch completes (one project if only it is affected, else the whole solution) and attach the result under Verification. Pre-existing errors are filtered out, so only NEW errors appear in the outcome. Default false.")] bool verify = false,
-        [Description("When true AND verify surfaces new compile errors, automatically revert the entire batch through the single-slot undo path this call populated. Ignored when verify is false. Default false.")] bool autoRevertOnError = false)
+        [Description("When true AND verify surfaces new compile errors or cannot compile, automatically revert the entire batch through the single-slot undo path this call populated; an uncompilable baseline refuses the batch. Ignored when verify is false. Default false.")] bool autoRevertOnError = false)
     {
         return gate.RunWriteAsync(workspaceId, async c =>
         {

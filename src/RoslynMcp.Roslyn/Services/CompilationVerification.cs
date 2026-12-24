@@ -11,6 +11,13 @@ namespace RoslynMcp.Roslyn.Services;
 /// </summary>
 internal static class CompilationVerification
 {
+    /// <summary>
+    /// True when every selected project produced a compilation. Without it (restore required, a
+    /// missing compilation, nothing selected, cancellation) an absent diagnostic proves nothing.
+    /// </summary>
+    public static bool IsFullyEvaluated(CompileCheckDto check) =>
+        !check.Cancelled && check.CompletedProjects > 0 && check.CompletedProjects == check.TotalProjects;
+
     public static async Task<CompilationErrorSnapshot> CaptureAsync(
         ICompileCheckService compileCheckService,
         string workspaceId,
@@ -54,4 +61,10 @@ internal sealed record CompilationErrorSnapshot(
 {
     public bool Cancelled => Check.Cancelled;
     public int ErrorCount => Check.ErrorCount;
+    public bool Evaluated => CompilationVerification.IsFullyEvaluated(Check);
+
+    /// <summary>Why this snapshot cannot vouch for the code; <see langword="null"/> when it can.</summary>
+    public string? UnevaluatedReason => Evaluated
+        ? null
+        : "Verification could not run: " + (Check.RestoreHint ?? "not every selected project compiled.");
 }

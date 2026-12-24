@@ -34,13 +34,13 @@ public static class ApplyWithVerifyTool
     [McpServerTool(Name = "apply_with_verify", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("undo", "experimental", false, true,
         "Apply a preview AND immediately verify via compile_check; auto-revert on new errors."),
-     Description("Apply a solution-snapshot preview token, run compile_check, and auto-revert compile errors. Producer-specific apply routes enforce token-family checks; excludes composite and project-mutation tokens.")]
+     Description("Apply a solution-snapshot preview token, compile_check, and auto-revert errors or unverifiable results. Producer routes check token family; excludes composite and project-mutation tokens.")]
     public static Task<string> ApplyWithVerify(
         IWorkspaceExecutionGate gate,
         IApplyUndoWorkflowService workflowService,
         IPreviewStore previewStore,
         [Description("The preview token returned by an *_preview tool")] string previewToken,
-        [Description("If true (default) and the apply introduces new compile errors, automatically revert via revert_last_apply.")] bool rollbackOnError = true,
+        [Description("If true (default), revert via revert_last_apply on new compile errors or when the result cannot be compiled; a baseline that cannot be compiled refuses the apply.")] bool rollbackOnError = true,
         CancellationToken ct = default)
     {
         var workspaceId = previewStore.PeekWorkspaceId(previewToken)
@@ -90,6 +90,21 @@ public static class ApplyWithVerifyTool
                     message = rolledBack.Reverted
                     ? "Apply introduced new compile errors and was reverted. The workspace is back to the pre-apply state."
                     : "Apply introduced new compile errors AND the rollback also failed — the workspace is in an inconsistent state. Inspect manually.",
+                }, JsonDefaults.Indented),
+
+                ApplyVerifyOutcome.Unverified unverified => JsonSerializer.Serialize(new
+                {
+                    status = unverified.Reverted switch
+                    {
+                        null => "applied_unverified",
+                        true => "rolled_back",
+                        false => "rollback_failed",
+                    },
+                    appliedFiles = unverified.AppliedFiles,
+                    introducedErrors = Array.Empty<object>(),
+                    preErrorCount = unverified.PreErrorCount,
+                    postErrorCount = unverified.PostErrorCount,
+                    message = unverified.Message,
                 }, JsonDefaults.Indented),
 
                 _ => throw new InvalidOperationException($"Unhandled apply-verify outcome: {outcome.GetType().Name}"),

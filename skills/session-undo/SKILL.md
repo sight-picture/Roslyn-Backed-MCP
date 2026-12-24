@@ -32,6 +32,7 @@ MCP prompt **`session_undo`** summarizes this workflow. Full inventory: **`rosly
 - On a clean apply: returns `{status: "applied", appliedFiles: [...]}`.
 - On new compile errors with `rollbackOnError=true` (default): returns `{status: "rolled_back", introducedErrors: [...]}` and the workspace is back to the pre-apply state.
 - Pass `rollbackOnError=false` to preserve the broken state for manual inspection (returns `{status: "applied_with_errors"}`).
+- When the code cannot be compiled (for example package restore is required) the result is never `applied`. With `rollbackOnError=true`: `{status: "apply_failed", error}` with nothing written, or `{status: "rolled_back", introducedErrors: [], message}` when only the result could not be compiled. With `rollbackOnError=false`: `{status: "applied_unverified", message}`.
 
 ## Diff view — what changed since a previous apply point
 

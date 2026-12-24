@@ -69,7 +69,7 @@ Execute each stage in order. Do not start stage N+1 until stage N validates clea
 
 **3b. Preview.** Call the selected `*_preview` primitive. Capture the returned `previewToken` and show the per-file diff summary to the user (count of files touched, per-file change counts, representative hunks). If the preview returns warnings, summarize them and pause for confirmation.
 
-**3c. Apply with verify.** Always route through `apply_with_verify(previewToken)`. For composite previews, use `apply_composite` followed immediately by an explicit `compile_check`. If `apply_with_verify` returns `status: "rolled_back"` or `"applied_with_errors"`, stop — do not retry blindly. Report the introduced errors to the user and record this as a rollback event for the stage.
+**3c. Apply with verify.** Always route through `apply_with_verify(previewToken)`. For composite previews, use `apply_composite` followed immediately by an explicit `compile_check`. If `apply_with_verify` returns any `status` other than `"applied"` (`rolled_back`, `rollback_failed`, `applied_with_errors`, `applied_unverified`, `apply_failed`), stop — do not retry blindly. Report the introduced errors, or the `message` / `error` when verification could not run, to the user and record this as a rollback event for the stage.
 
 **3d. Validate workspace.** After a successful apply, call `validate_workspace(workspaceId, runTests: true)` to run the compile + analyzer + test bundle over the changed file set. Inspect `overallStatus`:
 
@@ -120,7 +120,7 @@ For each stage, emit:
 - Primitive: {tool-name}
 - Scope: {files/types/diagnostic-id}
 - Preview: {files-touched}, {hunks}
-- Apply status: {applied | rolled_back | applied_with_errors}
+- Apply status: {applied | rolled_back | rollback_failed | applied_with_errors | applied_unverified | apply_failed}
 - Validation: {overallStatus verdict — see the canonical table at https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table}
 - Rollback events: {count, if any}
 ```
@@ -152,5 +152,5 @@ Stop the skill and ask the user to clarify / retry when any of these hold:
 
 1. **Goal is too vague to translate into a stage plan.** If the user says "modernize this codebase" with no target pattern or API, ask for the specific goal (e.g., "which attribute family?", "which language feature?"). Do not invent a plan.
 2. **Workspace load failed.** If `workspace_load` reports an error or `workspace_status` shows the solution did not load, stop — no modernization can run without a semantic model.
-3. **A stage rolls back twice in a row.** If `apply_with_verify` returns `rolled_back` (or `applied_with_errors` followed by manual revert) for the same stage on a second attempt, stop and ask the user to intervene. The primitive or scope likely doesn't fit the goal.
+3. **A stage rolls back twice in a row.** If `apply_with_verify` returns `rolled_back` or `apply_failed` (or `applied_with_errors` / `applied_unverified` followed by manual revert) for the same stage on a second attempt, stop and ask the user to intervene. The primitive or scope likely doesn't fit the goal.
 4. **Validation reports a `test-failure` the user did not ask for.** Modernization should be behavior-preserving. If a stage passes compile but breaks tests, stop before the next stage — the regression is the first thing to investigate.

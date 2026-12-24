@@ -310,7 +310,7 @@ public static partial class RoslynPrompts
                 Call the chosen `*_preview` tool. Capture the `previewToken`. Show the per-file diff to the user. If `warnings: [...]` present, summarize and ask before proceeding.
 
                 ## Stage 3 — Apply with verify
-                Always prefer `apply_with_verify(previewToken)` — it runs the apply, then `compile_check`, and auto-reverts on new errors. Surface the resulting `status` (`applied` / `rolled_back` / `applied_with_errors`).
+                Always prefer `apply_with_verify(previewToken)` — it runs the apply, then `compile_check`, and auto-reverts on new errors or an unverifiable result. Surface the resulting `status` (`applied` / `rolled_back` / `rollback_failed` / `applied_with_errors` / `applied_unverified` / `apply_failed`); anything but `applied` stops the workflow.
 
                 ## Stage 4 — Validate
                 Run `validate_workspace(workspaceId, runTests: true)`. Inspect `overallStatus` against the canonical [`overallStatus` verdict table](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/ai_docs/domains/tool-usage-guide.md#overallstatus-verdict-table) and follow its caller action for the returned value.
