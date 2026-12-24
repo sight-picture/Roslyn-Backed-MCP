@@ -444,6 +444,39 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
         Assert.IsTrue(verification.GetProject(Id("SampleLib"))!.ProjectReferences.Any(reference => reference.ProjectId == Id("Base")));
     }
 
+    [TestMethod]
+    public async Task Added_Reference_Supplies_Nothing_Transitive_To_A_Non_Sdk_Project()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwner(workspace, "Base", "namespace Base; public class Root { }");
+        AddOwner(workspace, "Common", "namespace Common; public class Thing { }");
+        AddReference(workspace, "Common", "Base");
+        AddOwner(workspace, "Legacy", "namespace Legacy { public class Uses { } }");
+        // Only the SDK turns a referenced project's references into the referencing project's own.
+        await File.WriteAllTextAsync(workspace.GetPath("Legacy", "Legacy.csproj"), $"""
+            <Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup>
+                <OutputType>Library</OutputType>
+                <AssemblyName>Legacy</AssemblyName>
+                <OutputPath>bin/</OutputPath>
+                <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+                <FrameworkPathOverride>{Path.GetDirectoryName(typeof(object).Assembly.Location)}</FrameworkPathOverride>
+              </PropertyGroup>
+              <ItemGroup><Compile Include="Types.cs" /></ItemGroup>
+              <Import Project="$(MSBuildToolsPath)/Microsoft.CSharp.targets" />
+            </Project>
+            """);
+        await workspace.LoadAsync();
+        var baseline = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        ProjectId Id(string name) => baseline.Projects.Single(project => project.Name == name).Id;
+        var pending = baseline.AddProjectReference(Id("Legacy"), new ProjectReference(Id("Common")));
+
+        var verification = TransitiveReferenceProjection.Apply(baseline, pending, CancellationToken.None);
+
+        CollectionAssert.AreEqual(new[] { Id("Common") },
+            verification.GetProject(Id("Legacy"))!.ProjectReferences.Select(reference => reference.ProjectId).ToArray());
+    }
+
     private static void AddOwner(IsolatedWorkspaceScope workspace, string name, string source)
     {
         AddProjectToCopiedSolution(workspace.RootPath, name, "net10.0");

@@ -12,7 +12,7 @@ internal static class TransitiveReferenceProjection
 {
     /// <summary>
     /// Returns <paramref name="pending"/> with the transitive references MSBuild would supply to every project that
-    /// gains a reference, and to every project that depends on one.
+    /// gains a reference, and to every project that depends on one. Only an SDK-style project receives any.
     /// </summary>
     public static Solution Apply(Solution baseline, Solution pending, CancellationToken ct)
     {
@@ -64,7 +64,7 @@ internal static class TransitiveReferenceProjection
         Func<Project, Declarations?> declared)
     {
         var own = declared(recipient);
-        if (own is null || own.DisablesTransitiveReferences)
+        if (own is not { ReceivesTransitiveReferences: true })
             return [];
 
         var solution = recipient.Solution;
@@ -138,19 +138,20 @@ internal static class TransitiveReferenceProjection
         if (project.FilePath is not { } path || !File.Exists(path))
             return null;
 
+        const string Sdk = "UsingMicrosoftNETSdk";
         const string Disable = "DisableTransitiveProjectReferences";
         try
         {
             var metadata = CrossProjectRefactoringService.TargetFrameworkOf(project) is { } framework
                 ? MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
-                    path, globalProperties, framework, evaluation, Disable)
-                : MsBuildMetadataHelper.EvaluateProjectMetadata(path, globalProperties, evaluation, Disable);
+                    path, globalProperties, framework, evaluation, Sdk, Disable)
+                : MsBuildMetadataHelper.EvaluateProjectMetadata(path, globalProperties, evaluation, Sdk, Disable);
 
             // An item that references no output assembly gives nobody a compile reference, so it declares nothing here.
             return new Declarations(
                 metadata.ProjectReferences.Where(item => item.ReferenceOutputAssembly)
                     .ToLookup(item => item.FullPath, FileSystemPath.Comparer),
-                string.Equals(metadata.Properties[Disable], "true", StringComparison.OrdinalIgnoreCase));
+                IsTrue(metadata.Properties[Sdk]) && !IsTrue(metadata.Properties[Disable]));
         }
         catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
         {
@@ -158,9 +159,11 @@ internal static class TransitiveReferenceProjection
         }
     }
 
+    private static bool IsTrue(string value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
     private sealed record Declarations(
         ILookup<string, MsBuildMetadataHelper.EvaluatedProjectReference> References,
-        bool DisablesTransitiveReferences)
+        bool ReceivesTransitiveReferences)
     {
         public IReadOnlyCollection<MsBuildMetadataHelper.EvaluatedProjectReference> Of(Project target) =>
             target.FilePath is { } path ? References[path].ToArray() : [];
