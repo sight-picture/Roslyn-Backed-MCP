@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -2297,6 +2298,93 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var dog = restored.GetDocument(restored.GetDocumentIdsWithFilePath(dogPath).Single())!;
         Assert.AreEqual(dogText, (await dog.GetTextAsync(CancellationToken.None)).ToString());
         Assert.AreEqual(preApplyVersion, WorkspaceManager.GetCurrentVersion(workspaceId));
+    }
+
+    /// <summary>
+    /// revert-reload-locked-project-reports-success: a revert whose reload no longer loads a project that
+    /// loaded at capture time must report failure and keep its target, and the same call must succeed once
+    /// the project loads. The by-sequence row also keeps a later file-disjoint apply in place.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Revert_ReloadDropsProject_FailsRetainsAndRetryCompletes(bool solutionSnapshotBySequence)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        var catPath = workspace.GetPath("SampleLib", "Cat.cs");
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var dogBytes = await File.ReadAllBytesAsync(dogPath, CancellationToken.None);
+        var projectBytes = await File.ReadAllBytesAsync(projectPath, CancellationToken.None);
+        var preApplyVersion = WorkspaceManager.GetCurrentVersion(workspaceId);
+        var logger = new ListLogger<UndoService>();
+        using var undo = new UndoService(logger, WorkspaceManager);
+
+        if (solutionSnapshotBySequence)
+        {
+            var preApply = WorkspaceManager.GetCurrentSolution(workspaceId);
+            await MaterializeDocumentTextAsync(preApply, dogPath);
+            var capture = undo.CaptureBeforeApply(workspaceId, "edit dog", preApply, fileSnapshots: null);
+            Assert.IsTrue(WorkspaceManager.TryApplyChanges(workspaceId, preApply.WithDocumentText(
+                preApply.GetDocumentIdsWithFilePath(dogPath).Single(),
+                Microsoft.CodeAnalysis.Text.SourceText.From("// applied\n"))));
+            undo.CommitPendingCapture(workspaceId, 1, [dogPath], capture);
+            await ApplyOverFileAsync(catPath, "// later apply\n", sequence: 2);
+        }
+        else
+        {
+            await ApplyOverFileAsync(dogPath, "// applied\n", sequence: 1);
+        }
+
+        async Task<bool> RevertFirstApplyAsync() => solutionSnapshotBySequence
+            ? (await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None)).Reverted
+            : await undo.RevertAsync(workspaceId, CancellationToken.None);
+
+        await File.WriteAllTextAsync(projectPath, "<Project", CancellationToken.None);
+
+        Assert.IsFalse(await RevertFirstApplyAsync(), "A reload that drops a project is not a completed revert.");
+        CollectionAssert.AreEqual(dogBytes, await File.ReadAllBytesAsync(dogPath, CancellationToken.None));
+        Assert.IsTrue(logger.Entries.Any(entry => entry.Level == LogLevel.Warning
+            && entry.Message.Contains("already restored on disk", StringComparison.Ordinal)));
+
+        await File.WriteAllBytesAsync(projectPath, projectBytes, CancellationToken.None);
+        Assert.IsTrue(await RevertFirstApplyAsync(), "The same call must succeed once the project loads.");
+        Assert.AreEqual(preApplyVersion, WorkspaceManager.GetCurrentVersion(workspaceId));
+        Assert.IsTrue(WorkspaceManager.GetStatus(workspaceId).Projects
+            .Single(project => project.Name == "SampleLib").DocumentCount > 0);
+        if (solutionSnapshotBySequence)
+            Assert.AreEqual("// later apply\n", await File.ReadAllTextAsync(catPath, CancellationToken.None));
+
+        async Task ApplyOverFileAsync(string path, string text, int sequence)
+        {
+            FileSnapshotDto snapshot = new(path, await File.ReadAllTextAsync(path, CancellationToken.None))
+            {
+                OriginalBytes = [.. await File.ReadAllBytesAsync(path, CancellationToken.None)],
+            };
+            var capture = undo.CaptureBeforeApply(workspaceId, "edit file", preApplySolution: null, [snapshot]);
+            await File.WriteAllTextAsync(path, text, CancellationToken.None);
+            undo.CommitPendingCapture(workspaceId, sequence, [path], capture);
+        }
+    }
+
+    /// <summary>A project that already failed to load when the change was applied does not block its revert.</summary>
+    [TestMethod]
+    public async Task Revert_ProjectAlreadyBrokenAtCapture_Succeeds()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var programPath = workspace.GetPath("SampleApp", "Program.cs");
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "SampleLib.csproj"), "<Project", CancellationToken.None);
+        await workspace.ReloadAsync(CancellationToken.None);
+        var programText = await File.ReadAllTextAsync(programPath, CancellationToken.None);
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
+        undo.CaptureBeforeApply(workspaceId, "edit program", preApplySolution: null, [new(programPath, programText)]);
+        await File.WriteAllTextAsync(programPath, "// applied\n", CancellationToken.None);
+
+        Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
+
+        Assert.AreEqual(programText, await File.ReadAllTextAsync(programPath, CancellationToken.None));
     }
 
     /// <summary>Runs the faulted revert, removes the fault, retries, and checks the target is consumed exactly once.</summary>
