@@ -13,7 +13,8 @@ internal static class SanctionedPathValidatorExtensions
     /// <summary>
     /// For <b>read</b> inputs only: returns the canonical path, or <see langword="null"/> when the
     /// path must not be touched. A server-side configuration fault still throws. A write destination
-    /// must not use this: a swallowed fault would also skip its overwrite guard.
+    /// must not use this: a swallowed fault would also skip its overwrite guard. A destination probe
+    /// may use it only when apply re-checks the destination without this helper.
     /// </summary>
     public static async Task<string?> TryResolveAllowedAsync(
         this SanctionedPathValidator validator, string workspaceId, string path, CancellationToken ct)

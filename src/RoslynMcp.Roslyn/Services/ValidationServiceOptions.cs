@@ -53,7 +53,8 @@ public sealed record ValidationServiceOptions
 
     /// <summary>
     /// Gets the maximum time allowed for the best-effort revert issued when
-    /// <c>apply_with_verify</c> observes cancellation after a successful apply.
+    /// <c>apply_with_verify</c>, or <c>apply_text_edit</c> / <c>apply_multi_file_edit</c> with
+    /// <c>verify</c> and <c>autoRevertOnError</c>, observes cancellation after applying.
     /// Defaults to 30 seconds.
     /// </summary>
     public TimeSpan ApplyRevertTimeout { get; init; } = TimeSpan.FromSeconds(30);

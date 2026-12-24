@@ -11,9 +11,11 @@ public sealed class TypeMoveService : ITypeMoveService
 {
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
+    private readonly SanctionedPathValidator _validatePath;
 
-    public TypeMoveService(IWorkspaceManager workspace, IPreviewStore previewStore)
+    public TypeMoveService(IWorkspaceManager workspace, IPreviewStore previewStore, SanctionedPathValidator validatePath)
     {
+        _validatePath = validatePath;
         _workspace = workspace;
         _previewStore = previewStore;
     }
@@ -38,6 +40,19 @@ public sealed class TypeMoveService : ITypeMoveService
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         var description = $"Move type '{typeName}' to {targetFileName}";
+        // ResolveTargetPath already threw for a workspace document; this covers a file only on disk.
+        if (await DestinationFileCollision.IsOccupiedWithinRootsAsync(
+                _validatePath, workspaceId, solution, targetPath, ct).ConfigureAwait(false))
+        {
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot move type '{typeName}'",
+                [],
+                Warnings: null,
+                GuidanceMessage: "Cannot move: the target file already exists on disk. " +
+                    "Choose a different targetFilePath and preview again.");
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,

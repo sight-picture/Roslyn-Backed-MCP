@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml.Linq;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -10,7 +11,8 @@ namespace RoslynMcp.Tests;
 /// Regression coverage for <c>semantic-edit-with-compile-check-wrapper</c>:
 /// <c>apply_text_edit</c> and <c>apply_multi_file_edit</c> accept <c>verify</c> +
 /// <c>autoRevertOnError</c> parameters. The verify pass runs <c>compile_check</c>
-/// scoped to the owning project after the edit and filters pre-existing errors out
+/// scoped to the one project the edit can affect (the whole solution when linked owners or
+/// dependent projects exist) and filters pre-existing errors out
 /// via a pre-vs-post fingerprint diff, so pre-existing errors are never attributed
 /// to the current call. <c>autoRevertOnError=true</c> triggers a single-shot revert
 /// through the same snapshot slot the call captured.
@@ -79,8 +81,120 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
         Assert.IsNotNull(result.Verification, "verify=true must populate the Verification field.");
         Assert.AreEqual("clean", result.Verification!.Status);
         Assert.AreEqual(0, result.Verification.NewDiagnostics.Count);
-        Assert.AreEqual("SampleLib", result.Verification.ProjectFilter,
-            "Single-file edit should scope verify to the owning project.");
+        Assert.IsNull(result.Verification.ProjectFilter,
+            "SampleLib has dependent projects, so verify must not narrow to SampleLib alone.");
+    }
+
+    [TestMethod]
+    public async Task ApplyTextEdit_VerifyTrue_LeafProjectEdit_ScopesToThatProject()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var programPath = workspace.GetPath("SampleApp", "Program.cs");
+        var originalText = await File.ReadAllTextAsync(programPath, CancellationToken.None);
+
+        var result = await EditService.ApplyTextEditsAsync(
+            workspace.WorkspaceId,
+            programPath,
+            [AppendCommentEdit(originalText, "// leaf-project probe")],
+            "apply_text_edit", CancellationToken.None,
+            verify: true);
+
+        Assert.IsNotNull(result.Verification);
+        Assert.AreEqual("clean", result.Verification.Status);
+        Assert.AreEqual("SampleApp", result.Verification.ProjectFilter,
+            "A project with no dependents and no linked sharers keeps the single-project scope.");
+    }
+
+    // ------------------------------------------------------------------
+    // An edit that compiles in its own project but breaks a dependent or a
+    // linked sharer must be seen by verify and reverted.
+    // ------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow("apply_text_edit", "dependent")]
+    [DataRow("apply_multi_file_edit", "dependent")]
+    // Which sharer resolves the path depends on project load order, so the linked file is broken
+    // once for each sharer: one direction is always outside the resolved project.
+    [DataRow("apply_text_edit", "linked-breaks-linker")]
+    [DataRow("apply_multi_file_edit", "linked-breaks-linker")]
+    [DataRow("apply_text_edit", "linked-breaks-declaring")]
+    [DataRow("apply_multi_file_edit", "linked-breaks-declaring")]
+    public async Task VerifyTrue_BreakOutsideEditedProject_IsCaughtAndReverted(string toolName, string breakage)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        string editedPath;
+        string benignPath;
+        string find;
+        string replacement;
+        if (breakage == "dependent")
+        {
+            // SampleApp calls AnimalFormatter.FormatAll; SampleLib itself does not.
+            editedPath = workspace.GetPath("SampleLib", "AnimalFormatter.cs");
+            benignPath = workspace.GetPath("SampleLib", "Dog.cs");
+            find = "FormatAll(";
+            replacement = "FormatEvery(";
+        }
+        else
+        {
+            // Declared in the leaf SampleApp and linked into an unrelated project: SampleLib exists only
+            // for SampleApp, LinkerOnly only for Linker.
+            editedPath = workspace.GetPath("SampleApp", "Linked.cs");
+            // The benign batch leg stays in the sharer the break still compiles in, so the batch alone
+            // does not already span both sharers.
+            benignPath = breakage == "linked-breaks-linker"
+                ? workspace.GetPath("SampleApp", "Program.cs")
+                : workspace.GetPath("Linker", "LinkerOnly.cs");
+            find = "=> 1;";
+            replacement = breakage == "linked-breaks-linker"
+                ? "=> new SampleLib.Dog().Name.Length;"
+                : "=> new LinkerOnly().Value;";
+            await File.WriteAllTextAsync(
+                editedPath,
+                "namespace Linked;\n\npublic static class Probe\n{\n    public static int Value => 1;\n}\n");
+            AddProjectToCopiedSolution(workspace.RootPath, "Linker", "net10.0");
+            var linkerPath = workspace.GetPath("Linker", "Linker.csproj");
+            var linker = XDocument.Load(linkerPath);
+            linker.Root!.Add(new XElement("ItemGroup",
+                new XElement("Compile", new XAttribute("Include", "../SampleApp/Linked.cs"))));
+            linker.Save(linkerPath);
+            await File.WriteAllTextAsync(
+                workspace.GetPath("Linker", "LinkerOnly.cs"),
+                "public sealed class LinkerOnly\n{\n    public int Value => 1;\n}\n");
+            await RestoreWorkspaceAsync(workspace);
+        }
+
+        await workspace.LoadAsync(CancellationToken.None);
+        var originalText = await File.ReadAllTextAsync(editedPath, CancellationToken.None);
+        var lines = originalText.Split('\n');
+        var line = Array.FindIndex(lines, candidate => candidate.Contains(find, StringComparison.Ordinal));
+        Assert.IsTrue(line >= 0, $"Fixture drift: '{find}' not found.");
+        var column = lines[line].IndexOf(find, StringComparison.Ordinal) + 1;
+        var breakingEdit = new TextEditDto(line + 1, column, line + 1, column + find.Length, replacement);
+
+        VerifyOutcomeDto? verification;
+        if (toolName == "apply_text_edit")
+        {
+            verification = (await EditService.ApplyTextEditsAsync(
+                workspace.WorkspaceId, editedPath, [breakingEdit], toolName, CancellationToken.None,
+                verify: true, autoRevertOnError: true)).Verification;
+        }
+        else
+        {
+            var benignText = await File.ReadAllTextAsync(benignPath, CancellationToken.None);
+            verification = (await EditService.ApplyMultiFileTextEditsAsync(
+                workspace.WorkspaceId,
+                [
+                    new FileEditsDto(benignPath, [AppendCommentEdit(benignText, "// benign leg")]),
+                    new FileEditsDto(editedPath, [breakingEdit]),
+                ],
+                toolName, CancellationToken.None,
+                verify: true, autoRevertOnError: true)).Verification;
+        }
+
+        Assert.IsNotNull(verification);
+        Assert.AreEqual("reverted", verification.Status);
+        Assert.IsTrue(verification.NewDiagnostics.Count > 0);
+        Assert.AreEqual(originalText, await File.ReadAllTextAsync(editedPath, CancellationToken.None));
     }
 
     // ------------------------------------------------------------------
@@ -348,6 +462,51 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
     }
 
     // ------------------------------------------------------------------
+    // A compile cut off by the request timeout returns a partial result: it
+    // must never verify an edit as clean.
+    // ------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow("post-edit", true)]
+    [DataRow("post-edit", false)]
+    [DataRow("baseline", true)]
+    public async Task ApplyTextEdit_VerifyCancelledCompile_PropagatesInsteadOfReportingClean(
+        string cancelledLeg,
+        bool autoRevertOnError)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
+        var originalText = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        var editService = new EditService(
+            WorkspaceManager,
+            NullLogger<EditService>.Instance,
+            UndoService,
+            ChangeTracker,
+            PreviewStore,
+            new CancellingCompileCheck(cancelledLeg == "baseline" ? 1 : 2, cancellation));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => editService.ApplyTextEditsAsync(
+            workspace.WorkspaceId,
+            dogFilePath,
+            [AppendCommentEdit(originalText, "// cancelled-verify probe")],
+            "apply_text_edit",
+            cancellation.Token,
+            verify: true,
+            autoRevertOnError: autoRevertOnError));
+
+        var after = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        if (cancelledLeg == "post-edit" && !autoRevertOnError)
+        {
+            StringAssert.Contains(after, "// cancelled-verify probe");
+        }
+        else
+        {
+            Assert.AreEqual(originalText, after, "An unverified edit must not remain.");
+        }
+    }
+
+    // ------------------------------------------------------------------
     // mutation-write-paths-drop-original-encoding: the on-disk write must
     // round-trip the source file's original BOM/encoding.
     // ------------------------------------------------------------------
@@ -460,6 +619,37 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
         }
 
         throw new InvalidOperationException("Could not locate Speak() expression body in test fixture.");
+    }
+
+    /// <summary>Cancels on the given 1-based call and returns the partial result <c>compile_check</c> reports.</summary>
+    private sealed class CancellingCompileCheck(int cancelledCall, CancellationTokenSource cancellation) : ICompileCheckService
+    {
+        private int _calls;
+
+        public Task<CompileCheckDto> CheckAsync(
+            string workspaceId,
+            CompileCheckOptions options,
+            CancellationToken ct)
+        {
+            var cancelled = ++_calls == cancelledCall;
+            if (cancelled)
+            {
+                cancellation.Cancel();
+            }
+
+            return Task.FromResult(new CompileCheckDto(
+                Success: !cancelled,
+                ErrorCount: 0,
+                WarningCount: 0,
+                TotalDiagnostics: 0,
+                ReturnedDiagnostics: 0,
+                Offset: options.Offset,
+                Limit: options.Limit,
+                HasMore: false,
+                Diagnostics: [],
+                ElapsedMs: 0,
+                Cancelled: cancelled));
+        }
     }
 
     private sealed class PaginatingCompileCheck(
