@@ -649,6 +649,90 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
     }
 
     [TestMethod]
+    [DataRow("private", DisplayName = "owner hides its dependency with PrivateAssets")]
+    [DataRow("exclude-compile", DisplayName = "owner excludes the compile asset of its dependency")]
+    [DataRow("disable", DisplayName = "receiver disables transitive project references")]
+    public async Task Move_Type_To_Project_Preview_Refuses_A_Dependency_The_Build_Would_Not_Supply(string hidden)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwnerProject(workspace, "Base", "namespace Base;\n\npublic class Root { }\n");
+        AddOwnerProject(workspace, "Common",
+            "namespace Common;\n\npublic class Shape : Base.Root { }\npublic class Box<T> where T : Base.Root { }\n");
+        var onward = new XElement("ProjectReference", new XAttribute("Include", "../Base/Base.csproj"));
+        if (hidden == "private")
+            onward.Add(new XAttribute("PrivateAssets", "all"));
+        if (hidden == "exclude-compile")
+            onward.Add(new XAttribute("ExcludeAssets", "compile"));
+        AddItem(workspace, "Common", onward);
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        AddProjectReferenceTo(workspace, "SampleLib", "Base");
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        if (hidden == "disable")
+        {
+            var receiverPath = workspace.GetPath("AnimalsShared", "AnimalsShared.csproj");
+            var receiver = XDocument.Load(receiverPath);
+            receiver.Root!.Add(new XElement("PropertyGroup", new XElement("DisableTransitiveProjectReferences", "true")));
+            receiver.Save(receiverPath);
+        }
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Box<Common.Shape>? Value; }\n", UnrelatedConsumer,
+            addTarget: false);
+        var source = await File.ReadAllTextAsync(sourcePath);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "CS0012");
+        Assert.AreEqual(source, await File.ReadAllTextAsync(sourcePath));
+        Assert.HasCount(0, ((TrackingPreviewStore)PreviewStore).GetRedeemableTokens(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    [DataRow("ExcludeAssets", "compile")]
+    [DataRow("IncludeAssets", "runtime")]
+    public async Task Move_Type_To_Project_Preview_Refuses_When_A_Consumer_Filters_Out_Transitive_Compile_Assets(string metadata, string value)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var consumerProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
+        var consumerProject = XDocument.Load(consumerProjectPath);
+        consumerProject.Descendants("ProjectReference")
+            .Single(element => ((string?)element.Attribute("Include"))!.EndsWith("SampleLib.csproj", StringComparison.Ordinal))
+            .SetAttributeValue(metadata, value);
+        consumerProject.Save(consumerProjectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleApp", "UsesSelected.cs"),
+            "public static class UsesSelected\n{\n    public static object? Read(Old.Selected selected) => selected.Value;\n}\n");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public object? Value; }\n", UnrelatedConsumer);
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewSelectedMoveAsync(workspace, sourcePath));
+
+        StringAssert.Contains(ex.Message, "SampleApp");
+        Assert.HasCount(0, ((TrackingPreviewStore)PreviewStore).GetRedeemableTokens(workspace.WorkspaceId));
+    }
+
+    [TestMethod]
+    public async Task Move_Type_To_Project_Preview_Keeps_A_Declared_Chain_The_Receiver_Already_Sees_Unrestored()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwnerProject(workspace, "Base", "namespace Base;\n\npublic class Root { }\n");
+        AddOwnerProject(workspace, "Common",
+            "namespace Common;\n\npublic class Shape : Base.Root { }\npublic class Box<T> where T : Base.Root { }\n");
+        AddOwnerProject(workspace, "Mid", "namespace Mid;\n\npublic class Link { }\n");
+        AddProjectReferenceTo(workspace, "Common", "Base");
+        AddProjectReferenceTo(workspace, "Mid", "Base");
+        AddProjectReferenceTo(workspace, "SampleLib", "Common");
+        AddProjectReferenceTo(workspace, "SampleLib", "Base");
+        AddProjectToCopiedSolution(workspace.RootPath, "AnimalsShared", "net10.0");
+        AddProjectReferenceTo(workspace, "AnimalsShared", "Mid");
+        var (sourcePath, _) = await PrepareMoveFixtureAsync(workspace,
+            "namespace Old;\n\npublic class Selected { public Common.Box<Common.Shape>? Value; }\n", UnrelatedConsumer,
+            addTarget: false);
+
+        var preview = await PreviewSelectedMoveAsync(workspace, sourcePath);
+
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken));
+    }
+
+    [TestMethod]
     [DataRow(true, false, DisplayName = "linked project uses the type, file removed")]
     [DataRow(true, true, DisplayName = "linked project uses the type, file kept")]
     [DataRow(false, false, DisplayName = "linked project does not use the type, file removed")]
