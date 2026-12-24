@@ -82,6 +82,7 @@ public sealed class MoveTypeReceivingLanguageTests : IsolatedWorkspaceTestBase
     [DataRow("namespace Src;\npublic record Moved(int Value);\n")]
     [DataRow("namespace Src;\npublic record Moved\n{\n    public int Value { get; set; }\n    public int Read() => Value;\n}\n")]
     [DataRow("namespace Src;\npublic record class Moved { }\n")]
+    [DataRow("namespace Src;\npublic partial record class Moved { }\n")]
     [DataRow("namespace Src;\npublic readonly record struct Moved(int Value);\n")]
     [DataRow("public record class Moved { }\n")]
     public async Task ReportsCompilerIdsForARecordTheReceiverCannotParse(string source)
