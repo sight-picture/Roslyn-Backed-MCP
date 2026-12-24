@@ -173,6 +173,28 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
     }
 
     [TestMethod]
+    [DataRow("")]
+    [DataRow("// header\nusing System;\n")]
+    public async Task Partition_PreviewsATypeInsideAWholeFileGuard(string header)
+    {
+        await using var workspace = await LoadCalculatorAsync(header + "#if FEATURE\nnamespace Contracts.Guarded;\n" +
+            "public class Calculator { public int Add(int value) => value + 1; }\n#endif\n");
+        var (preview, store, gate) = await PreviewCalculatorAsync(workspace, hostRegistrationFile: null);
+        using (gate)
+        {
+            var applyJson = await OrchestrationTools.ApplyComposite(gate,
+                new CompositeApplyOrchestrator(WorkspaceManager, store), store, preview.PreviewToken, CancellationToken.None);
+            Assert.IsTrue(JsonSerializer.Deserialize<ApplyResultDto>(applyJson,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!.Success, applyJson);
+        }
+
+        await workspace.ReloadAsync();
+        var applied = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertContractsCompilesAsync(applied);
+        await AssertRuntimeAsync(applied, "Contracts.Guarded.");
+    }
+
+    [TestMethod]
     public async Task Partition_RefusesNamespaceAncestryThatDiffersByConfiguration()
     {
         await using var workspace = await LoadCalculatorAsync(

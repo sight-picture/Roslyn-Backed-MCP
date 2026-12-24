@@ -239,6 +239,7 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
     [DataRow("block-alternatives")]
     [DataRow("same-identity-shim")]
     [DataRow("disabled-polyfill")]
+    [DataRow("conditional-name-with-comment")]
     public async Task Split_KeepsNamespaceIdentityInBothConfigurations(string shape)
     {
         var (source, defined, alternate) = shape switch
@@ -247,6 +248,9 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
                 "Chosen.Worker", "Alternate.Worker"),
             "block-alternatives" => ("#if FEATURE\nnamespace Chosen\n#else\nnamespace Alternate\n#endif\n{\n" + SplitType + "}\n",
                 "Chosen.Worker", "Alternate.Worker"),
+            "conditional-name-with-comment" => ("namespace Outer.\n#if FEATURE\nChosen\n#else\nAlternate\n#endif\n" +
+                ".Contracts // why\n{\n" + SplitType + "}\n",
+                "Outer.Chosen.Contracts.Worker", "Outer.Alternate.Contracts.Worker"),
             "same-identity-shim" => ("#if FEATURE\nnamespace Same;\n#else\nnamespace Same {\n#endif\n" + SplitType +
                 "#if !FEATURE\n}\n#endif\n", "Same.Worker", "Same.Worker"),
             _ => ("#if POLYFILL\nnamespace System.Runtime.CompilerServices\n{\n    internal static class IsExternalInit { }\n}\n" +
@@ -272,6 +276,8 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
     [DataRow("FEATURE", "#if FEATURE\nnamespace Extra {\n#endif\nnamespace Plain\n{\n", "}\n#if FEATURE\n}\n#endif\n")]
     // The loaded build declares the type in the global namespace; only the other one nests it.
     [DataRow("FEATURE", "#if OTHER\nnamespace Extra {\n#endif\n", "#if OTHER\n}\n#endif\n")]
+    // A guard around the whole declaration whose other branch declares the type again, outside the namespace.
+    [DataRow("FEATURE", "#if FEATURE\nnamespace Plain;\n", "#else\npublic class Worker { }\n#endif\n")]
     public async Task Split_RefusesNamespaceAncestryThatDiffersByConfiguration(string symbol, string before, string after)
     {
         await using var workspace = await LoadContractsAsync(before + SplitType + after, (symbol, null));
@@ -280,6 +286,22 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         Assert.AreEqual(string.Empty, preview.PreviewToken, json);
         StringAssert.Contains(preview.GuidanceMessage, "namespace");
         Assert.IsFalse(File.Exists(newPath));
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("// header\nusing System;\n")]
+    public async Task Split_PreviewsATypeInsideAWholeFileGuard(string header)
+    {
+        await using var workspace = await LoadContractsAsync(
+            header + "#if FEATURE\nnamespace Plain;\n" + SplitType + "#endif\n", ("FEATURE", null));
+        var (json, _) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), json);
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertCompilesAsync(reloaded);
+        await AssertRuntimeAsync(reloaded.Projects.Single(p => p.Name == "Contracts"), "Plain.Worker");
     }
 
     [TestMethod]

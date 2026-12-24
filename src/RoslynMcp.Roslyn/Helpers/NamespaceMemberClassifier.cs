@@ -101,6 +101,14 @@ internal static class NamespaceMemberClassifier
             if (!chain.Any(part => part.IsKind(SyntaxKind.ElseDirectiveTrivia)))
                 branches.Add(ReadBranch(string.Empty));
 
+            // A guard around the whole declaration, with nothing declared in its other branches, decides
+            // only whether the type exists. It does not move the type to another namespace.
+            var wrapsDeclaration = first < (scopes.FirstOrDefault()?.NamespaceKeyword ?? node.GetFirstToken()).SpanStart &&
+                last > node.Span.End;
+            if (wrapsDeclaration && branches.Count(branch => branch.DeclaresNamespace) == 1 &&
+                branches.Count(branch => branch.DeclaresNamespace || branch.DeclaresType) == 1)
+                continue;
+
             var inHeader = scopes.Any(scope => first > scope.NamespaceKeyword.SpanStart && last < Delimiter(scope).SpanStart);
             var reshapesScope = branches.Any(branch => branch.Dangling.Count > 0);
             var wrapsAlternative = enclosed.Length > 0 && branches.Any(branch => branch.DeclaresNamespace) &&
@@ -164,9 +172,11 @@ internal static class NamespaceMemberClassifier
         var names = scopes.Select(scope =>
         {
             var part = text[scope.NamespaceKeyword.Span.End..Delimiter(scope).SpanStart].Trim();
-            // A directive owns its line, so whatever follows one starts on the next.
+            // A directive owns its line and a line comment ends one, so what follows starts on the next.
             var lastLine = part[(part.LastIndexOf('\n') + 1)..].TrimStart();
-            return lastLine.StartsWith('#') ? part + Environment.NewLine : part;
+            return lastLine.StartsWith('#') || lastLine.Contains("//", StringComparison.Ordinal)
+                ? part + Environment.NewLine
+                : part;
         }).ToArray();
         var joined = string.Join(".", names);
         return plain with
@@ -228,13 +238,17 @@ internal static class NamespaceMemberClassifier
         dangling.AddRange(open.Reverse().OfType<string>());
         if (pending is not null)
             dangling.Add(pending);
-        return new NamespaceBranch(dangling, declares, headerOnly,
+        var declaresType = tokens.Any(token => token.Kind() is SyntaxKind.ClassKeyword or SyntaxKind.StructKeyword
+            or SyntaxKind.InterfaceKeyword or SyntaxKind.EnumKeyword or SyntaxKind.DelegateKeyword ||
+            token.ValueText == "record");
+        return new NamespaceBranch(dangling, declares, declaresType, headerOnly,
             tokens.Any(token => token.IsKind(SyntaxKind.OpenBraceToken) || token.IsKind(SyntaxKind.CloseBraceToken)),
             tokens.Any(token => token.IsKind(SyntaxKind.SemicolonToken)));
     }
 
     private sealed record NamespaceBranch(
-        IReadOnlyList<string> Dangling, bool DeclaresNamespace, bool IsHeaderOnly, bool Braces, bool Semicolons);
+        IReadOnlyList<string> Dangling, bool DeclaresNamespace, bool DeclaresType, bool IsHeaderOnly,
+        bool Braces, bool Semicolons);
 
     /// <summary>
     /// True when <paramref name="root"/> still declares a type-like member directly inside the
