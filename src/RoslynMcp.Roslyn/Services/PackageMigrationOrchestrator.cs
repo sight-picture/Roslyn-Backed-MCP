@@ -27,8 +27,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         var workspaceVersion = _workspace.GetCurrentVersion(workspaceId);
         var packagesPropsPath = MsBuildMetadataHelper.FindDirectoryPackagesProps(status.LoadedPath);
         var usesCentralPackageManagement = packagesPropsPath is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(packagesPropsPath);
-        var mutations = new List<CompositeFileMutation>();
-        var changes = new List<FileChangeDto>();
+        var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
         var warnings = new List<string>();
 
         foreach (var project in status.Projects)
@@ -40,7 +39,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
 
             await BuildPackageReferenceEditAsync(
                 project.FilePath, project.Name, oldPackageId, newPackageId, newVersion,
-                usesCentralPackageManagement, mutations, changes, warnings, ct).ConfigureAwait(false);
+                usesCentralPackageManagement, edits, warnings, ct).ConfigureAwait(false);
         }
 
         // migrate-package-preview-no-op-silent-mutation: only touch Directory.Packages.props when
@@ -48,9 +47,9 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         // was invoked unconditionally whenever CPM was enabled — even with zero project hits — and
         // its UpsertCentralPackageVersion call would add a <PackageVersion> entry for newPackageId,
         // contributing a mutation that bypassed the no-op guard below and silently mutated the
-        // manifest. Gating on mutations.Count > 0 ensures the InvalidOperationException at line 52
+        // manifest. Gating on edits.Count > 0 ensures the InvalidOperationException at line 52
         // fires for the no-op case (the correct failure mode).
-        if (mutations.Count > 0 && usesCentralPackageManagement && packagesPropsPath is not null && File.Exists(packagesPropsPath))
+        if (edits.Count > 0 && usesCentralPackageManagement && packagesPropsPath is not null && File.Exists(packagesPropsPath))
         {
             // migrate-package-removes-shared-central-version: projects outside the loaded workspace
             // were not rewritten above, so they still reference oldPackageId and rely on its central
@@ -69,16 +68,18 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             await BuildCentralVersionEditAsync(
                 packagesPropsPath, oldPackageId, newPackageId, newVersion,
                 keepOldCentralVersion: outOfWorkspaceConsumers.Count > 0,
-                mutations, changes, ct).ConfigureAwait(false);
+                edits, ct).ConfigureAwait(false);
         }
 
-        if (mutations.Count == 0)
+        if (edits.Count == 0)
         {
             throw new InvalidOperationException($"No project references to '{oldPackageId}' were found in the loaded workspace.");
         }
 
         var description = $"Migrate package '{oldPackageId}' to '{newPackageId}'";
-        var token = _compositePreviewStore.Store(workspaceId, workspaceVersion, description, mutations);
+        // Refuses, before a token exists, a diff that cannot show every write.
+        var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
+        var token = _compositePreviewStore.Store(workspaceId, workspaceVersion, description, edits.Select(edit => edit.Mutation).ToArray());
         return new RefactoringPreviewDto(token, description, changes, warnings.Count == 0 ? null : warnings);
     }
 
@@ -89,8 +90,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         string newPackageId,
         string newVersion,
         bool usesCentralPackageManagement,
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         List<string> warnings,
         CancellationToken ct)
     {
@@ -160,8 +160,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         var updatedContent = OrchestrationMsBuildXml.FormatProjectXml(document, originalContent);
         if (!string.Equals(originalContent, updatedContent, StringComparison.Ordinal))
         {
-            mutations.Add(new CompositeFileMutation(projectFilePath, updatedContent, CompositeFileMutationMode.Edit));
-            changes.Add(new FileChangeDto(projectFilePath, DiffGenerator.GenerateUnifiedDiff(originalContent, updatedContent, projectFilePath)));
+            edits.Add(new(new(projectFilePath, updatedContent, CompositeFileMutationMode.Edit), originalContent));
         }
     }
 
@@ -171,8 +170,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         string newPackageId,
         string newVersion,
         bool keepOldCentralVersion,
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         CancellationToken ct)
     {
         var originalPropsContent = await File.ReadAllTextAsync(packagesPropsPath, ct).ConfigureAwait(false);
@@ -190,8 +188,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         var updatedPropsContent = OrchestrationMsBuildXml.FormatProjectXml(propsDocument, originalPropsContent);
         if (!string.Equals(originalPropsContent, updatedPropsContent, StringComparison.Ordinal))
         {
-            mutations.Add(new CompositeFileMutation(packagesPropsPath, updatedPropsContent, CompositeFileMutationMode.Edit));
-            changes.Add(new FileChangeDto(packagesPropsPath, DiffGenerator.GenerateUnifiedDiff(originalPropsContent, updatedPropsContent, packagesPropsPath)));
+            edits.Add(new(new(packagesPropsPath, updatedPropsContent, CompositeFileMutationMode.Edit), originalPropsContent));
         }
     }
 

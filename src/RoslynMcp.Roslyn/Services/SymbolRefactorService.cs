@@ -207,19 +207,21 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var context = await ResolveSplitServiceContextAsync(workspaceId, sourceFilePath, sourceType, partitions, ct).ConfigureAwait(false);
 
         var warnings = new List<string>();
-        var mutations = new List<CompositeFileMutation>();
-        var changes = new List<FileChangeDto>();
+        var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
 
-        await EmitPartitionFilesAsync(workspaceId, context, partitions, mutations, changes, ct).ConfigureAwait(false);
+        await EmitPartitionFilesAsync(workspaceId, context, partitions, edits, ct).ConfigureAwait(false);
         var sourceOriginalContent = await EmitFacadeFileAsync(
-            context, sourceFilePath, sourceType, partitions, mutations, changes, ct).ConfigureAwait(false);
+            context, sourceFilePath, sourceType, partitions, edits, ct).ConfigureAwait(false);
         var hasRegistrationRewrite = await EmitDiRegistrationDeltaAsync(
             workspaceId, context, sourceFilePath, sourceOriginalContent, sourceType, hostRegistrationFile, partitions,
-            mutations, changes, warnings, ct).ConfigureAwait(false);
+            edits, warnings, ct).ConfigureAwait(false);
 
         var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade"
             + (hasRegistrationRewrite ? " and DI-registration rewrite" : "");
-        var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description, mutations);
+        // Refuses, before a token exists, a diff that cannot show every write.
+        var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
+        var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description,
+            edits.Select(edit => edit.Mutation).ToArray());
 
         return new RefactoringPreviewDto(
             PreviewToken: token,
@@ -397,8 +399,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string workspaceId,
         SplitServiceContext context,
         IReadOnlyList<SplitServicePartition> partitions,
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
@@ -429,8 +430,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var partitionContent = BuildPartitionFile(
                 context.NamespaceName, partition.TypeName, referencedFields, partitionInjections, partitionMethods, context.Usings,
                 receivingOptions);
-            mutations.Add(new CompositeFileMutation(partitionFilePath, partitionContent, CompositeFileMutationMode.Create));
-            changes.Add(new FileChangeDto(partitionFilePath, DiffGenerator.GenerateUnifiedDiff(string.Empty, partitionContent, partitionFilePath)));
+            edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
     }
 
@@ -490,8 +490,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string sourceFilePath,
         string sourceType,
         IReadOnlyList<SplitServicePartition> partitions,
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         CancellationToken ct)
     {
         var originalContent = (await context.Document.GetTextAsync(ct).ConfigureAwait(false)).ToString();
@@ -500,41 +499,36 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var formattedDocument = await AnnotatedFormatting.FormatAsync(
             context.Document.WithSyntaxRoot(facadeRoot), originalContent, ct).ConfigureAwait(false);
         var facadeContent = (await formattedDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-        StageEdit(mutations, changes, sourceFilePath, originalContent, facadeContent);
+        StageEdit(edits, sourceFilePath, originalContent, facadeContent);
         return originalContent;
     }
 
     /// <summary>
     /// Stages the final content of one existing file. A path is staged once: a second edit of the
-    /// same path replaces the first mutation and its diff (the apply writes mutations in order, so
-    /// two staged edits would silently discard the first). The diff always runs from
-    /// <paramref name="originalContent"/> to <paramref name="updatedContent"/>.
+    /// same path replaces the first mutation's content (the apply writes mutations in order, so
+    /// two staged edits would silently discard the first) and keeps the first original, the
+    /// diff's before side.
     /// </summary>
     private static void StageEdit(
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         string filePath,
         string originalContent,
         string updatedContent)
     {
         var fullPath = Path.GetFullPath(filePath);
-        var change = new FileChangeDto(filePath, DiffGenerator.GenerateUnifiedDiff(originalContent, updatedContent, filePath));
-        var mutationIndex = mutations.FindIndex(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), fullPath));
-        var changeIndex = changes.FindIndex(c => FileSystemPath.Comparer.Equals(Path.GetFullPath(c.FilePath), fullPath));
-        if (mutationIndex < 0 && changeIndex < 0)
+        var index = edits.FindIndex(e => FileSystemPath.Comparer.Equals(Path.GetFullPath(e.Mutation.FilePath), fullPath));
+        if (index < 0)
         {
-            mutations.Add(new CompositeFileMutation(filePath, updatedContent, CompositeFileMutationMode.Edit));
-            changes.Add(change);
+            edits.Add(new(new(filePath, updatedContent, CompositeFileMutationMode.Edit), originalContent));
             return;
         }
 
-        if (mutationIndex < 0 || changeIndex < 0 || mutations[mutationIndex].Mode != CompositeFileMutationMode.Edit)
+        if (edits[index].Mutation.Mode != CompositeFileMutationMode.Edit)
         {
-            throw InvalidOperationErrors.Internal("A split-service preview staged a file as something other than one edit with one diff.");
+            throw InvalidOperationErrors.Internal("A split-service preview staged an edit over a file it creates.");
         }
 
-        mutations[mutationIndex] = new CompositeFileMutation(mutations[mutationIndex].FilePath, updatedContent, CompositeFileMutationMode.Edit);
-        changes[changeIndex] = change;
+        edits[index] = edits[index] with { Mutation = edits[index].Mutation with { UpdatedContent = updatedContent } };
     }
 
     // 3) DI registrations. The source file is always processed (over its facade text); with
@@ -553,8 +547,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string sourceType,
         string? hostRegistrationFile,
         IReadOnlyList<SplitServicePartition> partitions,
-        List<CompositeFileMutation> mutations,
-        List<FileChangeDto> changes,
+        List<CompositeSolutionMutationPlanner.FileEdit> edits,
         List<string> warnings,
         CancellationToken ct)
     {
@@ -678,7 +671,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var baseMatches = matches;
             if (isSource)
             {
-                baseContent = mutations.FirstOrDefault(m => FileSystemPath.Comparer.Equals(Path.GetFullPath(m.FilePath), Path.GetFullPath(sourceFilePath)))?.UpdatedContent
+                baseContent = edits.FirstOrDefault(e => FileSystemPath.Comparer.Equals(Path.GetFullPath(e.Mutation.FilePath), Path.GetFullPath(sourceFilePath)))?.Mutation.UpdatedContent
                     ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.");
                 var facadeText = SourceText.From(baseContent);
                 baseMatches = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(
@@ -702,7 +695,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
             rewritten.AddRange(rewritable);
             var updatedContent = InsertPartitionRegistrations(baseContent, rewritable, context.NamespaceName, partitions, ct);
-            StageEdit(mutations, changes, displayPath, originalContent, updatedContent);
+            StageEdit(edits, displayPath, originalContent, updatedContent);
             staged = true;
         }
 
