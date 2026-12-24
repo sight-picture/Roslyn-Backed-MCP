@@ -1,6 +1,6 @@
 # move-type-to-project-receiving-language-gate — move_type_to_project_preview stores tokens for types the receiving project's language version cannot compile
 
-**row:** `move-type-to-project-receiving-language-gate` · **pri:** `Medium` · **size:** `M` · **verified:** `dca570640b18f3ac7ae4b660f5fd75e0ce08cd91`
+**row:** `move-type-to-project-receiving-language-gate` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -22,3 +22,5 @@
 ## Notes
 
 The helper-level `DestinationIdentity_DoesNotReportCollisionForAnInactiveDeclaration` control verifies a distinct receiving projection gap. The source parse options can activate a declaration behind `#if MOVE_PROBE_ACTIVE` while target symbols suppress the same emitted declaration. This case creates no receiver identity, so the collision guard correctly has no type to compare. Include a red-first public preview where the intended receiving declaration is absent, with no new compiler error to find, when designing the shared receiving-admissibility gate. Prove no token is minted and both projects remain unchanged. A lower LangVersion and a missing declaration need independent controls.
+
+2026-12-24: PR #2441 merged. Acceptance bullets 1 and 2 are met for the selected destination head and the heads the source builds against. Bullet 3 is not met as written: no shared parse-option differential helper was added; activation is judged by disabled text in the receiving parse and the existing compile delta supplies the compiler IDs (recorded as a departure in the PR body). Row left open for a ruling on that bullet.
