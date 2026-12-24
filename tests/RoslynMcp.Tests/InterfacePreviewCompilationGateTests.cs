@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 using static RoslynMcp.Tests.TestInfrastructure.InterfaceExtractionTestContext;
@@ -382,6 +383,80 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
             contractsXml.Save(contractsProjectPath);
         }
         return linkedProjectPath;
+    }
+
+    [TestMethod]
+    [DataRow("cross-project", false)]
+    [DataRow("dependency-inversion", false)]
+    [DataRow("extract-and-wire", false)]
+    [DataRow("cross-project", true)]
+    public async Task Interface_Preview_Accepts_A_Signature_That_Needs_A_Transitive_Reference(string route, bool multiTargetBase)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", PlainSource,
+            "RefConsumer.cs", PlainConsumer);
+        AddOwner(workspace, "Base", "namespace Base; public class Root { }");
+        AddOwner(workspace, "Common", "namespace Common; public class Shape : Base.Root { } public class Box<T> where T : Base.Root { }");
+        AddReference(workspace, "Common", "Base");
+        AddReference(workspace, "SampleLib", "Common");
+        AddReference(workspace, "SampleLib", "Base");
+        if (multiTargetBase)
+        {
+            var basePath = workspace.GetPath("Base", "Base.csproj");
+            var baseXml = XDocument.Load(basePath);
+            // The copied Directory.Build.props sets TargetFramework, which would win over TargetFrameworks.
+            baseXml.Descendants("TargetFramework").Single().ReplaceWith(
+                new XElement("TargetFramework"), new XElement("TargetFrameworks", "net10.0;net10.0-windows"));
+            baseXml.Save(basePath);
+        }
+        await File.WriteAllTextAsync(sourcePath,
+            "namespace SampleLib; public class RefService { public Common.Box<Common.Shape>? Get() => null; }");
+        await workspace.ReloadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = await PreviewInterfaceRouteAsync(route, workspace.WorkspaceId, sourcePath, "RefService", new CompositePreviewStore());
+
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken));
+        var receiver = preview.Changes.Where(change => change.FilePath.EndsWith("Contracts.csproj", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.IsTrue(receiver.Any(change => change.UnifiedDiff.Contains("Common.csproj", StringComparison.Ordinal)), "the owner reference is written");
+        Assert.IsFalse(receiver.Any(change => change.UnifiedDiff.Contains("Base.csproj", StringComparison.Ordinal)), "transitive edges are verification-only");
+    }
+
+    [TestMethod]
+    public async Task Added_Reference_Flows_Past_A_Declaration_That_References_No_Output_Assembly()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddOwner(workspace, "Base", "namespace Base; public class Root { }");
+        AddOwner(workspace, "Mid", "namespace Mid; public class Thing { }");
+        var midPath = workspace.GetPath("Mid", "Mid.csproj");
+        var mid = XDocument.Load(midPath);
+        mid.Root!.Add(new XElement("ItemGroup", new XElement("ProjectReference",
+            new XAttribute("Include", "../Base/Base.csproj"), new XAttribute("ReferenceOutputAssembly", "false"))));
+        mid.Save(midPath);
+        AddReference(workspace, "SampleLib", "Mid");
+        await workspace.LoadAsync();
+        var baseline = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        ProjectId Id(string name) => baseline.Projects.Single(project => project.Name == name).Id;
+        var pending = baseline.AddProjectReference(Id("Mid"), new ProjectReference(Id("Base")));
+
+        var verification = TransitiveReferenceProjection.Apply(baseline, pending, CancellationToken.None);
+
+        Assert.IsTrue(verification.GetProject(Id("SampleLib"))!.ProjectReferences.Any(reference => reference.ProjectId == Id("Base")));
+    }
+
+    private static void AddOwner(IsolatedWorkspaceScope workspace, string name, string source)
+    {
+        AddProjectToCopiedSolution(workspace.RootPath, name, "net10.0");
+        File.WriteAllText(workspace.GetPath(name, "Types.cs"), source);
+    }
+
+    private static void AddReference(IsolatedWorkspaceScope workspace, string project, string referenced)
+    {
+        var path = workspace.GetPath(project, project + ".csproj");
+        var xml = XDocument.Load(path);
+        xml.Root!.Add(new XElement("ItemGroup", new XElement("ProjectReference",
+            new XAttribute("Include", $"../{referenced}/{referenced}.csproj"))));
+        xml.Save(path);
     }
 
     private sealed class UnmappedRegistrationService(string path) : IDiRegistrationService

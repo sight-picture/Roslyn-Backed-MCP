@@ -50,10 +50,18 @@ internal static class MsBuildMetadataHelper
         string VersionOverride,
         bool IsImplicitlyDefined);
 
+    internal readonly record struct EvaluatedProjectReference(
+        string FullPath,
+        string PrivateAssets,
+        string IncludeAssets,
+        string ExcludeAssets,
+        bool ReferenceOutputAssembly);
+
     internal sealed record EvaluatedProjectMetadata(
         IReadOnlyDictionary<string, string> Properties,
         ImmutableArray<EvaluatedBuildItem> PackageReferences,
-        ImmutableArray<EvaluatedBuildItem> PackageVersions);
+        ImmutableArray<EvaluatedBuildItem> PackageVersions,
+        ImmutableArray<EvaluatedProjectReference> ProjectReferences);
 
     internal static EvaluatedProjectMetadata EvaluateProjectMetadata(
         string projectFilePath,
@@ -253,7 +261,16 @@ internal static class MsBuildMetadataHelper
                 IsImplicitlyDefined: false))
             .ToImmutableArray();
 
-        return new EvaluatedProjectMetadata(properties, packageReferences, packageVersions);
+        var projectReferences = evaluated.GetItems("ProjectReference")
+            .Select(static item => new EvaluatedProjectReference(
+                item.GetMetadataValue("FullPath"),
+                item.GetMetadataValue("PrivateAssets"),
+                item.GetMetadataValue("IncludeAssets"),
+                item.GetMetadataValue("ExcludeAssets"),
+                !string.Equals(item.GetMetadataValue("ReferenceOutputAssembly"), "false", StringComparison.OrdinalIgnoreCase)))
+            .ToImmutableArray();
+
+        return new EvaluatedProjectMetadata(properties, packageReferences, packageVersions, projectReferences);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
