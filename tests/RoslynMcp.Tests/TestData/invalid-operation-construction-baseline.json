@@ -264,42 +264,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.EnsureDescendantOfRoot(System.String,System.String,System.String)",
-    "Fingerprint": "6188F7D22AA5BE1F626D005EA28E0E480447D7B4D0F64170FF579CE37ACB3386",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.ValidateFolderSegments(System.Collections.Generic.IReadOnlyList{System.String},System.String)",
-    "Fingerprint": "0AB6D2A08D02F7D1AE38FFDE1D5F35767BC9D796CFE10A0EC3F6ADCD95D60653",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.ValidateFolderSegments(System.Collections.Generic.IReadOnlyList{System.String},System.String)",
-    "Fingerprint": "4ECBA0792FEF79F75DBE039AE2BA340C9EEF33F74D37F002882CD1852EF1AC5A",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.ValidateFolderSegments(System.Collections.Generic.IReadOnlyList{System.String},System.String)",
-    "Fingerprint": "6344CD9342A9A38EB8E4FD06E94F9D0A2A4D97BBE56CCFC4D6AE843ED3568ACC",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.ValidateFolderSegments(System.Collections.Generic.IReadOnlyList{System.String},System.String)",
-    "Fingerprint": "756BB597A89BA0A4B9F2EC65DEE1BE27635041D2E774B768858A9C7D53F4C39C",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Helpers/ProjectRelativePathValidation.cs",
-    "Member": "M:RoslynMcp.Roslyn.Helpers.ProjectRelativePathValidation.ValidateFolderSegments(System.Collections.Generic.IReadOnlyList{System.String},System.String)",
-    "Fingerprint": "B36923F38B937BB7FD8595444805210335C28C3E3FFC1FBF86FF55425B1C343B",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Roslyn/Helpers/WorkspacePhysicalPathGuard.cs",
     "Member": "M:RoslynMcp.Roslyn.Helpers.WorkspacePhysicalPathGuard.EnsurePhysicalPath(System.String,System.String)",
     "Fingerprint": "BB2C1DAF464060B8F13479DFFA77B0D9554F0BF6B8FD54E179CADDA763C47BAE",
@@ -1099,122 +1063,14 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.BindCallSite(Microsoft.CodeAnalysis.SemanticModel,Microsoft.CodeAnalysis.SyntaxNode,Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "49DBC6635E65A156EA46825BB35F923850BBF7C10A451AB6EEF214EF470BA1BD",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.BindCallSite(Microsoft.CodeAnalysis.SemanticModel,Microsoft.CodeAnalysis.SyntaxNode,Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "E094E4D1E0137B5F7B7517489E03718212C86A63EDE96EDF3C0BEEFE417A5DA7",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.BindCallSite(Microsoft.CodeAnalysis.SemanticModel,Microsoft.CodeAnalysis.SyntaxNode,Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.String,System.Threading.CancellationToken)/Unmappable(string)@scopes:[]",
-    "Fingerprint": "1A896B9986F8CFC830DBEF5046A2D397A3238B4A44BB589D55E2D75647E38216",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.BuildSyntaxPath(Microsoft.CodeAnalysis.SyntaxNode,Microsoft.CodeAnalysis.SyntaxNode)",
     "Fingerprint": "B68170E160E69287CB4F3E13F986973DF67A4766CBC4A774CCE8E2966FB5BDA2",
     "Count": 1
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.CollectCallSiteBindingsAsync(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.Threading.CancellationToken)",
-    "Fingerprint": "93071A53D4642B39893E1CEE86002537EDAC018ECE0C45524DC29BE8D5D943C6",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.CollectCallSiteBindingsAsync(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.Threading.CancellationToken)",
-    "Fingerprint": "AC29BB401B1A7023A81FCA96FFA4AC8F774B573627BAEED224D1AFE2AB8B59FA",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.EnforceEvaluationOrderPreserved(Microsoft.CodeAnalysis.SemanticModel,Microsoft.CodeAnalysis.SeparatedSyntaxList{Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax},System.Nullable{System.Int32}[],System.Collections.Generic.IReadOnlyList{System.Int32},System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "DA86891BB85FA4BBE8AE077D6CB7D852FB19001FC965F8C58FEB998B737462AB",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.EnforceGroupedParametersAreReadOnlyAsync(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.Threading.CancellationToken)",
-    "Fingerprint": "594C2C5B5433426493CF28D6CBC8DEBE75477B7380C16587DD8018124DB3B25A",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.EnforceStringLinkedAttributeRefusals(Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlySet{System.String})",
-    "Fingerprint": "E78D2B21A5811B2B2C1308C33E3C3B598D6FEA440901900B843B82F20FCAE5C5",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.EnforceStringLinkedAttributeRefusals(Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlySet{System.String})",
-    "Fingerprint": "EC622D6C14327B37294734A8FB9862AA429E2E3848D24ACFA8DA8101A4EC240A",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.PreviewParameterObjectAsync(System.String,RoslynMcp.Core.Models.SymbolLocator,RoslynMcp.Core.Models.ParameterObjectPreviewRequest,System.Threading.CancellationToken)",
-    "Fingerprint": "94BAF2308293B95BC19051170A070A73ECEBD536AA09FBE1F926364402399172",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.PreviewParameterObjectAsync(System.String,RoslynMcp.Core.Models.SymbolLocator,RoslynMcp.Core.Models.ParameterObjectPreviewRequest,System.Threading.CancellationToken)",
-    "Fingerprint": "A4973F2C1B13081406E57C1203E1F6D94EC89646A90FC4AC1672820824E39996",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.PreviewParameterObjectAsync(System.String,RoslynMcp.Core.Models.SymbolLocator,RoslynMcp.Core.Models.ParameterObjectPreviewRequest,System.Threading.CancellationToken)",
-    "Fingerprint": "F6CDB147C4EE782DC62161AA36C8A3101D8519C563F41DEA2D3500BB91AB166A",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.RequireDtoCompilation(Microsoft.CodeAnalysis.Compilation,System.String)",
-    "Fingerprint": "1716CDC9883045EDDAEA5A7401EF39D6EC61D1C1E978EE341A2AA1042FCADCE0",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.ResolveDtoFilePath(Microsoft.CodeAnalysis.Project,System.Collections.Generic.IReadOnlyList{System.String},System.String)",
     "Fingerprint": "022F89DD33D6E6DE4FDA21FF84789FC29888F14C1D7D217948A4CA0A08637317",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.ResolveDtoLocation(Microsoft.CodeAnalysis.Project,RoslynMcp.Core.Models.ParameterObjectPreviewRequest,Microsoft.CodeAnalysis.IMethodSymbol)",
-    "Fingerprint": "C8EB0ADE78E8FFA0F3D11F0FAA8082ADC47BC94CF4AEE33C9CAFE40E02B6BA73",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.ResolveDtoProject(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.IMethodSymbol,RoslynMcp.Core.Models.ParameterObjectPreviewRequest)",
-    "Fingerprint": "7ED5A52D269B86D5EDEEDAD5B146B0E99F9F7D2D0C8E52FCD8F0E2404BE15954",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.RewriteGroupedParameterAttributeList(Microsoft.CodeAnalysis.CSharp.Syntax.AttributeListSyntax,Microsoft.CodeAnalysis.SemanticModel,RoslynMcp.Roslyn.Services.ParameterObjectService.GroupedParameterReferenceRewriter,System.Threading.CancellationToken)",
-    "Fingerprint": "3799FC59C936C20CC74C4DA3E85FAE1596C23651022916DF3446879FF392224E",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.SplitCallerSuppliedFolders(System.Collections.Generic.IReadOnlyList{System.String})",
-    "Fingerprint": "009D7FB0A6E9D55C0097751C2EE484980AA90769EE9EE44AC3664C39CC644C57",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.SplitCallerSuppliedFolders(System.Collections.Generic.IReadOnlyList{System.String})",
-    "Fingerprint": "C6C932409E8D5ADE68A5A152D77A666225FAEF5633320D100B7CF9CCD0261FD5",
     "Count": 1
   },
   {
@@ -1375,56 +1231,8 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.BuildFacadeInjectionMembers(System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Collections.Generic.IReadOnlyList{RoslynMcp.Roslyn.Services.SymbolRefactorService.ConstructorInjection})",
-    "Fingerprint": "1EA7D6003AC597BFBDD95B8A6C35A284EFE975D1C9FC866C8681A413F46C090C",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.BuildFacadeRoot(RoslynMcp.Roslyn.Services.SymbolRefactorService.SplitServiceContext,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition})",
-    "Fingerprint": "A337F9187D71C331FAE2FD2338AF712A4086EFE3A47AD9793CE2EE85BDF39209",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.CollectConstructorInjections(Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,System.String,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax})",
-    "Fingerprint": "0069E09C918DE07FBA8A408F5AFF3C5067F26FAA6F0EC11AD366FC1CA9C8CFA9",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.CollectConstructorInjections(Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,System.String,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax})",
-    "Fingerprint": "35F945D26C10A70EB88E5DFD484C1C72621B30F31B26BF68F615DE429ECE933F",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.CollectConstructorInjections(Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,System.String,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax})",
-    "Fingerprint": "F8B8408DFD65FFEE6FD4A8E28DA225397D0FDAD983A413A0C7D0792920EAA437",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.PreviewAsync(System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SymbolRefactorOperation},System.Threading.CancellationToken)",
     "Fingerprint": "16C0738EED6F74379EF5B9EDF00A396CAC49AEE34B605A0CCADCFFE8C0704FE3",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.PreviewAsync(System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SymbolRefactorOperation},System.Threading.CancellationToken)",
-    "Fingerprint": "5FA1CC7CCBBF5C066E8492866D69ECC6E04909C2577863917BDC1AF4314C0705",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.PreviewAsync(System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SymbolRefactorOperation},System.Threading.CancellationToken)",
-    "Fingerprint": "A81B3689843DD32B68D912A9A3C450CD0E82DAE9FBDCCF4FC678B38E3C0BB930",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.PreviewAsync(System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SymbolRefactorOperation},System.Threading.CancellationToken)",
-    "Fingerprint": "F88E77214C56E51ED790A7EBF04E0ABDB99D0265CEB5A6883E0FDB9F45190986",
     "Count": 1
   },
   {
@@ -1447,62 +1255,8 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.RefuseInjectionsNamingSourceMembers(Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Roslyn.Services.SymbolRefactorService.ConstructorInjection})",
-    "Fingerprint": "DA1FAEB0B445AC6624EA22D80610F027DB29088B1C5CED3DC748D50C368588F6",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.RefuseSourceMembersNamedLikeFacadeFields(Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition})",
-    "Fingerprint": "747D4B0798EB1315E22DE0C39841F720E5C056C4540214D65A89BF95EEB5F827",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "057EDC6CF31CAF193263A029C87DAE02FC4D187FBF1506E8405D767D63209966",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "05D1FCE5F5939042FAB1710F0AD303116EBF79D8A1CB11B3EE775B83E431BF11",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "4A63685B7A84BCCF59E747ADA8E56820E18A03425E1A9822B62488764CD509DD",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
     "Fingerprint": "62D50671640971871FBE142403DEF38898A2A207533E0E88F7662572F0DD04B4",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "746FDF2FCA043C53525F2CC86F9C26A427DD6CADF59D55078FFD52EC5D1345B7",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "AC2ECCFB3F491474F2DD460B9A1260FC48E3C2282F674C1CEECC3A78FF4B1DCC",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "E05A1CC741BA40A43FED6293BE9BBFF4DCC61244FF04E28B5864353FE88C0FC2",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/SymbolRefactorService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SymbolRefactorService.ResolveSplitServiceContextAsync(System.String,System.String,System.String,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Services.SplitServicePartition},System.Threading.CancellationToken)",
-    "Fingerprint": "EA58D2C199A21B510FE86DF7203DE1C0D9A6C75C221D4C88D2B0A0215BE4D8B6",
     "Count": 1
   },
   {
