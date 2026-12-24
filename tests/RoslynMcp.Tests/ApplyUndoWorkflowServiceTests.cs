@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -31,7 +32,9 @@ public sealed class ApplyUndoWorkflowServiceTests
         Limit: 50,
         HasMore: false,
         Diagnostics: Array.Empty<DiagnosticDto>(),
-        ElapsedMs: 0);
+        ElapsedMs: 0,
+        CompletedProjects: 1,
+        TotalProjects: 1);
 
     private static CompileCheckDto CheckWithError(DiagnosticDto error) => new(
         Success: false,
@@ -43,7 +46,9 @@ public sealed class ApplyUndoWorkflowServiceTests
         Limit: 50,
         HasMore: false,
         Diagnostics: new[] { error },
-        ElapsedMs: 0);
+        ElapsedMs: 0,
+        CompletedProjects: 1,
+        TotalProjects: 1);
 
     private static DiagnosticDto NewError() =>
         new("CS0103", "The name 'Nope' does not exist", "Error", "Compiler", "File.cs", new LocationDto("File.cs", 7, 5, 7, 9, null, null));
@@ -69,6 +74,45 @@ public sealed class ApplyUndoWorkflowServiceTests
         Assert.AreEqual("apply blew up", failed.Error);
         Assert.AreEqual(1, compile.Calls, "Only the pre-apply baseline check runs; there is no post-apply verify after an apply failure.");
         Assert.AreEqual(0, undo.RevertCalls, "A failed apply mutated nothing, so no revert is attempted.");
+    }
+
+    [TestMethod]
+    [DataRow(0, true, true, "apply_failed", 0, 0)]
+    [DataRow(1, true, true, "rolled_back", 1, 1)]
+    [DataRow(1, true, false, "rollback_failed", 1, 1)]
+    [DataRow(1, false, true, "applied_unverified", 1, 0)]
+    [DataRow(0, false, true, "applied_unverified", 1, 0)]
+    public async Task ApplyWithVerify_CompileNotEvaluated_NeverReportsApplied(
+        int unevaluatedCall,
+        bool rollbackOnError,
+        bool revertSucceeds,
+        string expectedStatus,
+        int expectedApplyCalls,
+        int expectedRevertCalls)
+    {
+        var unevaluated = CleanCheck() with { Success = false, CompletedProjects = 0 };
+        var compile = unevaluatedCall == 0
+            ? new FakeCompileCheck(unevaluated, unevaluated)
+            : new FakeCompileCheck(CleanCheck(), unevaluated);
+        var undo = new FakeUndo { RevertReturns = revertSucceeds };
+        var refactoring = new FakeRefactoring();
+
+        var json = await ApplyWithVerifyTool.ApplyWithVerify(
+            new PassThroughGate(),
+            Create(compile, undo, refactoring),
+            new FakePreviewStore("ws"),
+            previewToken: "tok",
+            rollbackOnError: rollbackOnError,
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        Assert.AreEqual(expectedStatus, root.GetProperty("status").GetString());
+        var message = root.GetProperty(expectedStatus == "apply_failed" ? "error" : "message").GetString()!;
+        StringAssert.Contains(message, "Verification could not run");
+        Assert.IsFalse(message.Contains("introduced new compile errors", StringComparison.Ordinal), message);
+        Assert.AreEqual(expectedApplyCalls, refactoring.ApplyCalls);
+        Assert.AreEqual(expectedRevertCalls, undo.RevertCalls);
     }
 
     [TestMethod]
@@ -291,9 +335,13 @@ public sealed class ApplyUndoWorkflowServiceTests
     private sealed class FakeRefactoring : IRefactoringService
     {
         public ApplyResultDto Result = new(true, new[] { "A.cs" }, null);
+        public int ApplyCalls;
 
         public Task<ApplyResultDto> ApplyRefactoringAsync(string previewToken, string toolName, CancellationToken ct)
-            => Task.FromResult(Result);
+        {
+            ApplyCalls++;
+            return Task.FromResult(Result);
+        }
 
         public Task<ApplyResultDto> ApplyRefactoringAsync(string previewToken, string toolName, bool force, CancellationToken ct)
             => Task.FromResult(Result);

@@ -509,7 +509,9 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
                 HasMore: false,
                 Diagnostics: Array.Empty<DiagnosticDto>(),
                 ElapsedMs: 0,
-                Cancelled: cancelled));
+                Cancelled: cancelled,
+                CompletedProjects: 1,
+                TotalProjects: 1));
         }
     }
 
@@ -553,7 +555,9 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
                 HasMore: page.Count < full.Count,
                 Diagnostics: page,
                 ElapsedMs: 0,
-                Cancelled: false));
+                Cancelled: false,
+                CompletedProjects: 1,
+                TotalProjects: 1));
         }
     }
 

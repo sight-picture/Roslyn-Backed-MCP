@@ -808,7 +808,10 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
                     return new DiagnosticFireConfirmation(true, null);
                 }
             }
-            return new DiagnosticFireConfirmation(false, null);
+            // No match means "does not fire" only when the owning project actually compiled.
+            return CompilationVerification.IsFullyEvaluated(result)
+                ? new DiagnosticFireConfirmation(false, null)
+                : new DiagnosticFireConfirmation(null, ConfirmationFailedReason);
         }
         catch (OperationCanceledException)
         {
