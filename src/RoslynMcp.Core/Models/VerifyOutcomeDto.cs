@@ -13,15 +13,18 @@ namespace RoslynMcp.Core.Models;
 /// <para>
 /// Status values:
 /// <list type="bullet">
-///   <item><c>skipped</c> — caller did not request verification (default path).</item>
-///   <item><c>clean</c> — verify ran and introduced no new errors.</item>
+///   <item><c>skipped</c> — verification did not run; <c>Message</c> says why (restore required,
+///     or a selected project has no compilation). With <c>autoRevertOnError=true</c> and an
+///     uncompilable baseline nothing was written; otherwise the edit is applied and unverified.
+///     A call without <c>verify</c> carries no outcome at all.</item>
+///   <item><c>clean</c> — verify compiled every selected project and found no new errors.</item>
 ///   <item><c>errors_introduced</c> — verify ran, new errors appeared, and the
 ///     caller did NOT request <c>autoRevertOnError</c>, so the workspace stays
 ///     in the errored state for inspection.</item>
-///   <item><c>reverted</c> — verify ran, new errors appeared, and
+///   <item><c>reverted</c> — new errors appeared, or the edited code could not be compiled, and
 ///     <c>autoRevertOnError=true</c> triggered a successful single-shot revert
 ///     via the existing <c>revert_last_apply</c> slot.</item>
-///   <item><c>revert_failed</c> — verify ran, new errors appeared, revert was
+///   <item><c>revert_failed</c> — a revert was due (new errors, or an uncompilable result) and was
 ///     attempted but the undo stack could not restore the pre-edit state. The
 ///     workspace is in an inconsistent state and requires manual inspection.</item>
 /// </list>

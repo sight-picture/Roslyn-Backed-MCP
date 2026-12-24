@@ -75,11 +75,11 @@ Always prefer `apply_with_verify` over the bare `*_apply` mirror:
 apply_with_verify(previewToken)
 ```
 
-`apply_with_verify` runs the apply, then immediately runs `compile_check`. If new compile errors appear (relative to the pre-apply baseline), it auto-reverts via `revert_last_apply`. The response carries `status: "applied" | "rolled_back" | "applied_with_errors"`.
+`apply_with_verify` runs the apply, then immediately runs `compile_check`. If new compile errors appear (relative to the pre-apply baseline), it auto-reverts via `revert_last_apply`. It also reverts when the result cannot be compiled, and refuses to apply when the baseline cannot. The response carries `status: "applied" | "rolled_back" | "rollback_failed" | "applied_with_errors" | "applied_unverified" | "apply_failed"`; anything but `"applied"` stops the loop.
 
 For previews stored in `IPreviewStore` (rename, extract, restructure, etc.), `apply_with_verify` works directly. For composite previews backed by `ICompositePreviewStore`, use `apply_composite` followed by an explicit `compile_check`.
 
-If the apply was rolled back, surface the introduced errors to the user and stop. Do not attempt a second apply without addressing the root cause.
+If the status is not `applied`, surface the introduced errors (or `message` / `error`) to the user and stop. Do not attempt a second apply without addressing the root cause.
 
 ## Stage 4 — Validate
 

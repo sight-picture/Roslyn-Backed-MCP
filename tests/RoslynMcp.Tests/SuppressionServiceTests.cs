@@ -574,6 +574,51 @@ public sealed class SuppressionServiceTests
     }
 
     [TestMethod]
+    public async Task VerifyPragmaSuppressesAsync_WhenNothingCompiled_DoesNotClaimTheDiagnosticDoesNotFire()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), "suppression-not-compiled-" + Guid.NewGuid().ToString("N") + ".cs");
+        await File.WriteAllTextAsync(
+            filePath,
+            """
+            class C
+            {
+                void M()
+                {
+                    #pragma warning disable CS0219
+                    int x = 1;
+                    #pragma warning restore CS0219
+                }
+            }
+            """,
+            CancellationToken.None).ConfigureAwait(false);
+
+        try
+        {
+            using var workspace = new AdhocWorkspace();
+            var compileCheck = new StubCompileCheckService
+            {
+                OnCheck = (_, _, _) => Task.FromResult(new CompileCheckDto(
+                    false, 0, 0, 0, 0, 0, 200, false, [], 0, CompletedProjects: 0, TotalProjects: 1))
+            };
+            var sut = new SuppressionService(
+                new StubEditorConfig(),
+                new StubEditService(),
+                new StubWorkspaceManager(true, workspace.CurrentSolution),
+                compileCheck);
+
+            var result = await sut.VerifyPragmaSuppressesAsync("ws", filePath, 6, "CS0219", CancellationToken.None)
+                .ConfigureAwait(false);
+
+            Assert.IsNull(result.DiagnosticFiresAtLine);
+            Assert.AreEqual("confirmation-failed", result.DiagnosticFiresAtLineUnavailableReason);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    [TestMethod]
     public async Task VerifyPragmaSuppressesAsync_WhenConfirmationServicesUnavailable_ReturnsBoundedConfirmationReason()
     {
         var filePath = Path.Combine(Path.GetTempPath(), "suppression-no-confirmation-services-" + Guid.NewGuid().ToString("N") + ".cs");
@@ -927,7 +972,8 @@ public sealed class SuppressionServiceTests
             CompileCheckOptions options,
             CancellationToken ct) =>
             OnCheck?.Invoke(workspaceId, options, ct)
-            ?? Task.FromResult(new CompileCheckDto(true, 0, 0, 0, 0, 0, options.Limit, false, [], 0));
+            ?? Task.FromResult(new CompileCheckDto(true, 0, 0, 0, 0, 0, options.Limit, false, [], 0,
+                CompletedProjects: 1, TotalProjects: 1));
     }
 
     private sealed class StubWorkspaceManager(bool containsWorkspace, Solution solution) : IWorkspaceManager

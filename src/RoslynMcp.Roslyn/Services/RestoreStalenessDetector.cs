@@ -250,13 +250,17 @@ internal class RestoreStalenessDetector
             return false;
         }
 
-        if (state.Expectations.Count == 0)
-        {
-            return false;
-        }
-
+        // A project with only implicit packages (netstandard2.0, for example) has no version
+        // expectation, but its restored assets can still name packages that were purged. Without
+        // expectations, missing or unusable assets are not evidence that a restore is needed.
+        var hasExpectations = state.Expectations.Count > 0;
         if (state.ExistingAssetsPath is null)
         {
+            if (!hasExpectations)
+            {
+                return false;
+            }
+
             logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
             return true;
         }
@@ -266,6 +270,11 @@ internal class RestoreStalenessDetector
             var assets = LoadAssetsPackageVersions(state.ExistingAssetsPath);
             if (assets is null)
             {
+                if (!hasExpectations)
+                {
+                    return false;
+                }
+
                 logger.LogDebug("restore-drift assets are missing or have an unsupported structure; restore is required.");
                 return true;
             }
@@ -293,9 +302,20 @@ internal class RestoreStalenessDetector
                     }
                 }
             }
+
+            if (assets.Value.HasPurgedPackage)
+            {
+                logger.LogDebug("restore-drift a restored package directory is missing; restore is required.");
+                return true;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
+            if (!hasExpectations)
+            {
+                return false;
+            }
+
             // Known package expectations cannot be verified against unusable assets. Preserve
             // the restore-required signal without retaining file content, paths, or exception text.
             logger.LogDebug("restore-drift assets could not be read ({FailureType}); restore is required.",
@@ -538,7 +558,7 @@ internal class RestoreStalenessDetector
         }
     }
 
-    private static (Dictionary<string, HashSet<string>> PackageVersions, Dictionary<string, HashSet<string>> CentralPackageVersions)? LoadAssetsPackageVersions(
+    private static (Dictionary<string, HashSet<string>> PackageVersions, Dictionary<string, HashSet<string>> CentralPackageVersions, bool HasPurgedPackage)? LoadAssetsPackageVersions(
         string assetsPath)
     {
 
@@ -615,7 +635,29 @@ internal class RestoreStalenessDetector
             }
         }
 
-        return (packageVersions, centralPackageVersions);
+        return (packageVersions, centralPackageVersions, HasPurgedPackage(document.RootElement));
+    }
+
+    /// <summary>
+    /// True when a restored package's directory is in none of the assets' package folders (the
+    /// SDK's NETSDK1064), for example after the packages cache was deleted. Assets that record no
+    /// package folder or no library path give nothing to verify.
+    /// </summary>
+    private static bool HasPurgedPackage(JsonElement root)
+    {
+        if (!root.TryGetProperty("packageFolders", out var folders) || folders.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var packageFolders = folders.EnumerateObject().Select(folder => folder.Name).ToList();
+        return packageFolders.Count > 0 && libraries.EnumerateObject().Any(library =>
+            library.Value.ValueKind == JsonValueKind.Object &&
+            library.Value.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+            type.ValueEquals("package") &&
+            library.Value.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+            !packageFolders.Exists(folder => Directory.Exists(Path.Combine(folder, path.GetString()!))));
     }
 
     /// <summary>
