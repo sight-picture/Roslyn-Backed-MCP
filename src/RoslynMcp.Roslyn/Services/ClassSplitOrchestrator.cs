@@ -53,6 +53,13 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
                 GuidanceMessage: "A file-local type or a type with a file-local ancestor cannot be split: its identity belongs to one physical file.");
         }
 
+        var namespaceHeader = NamespaceMemberClassifier.ReadContainingNamespaceHeader(typeDeclaration);
+        if (namespaceHeader.Unrepresentable)
+        {
+            return new RefactoringPreviewDto(string.Empty, description, [], null,
+                GuidanceMessage: NamespaceHeader.RefusalMessage);
+        }
+
         var selectedMembers = typeDeclaration.Members
             .Where(member => GetMemberName(member) is string name && memberNames.Contains(name, StringComparer.Ordinal))
             .ToArray();
@@ -104,9 +111,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
             partialNewType = partialNewType.WithTrailingTrivia(
                 partialNewType.GetTrailingTrivia().Add(SyntaxFactory.CarriageReturnLineFeed));
         }
-        var namespaceName = NamespaceMemberClassifier.GetContainingNamespaceName(typeDeclaration);
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(document.Project.ParseOptions);
-        var partialCompilationUnit = CreateCompilationUnit(root, partialNewType, namespaceName, receivingOptions);
+        var partialCompilationUnit = CreateCompilationUnit(
+            root, typeDeclaration, partialNewType, namespaceHeader, receivingOptions);
         var newFilePath = Path.Combine(Path.GetDirectoryName(filePath)!, newFileName);
         // A write destination outside the roots is refused before the preview store probes the disk.
         await _validatePath(workspaceId, newFilePath, ct).ConfigureAwait(false);
@@ -171,28 +178,54 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
             .WithLeadingTrivia(SyntaxFactory.CarriageReturnLineFeed));
     }
 
-    private static CompilationUnitSyntax CreateCompilationUnit(CompilationUnitSyntax sourceRoot, TypeDeclarationSyntax declaration,
-        string namespaceName, CSharpParseOptions receivingOptions)
+    private static CompilationUnitSyntax CreateCompilationUnit(CompilationUnitSyntax sourceRoot,
+        TypeDeclarationSyntax sourceType, TypeDeclarationSyntax declaration, NamespaceHeader header,
+        CSharpParseOptions receivingOptions)
     {
         // FORMAT-BUG-006 (dr-9-11-format-bug-006-duplicates-leading-trivia-into-b):
-        // The first `using` directive in the source carries the file-level license header in
-        // its leading trivia. Copying `sourceRoot.Usings` verbatim duplicates that header
+        // The first directive in the source carries the file-level license header in
+        // its leading trivia. Copying the source imports verbatim duplicates that header
         // into the new partial. Only that header is dropped; complete directive chains travel.
-        var (copiedUsings, usingsTail) = TriviaNormalizationHelper.CopyFileImports(sourceRoot);
-        var compilationUnit = SyntaxFactory.CompilationUnit().WithUsings(copiedUsings);
-        var nsDecl = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
+        var (externs, usings, importsTail) = TriviaNormalizationHelper.CopyFileImports(sourceRoot);
+        var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(usings);
+        BaseNamespaceDeclarationSyntax? nsDecl;
+        SyntaxTriviaList beforeMembers = default;
+        if (header.Text is null)
+        {
+            nsDecl = ReceivingNamespaceFactory.Create(header.Name, receivingOptions);
+            nsDecl = nsDecl?.WithNamespaceKeyword(
+                SyntaxFactory.Token(SyntaxKind.NamespaceKeyword).WithTrailingTrivia(SyntaxFactory.Space));
+        }
+        else
+        {
+            // The parsed tokens carry the directives, so none of them is rewritten.
+            (nsDecl, beforeMembers) = ReceivingNamespaceFactory.CreateConditional(
+                header, TriviaNormalizationHelper.GetSymbolDefinitions(sourceRoot), receivingOptions);
+        }
+
         if (nsDecl is null)
         {
             return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
                 SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
-                    TriviaNormalizationHelper.Prefix(declaration, usingsTail))));
+                    TriviaNormalizationHelper.Prefix(declaration, importsTail))));
         }
 
-        nsDecl = nsDecl
-            .WithNamespaceKeyword(
-                SyntaxFactory.Token(SyntaxKind.NamespaceKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-            .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(declaration));
-        if (nsDecl is NamespaceDeclarationSyntax blockNamespace)
+        var (scopedExterns, scopedTail) = TriviaNormalizationHelper.CopyNamespaceExterns(sourceType, sourceRoot);
+        declaration = TriviaNormalizationHelper.Prefix(declaration, scopedTail);
+        if (scopedExterns.Count > 0)
+        {
+            var newLine = SyntaxFactory.CarriageReturnLineFeed;
+            scopedExterns = scopedExterns.Replace(scopedExterns[0],
+                TriviaNormalizationHelper.Prefix(scopedExterns[0], [.. beforeMembers, newLine]));
+            nsDecl = nsDecl.WithExterns(scopedExterns);
+        }
+        else
+        {
+            declaration = TriviaNormalizationHelper.Prefix(declaration, beforeMembers);
+        }
+
+        nsDecl = nsDecl.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(declaration));
+        if (header.Text is null && nsDecl is NamespaceDeclarationSyntax blockNamespace)
         {
             var closingBrace = blockNamespace.CloseBraceToken;
             if (!declaration.GetTrailingTrivia().LastOrDefault().IsKind(SyntaxKind.EndOfLineTrivia))
@@ -205,6 +238,6 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         }
         return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
             SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
-                TriviaNormalizationHelper.Prefix(nsDecl, usingsTail))));
+                TriviaNormalizationHelper.Prefix(nsDecl, importsTail))));
     }
 }

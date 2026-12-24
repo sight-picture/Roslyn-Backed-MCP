@@ -21,3 +21,5 @@
 ## Notes
 
 Operator decision 2026-11-20: corrections are minor. Unparked. Qualify this row against the amended docs/release-policy.md (row release-policy-correction-rule-adr) with before/after wire evidence: same response shape and error categories with an incorrect result made correct ships in 5.x as Fixed; a changed shape, category or published message text re-parks the row as major-only with the evidence quoted.
+
+2026-12-24: the same first-simple-name selection is at src/RoslynMcp.Roslyn/Services/InterfaceExtractionService.cs:189 and src/RoslynMcp.Roslyn/Services/ExtractAndWireOrchestrator.cs:146, so Foo and Foo<T> in one file cannot be told apart. By reading, not reproduced.

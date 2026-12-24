@@ -100,7 +100,8 @@ internal static class ExtractMethodSafety
     /// <summary>
     /// Whether a by-value copy of <paramref name="variable"/> can behave differently from the variable itself. A closure
     /// shares its storage: one created by the moved statements keeps the copy, and one that can run while they execute
-    /// reads or writes the original instead of it. Without either, data flow returns the writes it reports; one it
+    /// reads or writes the original instead of it. So does a reference or pointer to it that outlives the expression
+    /// taking it (<see cref="AliasesStorage"/>). Without any of these, data flow returns the writes it reports; one it
     /// does not report (through a type-parameter value or a struct member path) mutates the copy in place.
     /// </summary>
     public static bool CopyCanDiverge(
@@ -116,6 +117,13 @@ internal static class ExtractMethodSafety
         var hasGoto = member.DescendantNodes().OfType<GotoStatementSyntax>().Any();
         var sharingLoops = ancestors.Where(node => SharesAcrossIterations(node, declaration)).ToList();
 
+        // A closure or alias created at or past this position does not exist yet while the selection runs. A goto, or a
+        // selection that is itself inside a closure, can run the selection after any position in the member.
+        var horizon = hasGoto || ancestors.Any(node => IsFunction(node) && !node.Span.Contains(declaration.Span))
+            ? member.Span.End
+            : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
+        if (uses.Any(use => use.Name.SpanStart < horizon && AliasesStorage(use.Name, model, ct))) return true;
+
         if (uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
         {
             // A write ahead of the selection finished before the copy was taken, unless control can come back to it.
@@ -125,11 +133,6 @@ internal static class ExtractMethodSafety
                 || uses.Any(use => use.Writes && (canRunAgain || use.Name.Span.End > moved[0].SpanStart));
         }
 
-        // A closure created at or past this position does not exist yet while the selection runs. A goto, or a
-        // selection that is itself inside a closure, can run the selection after any position in the member.
-        var horizon = hasGoto || ancestors.Any(node => IsFunction(node) && !node.Span.Contains(declaration.Span))
-            ? member.Span.End
-            : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
         var running = uses
             .Where(use => use.Function is { } function
                 && CanRunDuringSelection(model, member, moved, function, horizon, [], ct))
@@ -152,6 +155,140 @@ internal static class ExtractMethodSafety
                 && unreported.Any(use =>
                     use.TypeParameterCall is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
     }
+
+    /// <summary>
+    /// Whether <paramref name="variable"/> can change, or be changed, other than by the code that names it: it is itself
+    /// a reference, a reference or pointer to its storage is kept somewhere in <paramref name="member"/>, or a closure
+    /// writes it. A primary constructor parameter is shared by the whole type, so any write to it counts.
+    /// </summary>
+    internal static bool SharesStorage(
+        SemanticModel model, MemberDeclarationSyntax member, ISymbol variable, CancellationToken ct)
+    {
+        if (variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None })
+            return true;
+
+        // `value` and an accessor's indexer parameters have no declaration syntax: the member declares them.
+        var declaration = variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) ?? member;
+        if (declaration is ParameterSyntax { Parent.Parent: TypeDeclarationSyntax })
+        {
+            return variable.ContainingType.DeclaringSyntaxReferences
+                .Select(reference => (TypeDeclarationSyntax)reference.GetSyntax(ct))
+                .Any(part => UsesOf(model.Compilation.GetSemanticModel(part.SyntaxTree), part, [], variable, declaration, ct)
+                    .Any(use => use.Writes
+                        || AliasesStorage(use.Name, model.Compilation.GetSemanticModel(part.SyntaxTree), ct)));
+        }
+
+        return UsesOf(model, member, [], variable, declaration, ct)
+            .Any(use => (use.Function is not null && use.Writes) || AliasesStorage(use.Name, model, ct));
+    }
+
+    /// <summary>
+    /// Whether this use hands out a reference or pointer to the variable's storage that can outlive the expression,
+    /// following the parts stored inside the variable: fields, inline-array elements and fixed buffers, whether or not
+    /// the type is readonly (the variable can still be replaced as a whole).
+    /// </summary>
+    private static bool AliasesStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        while (true)
+        {
+            expression = SharedExpressionUseSite.OutermostSameVariable(expression);
+            if (TakesReference(expression, model, ct)) return true;
+            var type = model.GetTypeInfo(expression, ct).Type;
+            if (type is null || type.IsReferenceType) return false;
+
+            switch (expression.Parent)
+            {
+                case MemberAccessExpressionSyntax access when access.Expression == expression:
+                    var member = model.GetSymbolInfo(access, ct).Symbol;
+                    // Such a member may return a reference into the value it is called on.
+                    if (IsUnscopedRef(member)) return true;
+                    if (member is not IFieldSymbol) return false;
+                    expression = access;
+                    break;
+                case ElementAccessExpressionSyntax element when element.Expression == expression
+                    && (IsInlineArray(type)
+                        || model.GetSymbolInfo(element.Expression, ct).Symbol is IFieldSymbol { IsFixedSizeBuffer: true }):
+                    expression = element;
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    // Whether the syntax around `expression` keeps a reference to what it denotes.
+    private static bool TakesReference(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        // An inline array turns into a span over itself by conversion, by slicing, or for a `foreach (ref …)`.
+        if (model.GetTypeInfo(expression, ct) is { Type: { } type } info && IsInlineArray(type)
+            && (info.ConvertedType?.IsRefLikeType == true
+                || expression.Parent is ForEachStatementSyntax { Type: RefTypeSyntax }
+                || (expression.Parent is ElementAccessExpressionSyntax slice
+                    && model.GetTypeInfo(slice, ct).Type?.IsRefLikeType == true)))
+        {
+            return true;
+        }
+
+        // A user-defined conversion can take its operand by `in`.
+        if (model.GetConversion(expression, ct) is { IsUserDefined: true, MethodSymbol: { Parameters: [var operand] } conversion }
+            && Retains(conversion, operand))
+        {
+            return true;
+        }
+
+        return expression.Parent switch
+        {
+            RefExpressionSyntax or MakeRefExpressionSyntax => true,
+            PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.AddressOfExpression) => true,
+            ArgumentSyntax argument => model.GetOperation(argument, ct) is IArgumentOperation
+            {
+                Parameter: { } parameter,
+            } operation && Retains(operation.Parent switch
+            {
+                IInvocationOperation invocation => invocation.TargetMethod,
+                IObjectCreationOperation creation => creation.Constructor,
+                IPropertyReferenceOperation property => property.Property.GetMethod,
+                _ => null,
+            }, parameter),
+            CastExpressionSyntax cast when model.GetSymbolInfo(cast, ct).Symbol
+                is IMethodSymbol { Parameters: [var input] } method => Retains(method, input),
+            MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax call } access
+                when access.Expression == expression
+                    && model.GetSymbolInfo(call, ct).Symbol is IMethodSymbol { ReducedFrom: { } extension } =>
+                Retains(extension, extension.Parameters[0]),
+            _ => false,
+        };
+    }
+
+    // Whether the callee can keep the reference it gets through `parameter`. An unknown callee counts.
+    private static bool Retains(IMethodSymbol? method, IParameterSymbol parameter)
+    {
+        // An `out` parameter is implicitly scoped, so it cannot be kept. A declared `scoped ref` still counts:
+        // `MemoryMarshal.CreateSpan` declares one and returns a span over it.
+        if (parameter.RefKind == RefKind.None
+            || (parameter.RefKind == RefKind.Out && parameter.ScopedKind == ScopedKind.ScopedRef))
+        {
+            return false;
+        }
+
+        return method is null
+            || method.ReturnsByRef || method.ReturnsByRefReadonly
+            || method.ReturnType.IsRefLikeType || method.ReturnType.TypeKind == TypeKind.Pointer
+            || (!method.IsStatic && method.ContainingType.IsRefLikeType)
+            || method.Parameters.Any(other =>
+                other.RefKind is RefKind.Ref or RefKind.Out && other.Type.IsRefLikeType);
+    }
+
+    private static bool IsUnscopedRef(ISymbol? member)
+    {
+        static bool Marked(ISymbol? symbol) => symbol?.GetAttributes()
+            .Any(attribute => attribute.AttributeClass?.Name == "UnscopedRefAttribute") == true;
+
+        return Marked(member) || (member is IPropertySymbol property && Marked(property.GetMethod));
+    }
+
+    private static bool IsInlineArray(ITypeSymbol type) =>
+        type.GetAttributes().Any(attribute => attribute.AttributeClass?.Name == "InlineArrayAttribute");
 
     /// <summary>
     /// Whether the closure <paramref name="function"/> can exist or run while the moved statements execute. A lambda or

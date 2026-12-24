@@ -75,9 +75,9 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string workspaceId, IReadOnlyList<SymbolRefactorOperation> operations, CancellationToken ct)
     {
         if (operations is null || operations.Count == 0)
-            throw new InvalidOperationException("symbol_refactor_preview requires at least one operation.");
+            throw new PublicInvalidOperationException("symbol_refactor_preview requires at least one operation.");
         if (operations.Count > MaxOperations)
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"symbol_refactor_preview accepts at most {MaxOperations} operations per call.");
 
         var touchedPaths = new HashSet<string>(FileSystemPath.Comparer);
@@ -106,10 +106,10 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 accumulator = await CompositeSolutionMutationPlanner.PropagateLinkedEditsAsync(accumulator, nextSolution, stepPaths, ct)
                     .ConfigureAwait(false);
             }
-            catch (PublicArgumentException ex)
+            catch (Exception ex) when (ex is IPublicMessageException refusal)
             {
                 throw new PublicInvalidOperationException(
-                    $"symbol_refactor_preview operation #{i + 1} failed: {ex.PublicMessage}", ex);
+                    $"symbol_refactor_preview operation #{i + 1} failed: {refusal.PublicMessage}", ex);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -120,7 +120,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
         if (touchedPaths.Count > MaxFilesAffected)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"symbol_refactor_preview exceeded the {MaxFilesAffected}-file diff cap. Split the operation list.");
         }
 
@@ -276,10 +276,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<FieldDeclarationSyntax> FieldDeclarations,
         IReadOnlyDictionary<string, SplitServicePartition> MemberToPartition,
         IReadOnlyDictionary<string, ConstructorInjection> ConstructorInjections,
-        string NamespaceName,
+        NamespaceHeader Namespace,
         string SourceDirectory,
+        SyntaxList<ExternAliasDirectiveSyntax> Externs,
         SyntaxList<UsingDirectiveSyntax> Usings,
-        IReadOnlyList<SyntaxTrivia> UsingsTail);
+        IReadOnlyList<SyntaxTrivia> ImportsTail);
 
     /// <summary>
     /// One <c>field = parameter</c> copy from the source type's constructor. The generated facade
@@ -305,12 +306,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var document = SymbolResolver.FindDocument(solution, sourceFilePath)
-            ?? throw new InvalidOperationException($"Document not found: {sourceFilePath}");
+            ?? throw new PublicInvalidOperationException(
+                "Document not found in the workspace: check sourceFilePath, or call workspace_reload if the file is new.");
         var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
-            ?? throw new InvalidOperationException("Source document must be a C# compilation unit.");
+            ?? throw new PublicInvalidOperationException("Source document must be a C# compilation unit.");
         var typeDeclaration = root.DescendantNodes().OfType<TypeDeclarationSyntax>()
             .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, sourceType, StringComparison.Ordinal))
-            ?? throw new InvalidOperationException($"Type '{sourceType}' was not found in '{sourceFilePath}'.");
+            ?? throw new PublicInvalidOperationException("The type named by sourceType was not found in the source file.");
 
         // Validate every requested member exists and is a method (facade forwarding supports
         // methods cleanly; we keep the first version intentionally method-only to avoid writing
@@ -334,20 +336,24 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             }
         }
 
-        var missingMembers = memberToPartition.Keys
-            .Where(name => !methodDeclarations.Any(method => string.Equals(method.Identifier.ValueText, name, StringComparison.Ordinal)))
+        var methodNames = methodDeclarations.Select(method => method.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        var missingMembers = partitions
+            .SelectMany((partition, partitionIndex) => partition.MemberNames.Select(
+                (name, memberIndex) => (Name: name, Position: $"partitions[{partitionIndex}].memberNames[{memberIndex}]")))
+            .Where(member => !methodNames.Contains(member.Name))
+            .Select(member => member.Position)
             .ToArray();
         if (missingMembers.Length > 0)
         {
-            throw new InvalidOperationException(
-                $"Method(s) not found on '{sourceType}': {string.Join(", ", missingMembers)}");
+            throw new PublicInvalidOperationException(
+                $"Method(s) not found on '{sourceType}': {string.Join(", ", missingMembers)}.");
         }
 
         // Another part of a partial type may declare constructors and members this declaration
         // cannot see, so the facade would end up with two constructors or clashing members.
         if (typeDeclaration.Modifiers.Any(token => token.IsKind(SyntaxKind.PartialKeyword)))
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"'{sourceType}' is a partial type, which split_service_with_di_preview does not support: another part may declare " +
                 "constructors or members the facade would duplicate. Merge the parts into one declaration, then split.");
         }
@@ -357,7 +363,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         // carried over faithfully, so refuse instead of emitting a facade that fails CS8862/CS7036.
         if (typeDeclaration.ParameterList is not null)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"'{sourceType}' declares a primary constructor, which split_service_with_di_preview does not support. " +
                 "Convert it to a regular constructor, then split.");
         }
@@ -367,9 +373,9 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 (initializer.IsKind(SyntaxKind.ThisConstructorInitializer) || initializer.ArgumentList.Arguments.Count > 0));
         if (chainedConstructor is not null)
         {
-            throw new InvalidOperationException(
-                $"A constructor of '{sourceType}' chains to '{chainedConstructor.Initializer}', which split_service_with_di_preview " +
-                "cannot carry onto the facade constructor. Remove the chained initializer, then split.");
+            throw new PublicInvalidOperationException(
+                $"A constructor of '{sourceType}' chains to '{chainedConstructor.Initializer!.ThisOrBaseKeyword.ValueText}(...)', which " +
+                "split_service_with_di_preview cannot carry onto the facade constructor. Remove the chained initializer, then split.");
         }
 
         RefuseSourceMembersNamedLikeFacadeFields(typeDeclaration, sourceType, partitions);
@@ -379,7 +385,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var sourceDirectory = Path.GetDirectoryName(sourceFilePath)
             ?? throw new InvalidOperationException($"Source file '{sourceFilePath}' must have a parent directory.");
 
-        var (usings, usingsTail) = TriviaNormalizationHelper.CopyFileImports(root);
+        var namespaceHeader = NamespaceMemberClassifier.ReadContainingNamespaceHeader(typeDeclaration);
+        if (namespaceHeader.Unrepresentable)
+        {
+            throw new PublicInvalidOperationException(NamespaceHeader.RefusalMessage);
+        }
+
+        var (externs, usings, importsTail) = TriviaNormalizationHelper.CopyFileImports(root);
 
         return new SplitServiceContext(
             document,
@@ -389,10 +401,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             fieldDeclarations,
             memberToPartition,
             constructorInjections,
-            NamespaceMemberClassifier.GetContainingNamespaceName(typeDeclaration),
+            namespaceHeader,
             sourceDirectory,
+            externs,
             usings,
-            usingsTail);
+            importsTail);
     }
 
     // 1) Create partition files. Each partition file emits the requested methods PLUS any
@@ -432,8 +445,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             RefuseInjectionsNamingSourceMembers(context.TypeDeclaration, partition.TypeName, partitionInjections);
 
             var partitionContent = BuildPartitionFile(
-                context.NamespaceName, partition.TypeName, referencedFields, partitionInjections, partitionMethods, context.Usings,
-                context.Root, context.UsingsTail, receivingOptions);
+                context, partition.TypeName, referencedFields, partitionInjections, partitionMethods, receivingOptions);
             edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
     }
@@ -697,8 +709,20 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 continue;
             }
 
+            // A qualified name can only spell the loaded configuration's namespace.
+            if (context.Namespace.Text is not null && rewritable.Any(match =>
+                    PartitionQualifier(context.Namespace.Name, match.Model, match.Statement!.SpanStart, ct).Length > 0))
+            {
+                warnings.Add(
+                    $"'{sourceType}' registration(s) at '{displayPath}':{string.Join(",", rewritable.Select(match => match.Line))} were not rewritten: " +
+                    "the partitions' namespace is conditional, so one qualified name cannot serve every configuration. " +
+                    "Wire the partition registrations manually.");
+                continue;
+            }
+
             rewritten.AddRange(rewritable);
-            var updatedContent = InsertPartitionRegistrations(baseContent, rewritable, context.NamespaceName, partitions, ct);
+            var updatedContent = InsertPartitionRegistrations(
+                baseContent, rewritable, context.Namespace.Name, partitions, ct);
             StageEdit(edits, displayPath, originalContent, updatedContent);
             staged = true;
         }
@@ -950,14 +974,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     private static string BuildPartitionFile(
-        string namespaceName,
+        SplitServiceContext context,
         string partitionTypeName,
         IReadOnlyList<FieldDeclarationSyntax> referencedFields,
         IReadOnlyList<ConstructorInjection> partitionInjections,
         IReadOnlyList<MethodDeclarationSyntax> methods,
-        SyntaxList<UsingDirectiveSyntax> usings,
-        CompilationUnitSyntax sourceRoot,
-        IReadOnlyList<SyntaxTrivia> usingsTail,
         CSharpParseOptions receivingOptions)
     {
         // split-service-with-di-broken-output: assemble fields + (optional) ctor + methods so the
@@ -980,11 +1001,16 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword)))
             .WithMembers(SyntaxFactory.List(partitionMembers));
 
-        var compilationUnit = SyntaxFactory.CompilationUnit().WithUsings(usings);
-        compilationUnit = WrapInNamespace(compilationUnit, namespaceName, classDecl, receivingOptions);
+        var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(context.Externs).WithUsings(context.Usings);
+        var (scopedExterns, scopedTail) = TriviaNormalizationHelper.CopyNamespaceExterns(context.TypeDeclaration, context.Root);
+        compilationUnit = WrapInNamespace(compilationUnit, context.Namespace.Name, scopedExterns,
+            TriviaNormalizationHelper.Prefix(classDecl, scopedTail), receivingOptions);
         var wrapped = compilationUnit.Members[0];
-        compilationUnit = compilationUnit.ReplaceNode(wrapped, TriviaNormalizationHelper.Prefix(wrapped, usingsTail));
-        return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.NormalizeWhitespace())
+        compilationUnit = compilationUnit.ReplaceNode(
+            wrapped, TriviaNormalizationHelper.Prefix(wrapped, context.ImportsTail)).NormalizeWhitespace();
+        if (context.Namespace.Text is not null)
+            compilationUnit = UseConditionalHeader(compilationUnit, context, receivingOptions);
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(context.Root, compilationUnit)
             .ToFullString() + Environment.NewLine;
     }
 
@@ -1117,7 +1143,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 fieldOwners.TryGetValue(entry.Name, out var owners) && owners.Count > 1);
         if (duplicatedState.Name is not null)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"Field '{duplicatedState.Name}' would be copied into {string.Join(" and ", fieldOwners[duplicatedState.Name].Order(StringComparer.Ordinal))}; " +
                 "it is mutable or has an initializer, so each copy would hold separate state. " +
                 "Move every member that uses it into the same partition, or make it a readonly field assigned from a constructor parameter.");
@@ -1183,7 +1209,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .ToArray();
         if (instanceConstructors.Length > 1)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"'{sourceType}' declares {instanceConstructors.Length} instance constructors; split_service_with_di_preview " +
                 "generates a single facade constructor and cannot preserve an overload set. Reduce it to one constructor, then split.");
         }
@@ -1198,12 +1224,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .SelectMany(field => field.Declaration.Variables)
             .ToDictionary(declarator => declarator.Identifier.ValueText, StringComparer.Ordinal);
         var parameters = ctor.ParameterList.Parameters;
-        IEnumerable<ExpressionSyntax?> expressions = ctor.ExpressionBody is { } arrow
-            ? [arrow.Expression]
-            : (ctor.Body?.Statements ?? default).Select(statement => (statement as ExpressionStatementSyntax)?.Expression);
+        IEnumerable<(SyntaxNode Node, ExpressionSyntax? Expression)> statements = ctor.ExpressionBody is { } arrow
+            ? [(arrow.Expression, arrow.Expression)]
+            : (ctor.Body?.Statements ?? default).Select(
+                statement => ((SyntaxNode)statement, (statement as ExpressionStatementSyntax)?.Expression));
 
         var statementIndex = 0;
-        foreach (var expression in expressions)
+        foreach (var (node, expression) in statements)
         {
             var parameterIndex = -1;
             var target = expression is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } assignment &&
@@ -1220,8 +1247,10 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                     : null;
             if (target is null || !declarators.TryGetValue(target, out var declarator) || injections.ContainsKey(target))
             {
-                throw new InvalidOperationException(
-                    $"A constructor of '{sourceType}' does more than copy parameters into fields ('{expression?.ToString() ?? "non-expression statement"}'); " +
+                var location = node.GetLocation().GetLineSpan();
+                throw new PublicInvalidOperationException(
+                    $"A constructor of '{sourceType}' does more than copy parameters into fields (statement {statementIndex + 1} at " +
+                    $"{Path.GetFileName(location.Path)}:{location.StartLinePosition.Line + 1}); " +
                     "split_service_with_di_preview replaces it with a generated facade constructor and cannot carry that logic. " +
                     "Reduce the constructor to one assignment per field from a parameter, then split.");
             }
@@ -1231,7 +1260,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             // depending on construction order, so refuse it.
             if (declarator.Initializer is not null)
             {
-                throw new InvalidOperationException(
+                throw new PublicInvalidOperationException(
                     $"A constructor of '{sourceType}' assigns field '{target}', which also has an initializer; " +
                     "the generated constructors cannot reproduce an initializer overridden by the constructor. " +
                     "Remove the initializer or the constructor assignment, then split.");
@@ -1301,7 +1330,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var fieldName = FacadePartitionFieldName(partition.TypeName);
             if (sourceMemberNames.Contains(fieldName))
             {
-                throw new InvalidOperationException(
+                throw new PublicInvalidOperationException(
                     $"'{sourceType}' already declares a member named '{fieldName}', which the facade would also declare to hold partition " +
                     $"'{partition.TypeName}' (CS0102). Rename that member or the partition type, then split.");
             }
@@ -1347,8 +1376,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 .FirstOrDefault(name => name != parameterName && sourceMemberNames.Contains(name));
             if (sourceMember is not null)
             {
-                throw new InvalidOperationException(
-                    $"The constructor copy into '{injection.FieldName}' ('{injection.Parameter} => {injection.Value}') names " +
+                throw new PublicInvalidOperationException(
+                    $"The constructor copy into '{injection.FieldName}' names " +
                     $"'{sourceMember}', a member of the source type that partition '{partitionTypeName}' would not contain. " +
                     "Inline or move that value out of the source type, then split.");
             }
@@ -1426,7 +1455,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .FirstOrDefault(parameter => partitionParameterNames.Contains(parameter.Identifier.ValueText));
         if (collision is not null)
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"Facade constructor parameter '{collision.Identifier.ValueText}' would be declared twice: a retained field and a " +
                 "partition map to the same name. Rename the partition type or the field, then split.");
         }
@@ -1482,6 +1511,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static CompilationUnitSyntax WrapInNamespace(
         CompilationUnitSyntax compilationUnit,
         string namespaceName,
+        SyntaxList<ExternAliasDirectiveSyntax> externs,
         MemberDeclarationSyntax member,
         CSharpParseOptions receivingOptions)
     {
@@ -1491,8 +1521,33 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             return compilationUnit.WithMembers(SyntaxFactory.SingletonList(member));
         }
 
-        var nsDecl = namespaceDeclaration.WithMembers(SyntaxFactory.SingletonList(member));
+        var nsDecl = namespaceDeclaration.WithExterns(externs).WithMembers(SyntaxFactory.SingletonList(member));
         return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(nsDecl));
+    }
+
+    /// <summary>
+    /// Replaces the normalized loaded-configuration namespace header with the source's conditional
+    /// one. It comes after normalization because the parsed directive lines must stay as written.
+    /// </summary>
+    private static CompilationUnitSyntax UseConditionalHeader(
+        CompilationUnitSyntax compilationUnit, SplitServiceContext context, CSharpParseOptions receivingOptions)
+    {
+        var (conditional, beforeMembers) = ReceivingNamespaceFactory.CreateConditional(
+            context.Namespace, TriviaNormalizationHelper.GetSymbolDefinitions(context.Root), receivingOptions);
+        var normalized = compilationUnit.Members.Single();
+        // A header in the global namespace of this configuration has no namespace node to replace.
+        var scope = normalized as BaseNamespaceDeclarationSyntax
+            ?? throw InvalidOperationErrors.Internal("A conditional namespace needs a normalized namespace to replace.");
+        var externs = scope.Externs;
+        var members = scope.Members;
+        if (externs.Count > 0)
+            externs = externs.Replace(externs[0], TriviaNormalizationHelper.Prefix(externs[0], beforeMembers));
+        else
+            members = members.Replace(members[0], TriviaNormalizationHelper.Prefix(members[0], beforeMembers));
+        return compilationUnit.ReplaceNode(scope, TriviaNormalizationHelper
+            .Prefix(conditional, scope.GetLeadingTrivia())
+            .WithExterns(externs)
+            .WithMembers(members));
     }
 
     private static string LowerFirst(string value)

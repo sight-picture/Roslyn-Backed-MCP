@@ -14,25 +14,93 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal static class TriviaNormalizationHelper
 {
     /// <summary>
-    /// A file's usings for a new document that shares its namespace header: complete directive
-    /// chains only, without the file header above the first directive. <c>Tail</c> is the trivia
-    /// that closes (or follows) those usings and belongs before the next emitted token.
+    /// A file's extern aliases and usings for a new document that shares its namespace header:
+    /// complete directive chains only, without the file header above the first directive.
+    /// <c>Tail</c> is the trivia that closes (or follows) those imports and belongs before the next
+    /// emitted token.
     /// </summary>
-    public static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail) CopyFileImports(
-        CompilationUnitSyntax root)
+    public static (SyntaxList<ExternAliasDirectiveSyntax> Externs, SyntaxList<UsingDirectiveSyntax> Usings,
+        IReadOnlyList<SyntaxTrivia> Tail) CopyFileImports(CompilationUnitSyntax root)
     {
         // Directive chains are read on the original nodes, before anything is stripped from them.
-        var (copied, tail) = CopyWithCompleteDirectives(root.Usings, GetTriviaAfterImports(root));
-        var usings = SyntaxFactory.List(copied);
-        if (usings.Count > 0)
+        var (copied, tail) = CopyWithCompleteDirectives(
+            root.Externs.Cast<SyntaxNode>().Concat(root.Usings), GetTriviaAfterImports(root));
+        var imports = copied.ToArray();
+        if (imports.Length > 0)
         {
-            var leading = usings[0].GetLeadingTrivia();
-            usings = usings.Replace(usings[0], usings[0].WithLeadingTrivia(
-                leading.Skip(MovedDeclarationFileWriter.GetPrelude(leading).Count)));
+            var leading = imports[0].GetLeadingTrivia();
+            imports[0] = imports[0].WithLeadingTrivia(
+                leading.Skip(MovedDeclarationFileWriter.GetPrelude(leading).Count));
         }
 
-        return (usings, tail);
+        return (SyntaxFactory.List(imports.OfType<ExternAliasDirectiveSyntax>()),
+            SyntaxFactory.List(imports.OfType<UsingDirectiveSyntax>()), tail);
     }
+
+    /// <summary>
+    /// The extern aliases of every namespace around <paramref name="declaration"/>, for a new document
+    /// that declares those namespaces as one. A name is emitted once: the nearest scope wins, and a
+    /// name the file itself declares is left to the file level, where the usings can see it too.
+    /// <c>Tail</c> holds the directive trivia that follows the last emitted alias.
+    /// </summary>
+    public static (SyntaxList<ExternAliasDirectiveSyntax> Externs, IReadOnlyList<SyntaxTrivia> Tail)
+        CopyNamespaceExterns(SyntaxNode declaration, CompilationUnitSyntax root)
+    {
+        var scopes = declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().ToArray(); // Nearest first.
+        var fileNames = root.Externs.Select(directive => directive.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        var winners = scopes.SelectMany(scope => scope.Externs)
+            .Where(directive => !fileNames.Contains(directive.Identifier.ValueText))
+            .DistinctBy(directive => directive.Identifier.ValueText, StringComparer.Ordinal)
+            .Select(directive => directive.SpanStart)
+            .ToHashSet();
+
+        var externs = new List<ExternAliasDirectiveSyntax>();
+        var pending = new List<SyntaxTrivia>();
+        foreach (var scope in scopes.Reverse().Where(scope => scope.Externs.Count > 0))
+        {
+            var (copied, tail) = CopyWithCompleteDirectives(
+                scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings), GetTriviaAfterImports(scope));
+            var depth = 0;
+            for (var index = 0; index < scope.Externs.Count; index++)
+            {
+                var copy = (ExternAliasDirectiveSyntax)copied[index];
+                var leading = copy.GetLeadingTrivia();
+                depth += leading.Sum(DirectiveDepthChange);
+                if (winners.Contains(scope.Externs[index].SpanStart))
+                {
+                    externs.Add(Prefix(copy, pending));
+                    pending = [];
+                }
+                else
+                {
+                    pending.AddRange(leading.Where(IsDirectiveOrDisabledText));
+                }
+            }
+
+            // The usings are not emitted: a chain opened among the aliases is closed by trivia on them.
+            var following = copied.Skip(scope.Externs.Count).SelectMany(node => node.GetLeadingTrivia()).Concat(tail);
+            foreach (var trivia in following)
+            {
+                if (depth <= 0)
+                    break;
+                if (IsDirectiveOrDisabledText(trivia))
+                    pending.Add(trivia);
+                depth += DirectiveDepthChange(trivia);
+            }
+        }
+
+        return (SyntaxFactory.List(externs), pending);
+    }
+
+    private static int DirectiveDepthChange(SyntaxTrivia trivia) => trivia.Kind() switch
+    {
+        SyntaxKind.IfDirectiveTrivia or SyntaxKind.RegionDirectiveTrivia => 1,
+        SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.EndRegionDirectiveTrivia => -1,
+        _ => 0
+    };
+
+    private static bool IsDirectiveOrDisabledText(SyntaxTrivia trivia) =>
+        IsBlockDirective(trivia) || trivia.IsKind(SyntaxKind.DisabledTextTrivia);
 
     /// <summary>
     /// The trivia on the first token after a scope's imports. A directive chain around the last
@@ -149,7 +217,7 @@ internal static class TriviaNormalizationHelper
     /// The definitions in a file's header, each inside the conditionals that enclose it, so that one
     /// which holds only under some configuration still does. Empty when the file defines nothing.
     /// </summary>
-    private static string GetSymbolDefinitions(CompilationUnitSyntax source)
+    internal static string GetSymbolDefinitions(CompilationUnitSyntax source)
     {
         var open = new Stack<(string Text, bool Defines)>();
         open.Push((string.Empty, false));
