@@ -1062,7 +1062,14 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("var s = new T();", "s.Bump();", "return s.Get();", 1)]
     [DataRow("var s = new T();", "s?.Bump();", "return s.Get();", 1)]
     [DataRow("var s = new T(); for (var i = 0; i < 2; i++) {", "s.Bump(); _seen = s.Get();", "} return _seen;", 2)]
+    // Other writes data flow does not report: a member, `?.` or `!` write through a type parameter, a struct event.
+    [DataRow("var s = new T();", "s.P = 3;", "return s.Get();", 3)]
+    [DataRow("var s = new T();", "s?.P = 3;", "return s.Get();", 3)]
+    [DataRow("var s = new T();", "s!.P = 3;", "return s.Get();", 3)]
+    [DataRow("var s = new Counter();", "s.Changed += () => { };", "return s.HasHandler() ? 1 : 0;", 1)]
     // Copies that cannot differ keep extracting.
+    // A span element lives outside the span, so this `foreach` variable never has to be passed by reference.
+    [DataRow("foreach (var span in new Spans()) {", "span[0] = 3;", "_seen += span[0]; } return _seen;", 3)]
     [DataRow("int n = 1; n = 2;", "System.Func<int> g = () => n; _seen = g();", "return _seen;", 2)]
     [DataRow("var min = 1;", "_seen = System.Array.FindAll(new[] { 1, 2, 3 }, x => x > min).Length;", "return _seen;", 2)]
     [DataRow("for (var i = 0; i < 3; i++) { var n = i; n = n + 1;", "System.Func<int> g = () => n; _seen += g();", "} return _seen;", 6)]
@@ -1128,7 +1135,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "",
             "public static class Probe",
             "{",
-            "    internal interface IBump : System.IDisposable { void Bump(); int Get(); }",
+            "    internal interface IBump : System.IDisposable { void Bump(); int Get(); int P { get; set; } }",
             "    internal struct Counter : IBump",
             "    {",
             "        public int N;",
@@ -1136,6 +1143,17 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "        public int Get() => N;",
             "        public void Dispose() { }",
             "        public int this[int index] { get => N; set => N = value; }",
+            "        public int P { get => N; set => N = value; }",
+            "        public event System.Action Changed;",
+            "        public bool HasHandler() => Changed != null;",
+            "    }",
+            "    internal sealed class Spans",
+            "    {",
+            "        private readonly int[] _items = new int[1];",
+            "        private int _passes;",
+            "        public Spans GetEnumerator() => this;",
+            "        public bool MoveNext() => _passes++ == 0;",
+            "        public System.Span<int> Current => _items;",
             "    }",
             "    " + run,
             "    private static class Host<T> where T : IBump, new()",

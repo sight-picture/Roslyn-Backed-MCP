@@ -100,8 +100,8 @@ internal static class ExtractMethodSafety
     /// <summary>
     /// Whether a by-value copy of <paramref name="variable"/> can behave differently from the variable itself. A closure
     /// shares its storage: one created by the moved statements keeps the copy, and one that can run while they execute
-    /// reads or writes the original instead of it. Without either, data flow returns every write except a call through
-    /// a type-parameter receiver, which mutates a value-type argument in place.
+    /// reads or writes the original instead of it. Without either, data flow returns the writes it reports; one it
+    /// does not report (through a type-parameter value or a struct member path) mutates the copy in place.
     /// </summary>
     public static bool CopyCanDiverge(
         SemanticModel model,
@@ -136,14 +136,22 @@ internal static class ExtractMethodSafety
             .ToHashSet();
         if (running.Count > 0 && uses.Any(use => use.Writes && (use.InMoved || running.Contains(use)))) return true;
 
-        var calls = uses.Where(use => use.InMoved).Select(use => use.TypeParameterCall).OfType<string>().ToList();
-        if (calls.Count == 0) return false;
+        // Data flow returns the writes it reports. It reports no call through a type-parameter receiver, nor writes
+        // such as a property set through one or a struct event subscription: those change only a by-value copy.
+        var reported = moved.Any(statement => model.AnalyzeDataFlow(statement) is { Succeeded: true } flow
+            && flow.WrittenInside.Contains(variable, SymbolEqualityComparer.Default));
+        var unreported = uses
+            .Where(use => use.InMoved && use.Writes && (use.TypeParameterCall is not null
+                || (!reported && !SharedExpressionUseSite.IsInArgument(use.Name))))
+            .ToList();
+        if (unreported.Count == 0) return false;
 
         // The mutation matters only where the variable is observed again; Dispose observes a using variable.
         return hasGoto || sharingLoops.Count > 0
             || uses.Any(use => !use.InMoved && (use.Function is not null || use.Name.SpanStart >= moved[^1].Span.End))
             || (variable is ILocalSymbol { IsUsing: true }
-                && calls.Any(call => call is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
+                && unreported.Any(use =>
+                    use.TypeParameterCall is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
     }
 
     /// <summary>
