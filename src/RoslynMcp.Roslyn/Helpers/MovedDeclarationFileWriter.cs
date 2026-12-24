@@ -46,6 +46,7 @@ internal static class MovedDeclarationFileWriter
             globalizedExternAliases, ct);
         var usings = SyntaxFactory.List(copiedUsings.Select(u =>
             GlobalizeImport(StripPrelude(sourceRoot, u, prelude), globalizedExternAliases)));
+        var afterImports = GetFileImportsTail(sourceRoot, copiedUsings);
 
         MemberDeclarationSyntax outputMember;
         if (destinationNamespace is null)
@@ -54,14 +55,19 @@ internal static class MovedDeclarationFileWriter
             // retain the effective alias rather than emit two aliases with the same name.
             var localAliases = localUsings.Where(u => u.Alias is not null)
                 .Select(u => u.Alias!.Name.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+            // The file's trailing directives stay between its own imports and the flattened local ones.
+            if (localUsings.Count > 0)
+                localUsings = localUsings.Replace(localUsings[0], TriviaNormalizationHelper.Prefix(localUsings[0], afterImports));
+            else
+                movedMember = TriviaNormalizationHelper.Prefix(movedMember, afterImports);
             usings = SyntaxFactory.List(usings.Where(u => u.Alias is null ||
                 !localAliases.Contains(u.Alias.Name.Identifier.ValueText)).Concat(localUsings));
             outputMember = movedMember;
         }
         else
         {
-            outputMember = destinationNamespace.WithUsings(localUsings)
-                .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(movedMember));
+            outputMember = TriviaNormalizationHelper.Prefix<MemberDeclarationSyntax>(destinationNamespace.WithUsings(localUsings)
+                .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(movedMember)), afterImports);
         }
 
         var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(usings)
@@ -105,9 +111,19 @@ internal static class MovedDeclarationFileWriter
         var externQualifiers = GetExternQualifiers(member, semanticModel, ct).ToArray();
         var movedMember = Globalize(member, externQualifiers
             .Where(name => globalizedExternAliases.Contains(name.Identifier.ValueText)));
-        if (member.GetFirstToken() == sourceRoot.GetFirstToken())
-            movedMember = movedMember.WithLeadingTrivia(movedMember.GetLeadingTrivia().Skip(prelude.Count));
-        var localUsings = SyntaxFactory.List(GetNamespaceUsings(member, semanticModel, ct)
+        var (namespaceUsings, afterNamespaceImports) = GetNamespaceUsings(member, semanticModel, ct);
+        // File-level directives are shared by a same-file copy, so only a new file repeats them.
+        var afterFileImports = endOfFileTravelsWithMember
+            ? GetFileImportsTail(sourceRoot, copiedUsings)
+            : [];
+        // The member's own leading trivia holds the carried directives when it follows the imports;
+        // they are emitted there, ahead of it, so they must not stay on it as well.
+        var carried = afterFileImports.Concat(afterNamespaceImports).Select(t => t.FullSpan).ToHashSet();
+        var skipped = member.GetFirstToken() == sourceRoot.GetFirstToken() ? prelude.Count : 0;
+        var written = member.GetLeadingTrivia();
+        movedMember = movedMember.WithLeadingTrivia(movedMember.GetLeadingTrivia()
+            .Where((_, index) => index >= skipped && !carried.Contains(written[index].FullSpan)));
+        var localUsings = SyntaxFactory.List(namespaceUsings
             .Select(u => GlobalizeImport(u, globalizedExternAliases)));
 
         // Imports are projected, so their aliases are read from the text that is actually emitted.
@@ -123,11 +139,13 @@ internal static class MovedDeclarationFileWriter
         var retained = copiedUsings.Select(u => u.FullSpan)
             .Concat(member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().SelectMany(n => n.Usings).Select(u => u.FullSpan))
             .Concat(externs.Select(e => e.FullSpan))
+            .Concat(carried)
             .Append(member.FullSpan);
         if (endOfFileTravelsWithMember)
             retained = retained.Append(sourceRoot.EndOfFileToken.FullSpan);
         var (before, after) = GetSurroundingDirectives(sourceRoot, member, retained.ToArray(), prelude);
-        movedMember = movedMember.WithLeadingTrivia(before.AddRange(movedMember.GetLeadingTrivia()));
+        movedMember = TriviaNormalizationHelper.Prefix(
+            movedMember.WithLeadingTrivia(before.AddRange(movedMember.GetLeadingTrivia())), afterNamespaceImports);
         movedMember = movedMember.WithTrailingTrivia(movedMember.GetTrailingTrivia().AddRange(after));
         var emittedExterns = SyntaxFactory.List(externs.Select(directive =>
             directive.Parent is BaseNamespaceDeclarationSyntax
@@ -245,12 +263,12 @@ internal static class MovedDeclarationFileWriter
         var removalMember = member;
         // Policy directives inside a removed declaration still govern following declarations.
         var options = SyntaxRemoveOptions.KeepDirectives;
-        var keepsDisabledImports = member.GetLeadingTrivia().Any(IsDisabledImportText);
+        var keepsDisabledImports = member.GetLeadingTrivia().Any(TriviaNormalizationHelper.IsDisabledImportText);
         var skipped = ownsPrelude ? prelude.Count : 0;
         // Removal discards disabled text, so the retained file's guarded imports must be kept as
         // leading trivia, together with the other directives of the removed declaration.
         var leading = SyntaxFactory.TriviaList(member.GetLeadingTrivia().Where((trivia, index) => index >= skipped &&
-            (!keepsDisabledImports || trivia.IsDirective || IsDisabledImportText(trivia))));
+            (!keepsDisabledImports || trivia.IsDirective || TriviaNormalizationHelper.IsDisabledImportText(trivia))));
         if (keepsDisabledImports)
             options |= SyntaxRemoveOptions.KeepLeadingTrivia;
         // Remove the physical prelude before retaining directives, then reattach it once
@@ -267,21 +285,6 @@ internal static class MovedDeclarationFileWriter
             ?? throw InvalidOperationErrors.Internal("Failed to remove the moved declaration from its source document.");
         remaining = StripEmptyConditionalDirectivePairs(remaining);
         return ownsPrelude ? remaining.WithLeadingTrivia(prelude.AddRange(remaining.GetLeadingTrivia())) : remaining;
-    }
-
-    /// <summary>
-    /// Whether this is a disabled branch that holds only imports (and comments). Declarations that
-    /// stay behind may need it under another configuration, wherever the branch's <c>#if</c> and
-    /// <c>#endif</c> sit. Disabled declarations, or fragments of the moved declaration such as an
-    /// attribute, leave with it.
-    /// </summary>
-    private static bool IsDisabledImportText(SyntaxTrivia trivia)
-    {
-        if (!trivia.IsKind(SyntaxKind.DisabledTextTrivia))
-            return false;
-        var branch = SyntaxFactory.ParseCompilationUnit(trivia.ToFullString());
-        return !branch.ContainsDiagnostics && branch.Members.Count == 0 && branch.AttributeLists.Count == 0 &&
-            (branch.Usings.Count > 0 || branch.Externs.Count > 0);
     }
 
     /// <summary>
@@ -326,7 +329,11 @@ internal static class MovedDeclarationFileWriter
     }
 
     internal static SyntaxTriviaList GetFilePrelude(CompilationUnitSyntax root) =>
-        SyntaxFactory.TriviaList(root.GetLeadingTrivia().TakeWhile(t =>
+        GetPrelude(root.GetLeadingTrivia());
+
+    /// <summary>The header part of some leading trivia: what precedes its first directive or doc comment.</summary>
+    internal static SyntaxTriviaList GetPrelude(SyntaxTriviaList leading) =>
+        SyntaxFactory.TriviaList(leading.TakeWhile(t =>
             !t.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) &&
             !t.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia) &&
             t.GetStructure() is not (IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or
@@ -338,10 +345,21 @@ internal static class MovedDeclarationFileWriter
             ? node.WithLeadingTrivia(node.GetLeadingTrivia().Skip(prelude.Count))
             : node;
 
-    private static SyntaxList<UsingDirectiveSyntax> GetNamespaceUsings(
+    /// <summary>The carried directives that follow the file-level imports of a new document.</summary>
+    private static IReadOnlyList<SyntaxTrivia> GetFileImportsTail(
+        CompilationUnitSyntax sourceRoot, SyntaxList<UsingDirectiveSyntax> copiedUsings) =>
+        TriviaNormalizationHelper.CopyWithCompleteDirectives(
+            copiedUsings, TriviaNormalizationHelper.GetTriviaAfterImports(sourceRoot)).Tail;
+
+    /// <summary>
+    /// The enclosing namespace scopes' imports, outermost first, each scope's carried directives
+    /// ahead of the next scope's imports; <c>Tail</c> holds those no import follows.
+    /// </summary>
+    private static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail) GetNamespaceUsings(
         MemberDeclarationSyntax member, SemanticModel semanticModel, CancellationToken ct)
     {
         var result = new List<UsingDirectiveSyntax>();
+        var pending = new List<SyntaxTrivia>();
         foreach (var scope in member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse())
         {
             foreach (var import in scope.Usings)
@@ -350,10 +368,15 @@ internal static class MovedDeclarationFileWriter
                     result.RemoveAll(u => u.Alias?.Name.Identifier.ValueText == alias.Name.Identifier.ValueText);
                 // Namespace-local imports bind relative to their old namespace. Make that
                 // binding explicit before placing them in the destination namespace.
-                result.Add(QualifyImport(import, semanticModel, ct, onlyWhenRelative: false));
+                result.Add(TriviaNormalizationHelper.Prefix(QualifyImport(import, semanticModel, ct, onlyWhenRelative: false), pending));
+                pending = [];
             }
+
+            pending.AddRange(TriviaNormalizationHelper.CopyWithCompleteDirectives(
+                scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings),
+                TriviaNormalizationHelper.GetTriviaAfterImports(scope)).Tail);
         }
-        return SyntaxFactory.List(result);
+        return (SyntaxFactory.List(result), pending);
     }
 
     /// <summary>

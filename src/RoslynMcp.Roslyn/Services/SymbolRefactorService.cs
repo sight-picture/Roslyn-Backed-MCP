@@ -278,7 +278,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyDictionary<string, ConstructorInjection> ConstructorInjections,
         string NamespaceName,
         string SourceDirectory,
-        SyntaxList<UsingDirectiveSyntax> Usings);
+        SyntaxList<UsingDirectiveSyntax> Usings,
+        IReadOnlyList<SyntaxTrivia> UsingsTail);
 
     /// <summary>
     /// One <c>field = parameter</c> copy from the source type's constructor. The generated facade
@@ -378,6 +379,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var sourceDirectory = Path.GetDirectoryName(sourceFilePath)
             ?? throw new InvalidOperationException($"Source file '{sourceFilePath}' must have a parent directory.");
 
+        var (usings, usingsTail) = TriviaNormalizationHelper.CopyFileImports(root);
+
         return new SplitServiceContext(
             document,
             root,
@@ -388,7 +391,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             constructorInjections,
             NamespaceMemberClassifier.GetContainingNamespaceName(typeDeclaration),
             sourceDirectory,
-            TriviaNormalizationHelper.StripLeadingTriviaFromFirstUsing(root.Usings));
+            usings,
+            usingsTail);
     }
 
     // 1) Create partition files. Each partition file emits the requested methods PLUS any
@@ -429,7 +433,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
             var partitionContent = BuildPartitionFile(
                 context.NamespaceName, partition.TypeName, referencedFields, partitionInjections, partitionMethods, context.Usings,
-                receivingOptions);
+                context.UsingsTail, receivingOptions);
             edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
     }
@@ -952,6 +956,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<ConstructorInjection> partitionInjections,
         IReadOnlyList<MethodDeclarationSyntax> methods,
         SyntaxList<UsingDirectiveSyntax> usings,
+        IReadOnlyList<SyntaxTrivia> usingsTail,
         CSharpParseOptions receivingOptions)
     {
         // split-service-with-di-broken-output: assemble fields + (optional) ctor + methods so the
@@ -976,6 +981,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
         var compilationUnit = SyntaxFactory.CompilationUnit().WithUsings(usings);
         compilationUnit = WrapInNamespace(compilationUnit, namespaceName, classDecl, receivingOptions);
+        var wrapped = compilationUnit.Members[0];
+        compilationUnit = compilationUnit.ReplaceNode(wrapped, TriviaNormalizationHelper.Prefix(wrapped, usingsTail));
         return compilationUnit.NormalizeWhitespace().ToFullString() + Environment.NewLine;
     }
 

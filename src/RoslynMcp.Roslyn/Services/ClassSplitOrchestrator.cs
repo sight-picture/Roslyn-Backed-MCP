@@ -177,13 +177,14 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // FORMAT-BUG-006 (dr-9-11-format-bug-006-duplicates-leading-trivia-into-b):
         // The first `using` directive in the source carries the file-level license header in
         // its leading trivia. Copying `sourceRoot.Usings` verbatim duplicates that header
-        // into the new partial. Strip the leading trivia from the first using only.
-        var copiedUsings = TriviaNormalizationHelper.StripLeadingTriviaFromFirstUsing(sourceRoot.Usings);
+        // into the new partial. Only that header is dropped; complete directive chains travel.
+        var (copiedUsings, usingsTail) = TriviaNormalizationHelper.CopyFileImports(sourceRoot);
         var compilationUnit = SyntaxFactory.CompilationUnit().WithUsings(copiedUsings);
         var nsDecl = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
         if (nsDecl is null)
         {
-            return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(declaration));
+            return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
+                TriviaNormalizationHelper.Prefix(declaration, usingsTail)));
         }
 
         nsDecl = nsDecl
@@ -201,6 +202,7 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
                     .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed))
                 .WithCloseBraceToken(closingBrace);
         }
-        return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(nsDecl));
+        return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
+            TriviaNormalizationHelper.Prefix(nsDecl, usingsTail)));
     }
 }
