@@ -1049,6 +1049,111 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    // Captured by a lambda or local function that writes it, or that reads it while the selection writes it.
+    [DataRow("int n = 0; System.Action inc = () => n++;", "inc(); _seen = n;", "return _seen;", 1)]
+    [DataRow("int n = 0; void Inc() => n++; System.Action inc = Inc;", "inc(); _seen = n;", "return _seen;", 1)]
+    [DataRow("var s = new Counter(); System.Func<int> g = () => s.N;", "s.Bump(); _seen = g();", "return _seen;", 1)]
+    [DataRow("int n = 0; System.Func<int> g = () => n;", "n = n + 5; _seen = g();", "return _seen + n * 100;", 505)]
+    [DataRow("System.Action inc = () => seed++;", "inc(); _seen = seed;", "return _seen;", 1)]
+    [DataRow("var s = new Counter(); System.Func<int> g = () => s.N;", "s.RefBump(); _seen = g();", "return _seen;", 1)]
+    [DataRow("var s = new Counter(); System.Func<int> g = () => s.N;", "s[0] = 5; _seen = g();", "return _seen;", 5)]
+    // Mutation through a type-parameter receiver, which data flow does not report as an output.
+    [DataRow("var s = new T(); System.Func<int> g = () => s.Get();", "s.Bump(); _seen = g();", "return _seen;", 1)]
+    [DataRow("var s = new T();", "s.Bump();", "return s.Get();", 1)]
+    [DataRow("var s = new T();", "s?.Bump();", "return s.Get();", 1)]
+    [DataRow("var s = new T(); for (var i = 0; i < 2; i++) {", "s.Bump(); _seen = s.Get();", "} return _seen;", 2)]
+    // Copies that cannot differ keep extracting.
+    [DataRow("int n = 1; n = 2;", "System.Func<int> g = () => n; _seen = g();", "return _seen;", 2)]
+    [DataRow("var min = 1;", "_seen = System.Array.FindAll(new[] { 1, 2, 3 }, x => x > min).Length;", "return _seen;", 2)]
+    [DataRow("for (var i = 0; i < 3; i++) { var n = i; n = n + 1;", "System.Func<int> g = () => n; _seen += g();", "} return _seen;", 6)]
+    [DataRow("foreach (var item in new T[1]) {", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
+    [DataRow("foreach (var item in new T[1]) { if (item.Get() > 9) continue;", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
+    [DataRow("using (var item = new T()) {", "_seen += item.ToString().Length > 0 ? 1 : 0;", "} return _seen;", 1)]
+    // A closure that cannot exist or run while the selection executes does not share the copy.
+    [DataRow("int limit;", "limit = 5;", "return System.Array.FindAll(new[] { 1, 6, 7 }, x => x > limit).Length;", 2)]
+    [DataRow("int parsed;", "int.TryParse(\"5\", out parsed);", "return System.Array.FindAll(new[] { 6 }, x => x > parsed).Length;", 1)]
+    [DataRow("int total;", "total = seed + 3;", "System.Func<int> g = () => total; return g();", 3)]
+    [DataRow("int n; int Get() => n;", "n = 5;", "return Get();", 5)]
+    // A closure that can: created by a local function declared later, on an earlier loop pass, or run afterwards.
+    [DataRow("int n = 0; var g = Make();", "n = n + 5; _seen = g();", "return _seen; System.Func<int> Make() => () => n;", 5)]
+    [DataRow("System.Func<int> g = null; var n = 0; for (var i = 0; i < 2; i++) {", "n = n + 5; if (g != null) _seen = g();", "g ??= () => n; } return _seen;", 10)]
+    [DataRow("var s = new T(); int Get() => s.Get();", "s.Bump();", "return Get();", 1)]
+    public async Task ExtractMethod_CapturedOrMutatedVariable_KeepsRuntimeBehavior(
+        string before, string selectedLine, string after, int expected)
+    {
+        // Break it guards: a variable copied by value into the new method reads stale storage or drops a write. The
+        // rows for copies that cannot differ, and for closures that cannot run during the selection, guard the opposite
+        // break: refusing or re-wiring a copy that behaves like the original.
+        var source = SharedStorageProbe("public static int Run() => Host<Counter>.M(0);", "int M(int seed)", before, selectedLine, after);
+        var lines = source.Split('\n');
+        var line = Array.FindIndex(lines, candidate => candidate.Trim() == selectedLine);
+
+        var actual = await PreviewFixtureAsync(
+            "Probe.cs", source, line + 1, 9, line + 1, lines[line].Length + 1, "Extracted",
+            async (preview, workspaceId, _) =>
+            {
+                Assert.AreNotEqual(string.Empty, preview.PreviewToken, preview.GuidanceMessage);
+                var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+                return await CompiledFixtureRunner.RunAsync(
+                    WorkspaceManager.GetCurrentSolution(workspaceId), "SampleLib.Probe");
+            });
+
+        Assert.AreEqual(expected, actual);
+    }
+
+    [TestMethod]
+    [DataRow("int M()", "int n = 1;", "System.Func<int> g = () => n; _seen = g();", "n = 7; return _seen;", "CS1628")]
+    [DataRow("int M()", "for (var i = 0; i < 2; i++) {", "if (System.Array.Exists(new[] { 1 }, x => x == i)) _seen++;", "} return _seen;", "CS1628")]
+    [DataRow("int M()", "", "int n = 0; _later = () => n++;", "_later(); return n;", "'n' is declared in the selection")]
+    [DataRow("async System.Threading.Tasks.Task M()", "int n = 0; System.Action inc = () => n++;",
+        "inc(); await System.Threading.Tasks.Task.Yield(); _seen = n;", "", "CS1988")]
+    [DataRow("int M()", "foreach (var item in new T[1]) {", "item.Bump();", "_seen += item.Get(); } return _seen;", "CS1657")]
+    [DataRow("int M()", "using (var item = new T()) {", "item.Bump();", "} return _seen;", "CS1657")]
+    [DataRow("int M()", "int n = 0; F(); n = 7; return _later(); void F() {", "_later = () => n;", "}", "the local 'n'")]
+    public async Task ExtractMethod_SharedVariableThatCannotPassByReference_Refuses(
+        string methodHeader, string before, string selectedLine, string after, string expectedGuidance)
+    {
+        // Break it guards: the variable is still shared with a closure, loop or Dispose, and a by-value copy would
+        // compile with changed behavior where a reference is not allowed. The last row pins an earlier refusal that
+        // a local function hoisted above a later write relies on.
+        var source = SharedStorageProbe("", methodHeader, before, selectedLine, after);
+        await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, expectedGuidance);
+    }
+
+    private static string SharedStorageProbe(string run, string methodHeader, string before, string selectedLine, string after) =>
+        string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            "public static class Probe",
+            "{",
+            "    internal interface IBump : System.IDisposable { void Bump(); int Get(); }",
+            "    internal struct Counter : IBump",
+            "    {",
+            "        public int N;",
+            "        public void Bump() => N++;",
+            "        public int Get() => N;",
+            "        public void Dispose() { }",
+            "        public int this[int index] { get => N; set => N = value; }",
+            "    }",
+            "    " + run,
+            "    private static class Host<T> where T : IBump, new()",
+            "    {",
+            "        private static int _seen;",
+            "        private static System.Func<int> _later;",
+            "        internal static " + methodHeader,
+            "        {",
+            "        " + before,
+            "        " + selectedLine,
+            "        " + after,
+            "        }",
+            "    }",
+            "    private static void RefBump(this ref Counter counter) => counter.N++;",
+            "}",
+            "");
+
+    [TestMethod]
     [DataRow("const int Limit = 5;", "const int Doubled = Limit * 2; System.Console.WriteLine(Doubled);")]
     [DataRow("int Twice(int value) => value * 2;", "System.Console.WriteLine(Twice(1));")]
     public async Task ExtractMethod_InnerDeclarationUsedOnlyAfter_StaysInCallerAndCompiles(string declaration, string laterUse)
