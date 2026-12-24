@@ -85,6 +85,11 @@ public sealed class EditService : IEditService
         var preErrorBaseline = verify
             ? await CapturePreEditBaselineAsync(workspaceId, projectFilter, ct).ConfigureAwait(false)
             : null;
+        if (autoRevertOnError && preErrorBaseline is { Evaluated: false })
+        {
+            return new TextEditResultDto(false, filePath, 0, [],
+                Verification: CreateUnverifiableRefusal(preErrorBaseline, projectFilter));
+        }
 
         // Capture pre-apply snapshot so revert_last_apply can roll back this edit. We
         // pass BOTH the solution (for the legacy path) AND an explicit file snapshot
@@ -184,6 +189,11 @@ public sealed class EditService : IEditService
         var preErrorBaseline = verify
             ? await CapturePreEditBaselineAsync(workspaceId, batchProjectFilter, ct).ConfigureAwait(false)
             : null;
+        if (autoRevertOnError && preErrorBaseline is { Evaluated: false })
+        {
+            return new MultiFileEditResultDto(false, 0, [],
+                CreateUnverifiableRefusal(preErrorBaseline, batchProjectFilter));
+        }
 
         // Sample pre-images up front. A batch publishes only the snapshots of legs
         // that persisted or left a workspace change.
@@ -1035,11 +1045,15 @@ public sealed class EditService : IEditService
             projectFilter,
             ct).ConfigureAwait(false);
 
-        var newDiagnostics = CompilationVerification.FindIntroducedDiagnostics(
-            preEditBaseline,
-            postEditSnapshot);
+        IReadOnlyList<DiagnosticDto> newDiagnostics = preEditBaseline.Evaluated
+            ? CompilationVerification.FindIntroducedDiagnostics(preEditBaseline, postEditSnapshot)
+            : [];
+        // Introduced errors are evidence even from a partial compile; their absence is not.
+        var unverified = newDiagnostics.Count == 0
+            ? preEditBaseline.UnevaluatedReason ?? postEditSnapshot.UnevaluatedReason
+            : null;
 
-        if (newDiagnostics.Count == 0)
+        if (newDiagnostics.Count == 0 && unverified is null)
         {
             return CreateVerifyOutcome(
                 "clean",
@@ -1052,6 +1066,17 @@ public sealed class EditService : IEditService
 
         if (!autoRevertOnError)
         {
+            if (unverified is not null)
+            {
+                return CreateVerifyOutcome(
+                    "skipped",
+                    preEditBaseline,
+                    postEditSnapshot,
+                    [],
+                    projectFilter,
+                    $"{unverified} The edit is applied and was not verified. Call revert_last_apply to roll it back.");
+            }
+
             return CreateVerifyOutcome(
                 "errors_introduced",
                 preEditBaseline,
@@ -1086,7 +1111,7 @@ public sealed class EditService : IEditService
                 postEditSnapshot,
                 newDiagnostics,
                 projectFilter,
-                "The edit introduced new compile errors and was reverted. " +
+                (unverified is null ? "The edit introduced new compile errors and was reverted. " : $"{unverified} The edit was reverted. ") +
                 "The workspace is back to the pre-edit state.")
             : CreateVerifyOutcome(
                 "revert_failed",
@@ -1094,9 +1119,19 @@ public sealed class EditService : IEditService
                 postEditSnapshot,
                 newDiagnostics,
                 projectFilter,
-                "The edit introduced new compile errors AND the auto-revert failed. " +
+                (unverified is null ? "The edit introduced new compile errors AND the auto-revert failed. " : $"{unverified} The auto-revert failed. ") +
                 "The workspace is in an inconsistent state — inspect and call revert_last_apply manually.");
     }
+
+    /// <summary>Auto-revert needs a compiled baseline; without one the edit is refused before any write.</summary>
+    private static VerifyOutcomeDto CreateUnverifiableRefusal(CompilationErrorSnapshot baseline, string? projectFilter) =>
+        CreateVerifyOutcome(
+            "skipped",
+            baseline,
+            baseline,
+            [],
+            projectFilter,
+            $"{baseline.UnevaluatedReason} No edit was applied.");
 
     private static VerifyOutcomeDto CreateVerifyOutcome(
         string status,

@@ -507,6 +507,64 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
     }
 
     // ------------------------------------------------------------------
+    // A compile that did not evaluate every project (restore required) has no
+    // diagnostics to diff, so it must never read as "clean".
+    // ------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow("apply_text_edit", "baseline", true, false, "skipped", false)]
+    [DataRow("apply_text_edit", "baseline", false, true, "skipped", true)]
+    [DataRow("apply_multi_file_edit", "baseline", true, false, "skipped", false)]
+    [DataRow("apply_multi_file_edit", "baseline", false, true, "skipped", true)]
+    [DataRow("apply_text_edit", "post-edit", true, true, "reverted", false)]
+    [DataRow("apply_text_edit", "post-edit", false, true, "skipped", true)]
+    public async Task VerifyTrue_CompileNotEvaluated_IsNeverReportedClean(
+        string toolName,
+        string unevaluatedLeg,
+        bool autoRevertOnError,
+        bool expectedSuccess,
+        string expectedStatus,
+        bool editRemains)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
+        var originalText = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        var editService = new EditService(
+            WorkspaceManager,
+            NullLogger<EditService>.Instance,
+            UndoService,
+            ChangeTracker,
+            PreviewStore,
+            new UnevaluatedCompileCheck(unevaluatedLeg == "baseline" ? 1 : 2));
+        TextEditDto[] edits = [AppendCommentEdit(originalText, "// unverified probe")];
+
+        bool success;
+        VerifyOutcomeDto? verification;
+        if (toolName == "apply_text_edit")
+        {
+            var result = await editService.ApplyTextEditsAsync(
+                workspace.WorkspaceId, dogFilePath, edits, toolName, CancellationToken.None,
+                verify: true, autoRevertOnError: autoRevertOnError);
+            (success, verification) = (result.Success, result.Verification);
+        }
+        else
+        {
+            var result = await editService.ApplyMultiFileTextEditsAsync(
+                workspace.WorkspaceId, [new FileEditsDto(dogFilePath, edits)], toolName, CancellationToken.None,
+                verify: true, autoRevertOnError: autoRevertOnError);
+            (success, verification) = (result.Success, result.Verification);
+        }
+
+        Assert.AreEqual(expectedSuccess, success);
+        Assert.IsNotNull(verification);
+        Assert.AreEqual(expectedStatus, verification.Status);
+        StringAssert.Contains(verification.Message, "Verification could not run");
+        Assert.IsEmpty(verification.NewDiagnostics);
+        var after = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        Assert.AreEqual(editRemains, after.Contains("// unverified probe", StringComparison.Ordinal));
+    }
+
+    // ------------------------------------------------------------------
     // mutation-write-paths-drop-original-encoding: the on-disk write must
     // round-trip the source file's original BOM/encoding.
     // ------------------------------------------------------------------
@@ -648,7 +706,36 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
                 HasMore: false,
                 Diagnostics: [],
                 ElapsedMs: 0,
-                Cancelled: cancelled));
+                Cancelled: cancelled,
+                CompletedProjects: 1,
+                TotalProjects: 1));
+        }
+    }
+
+    /// <summary>Reports the restore-required shape of <c>compile_check</c> from the given 1-based call on.</summary>
+    private sealed class UnevaluatedCompileCheck(int firstUnevaluatedCall) : ICompileCheckService
+    {
+        private int _calls;
+
+        public Task<CompileCheckDto> CheckAsync(
+            string workspaceId,
+            CompileCheckOptions options,
+            CancellationToken ct)
+        {
+            var evaluated = ++_calls < firstUnevaluatedCall;
+            return Task.FromResult(new CompileCheckDto(
+                Success: evaluated,
+                ErrorCount: 0,
+                WarningCount: 0,
+                TotalDiagnostics: 0,
+                ReturnedDiagnostics: 0,
+                Offset: options.Offset,
+                Limit: options.Limit,
+                HasMore: false,
+                Diagnostics: [],
+                ElapsedMs: 0,
+                CompletedProjects: evaluated ? 1 : 0,
+                TotalProjects: 1));
         }
     }
 
@@ -680,7 +767,9 @@ public sealed class ApplyTextEditVerifyTests : IsolatedWorkspaceTestBase
                 HasMore: page.Count < full.Count,
                 Diagnostics: page,
                 ElapsedMs: 0,
-                Cancelled: false));
+                Cancelled: false,
+                CompletedProjects: 1,
+                TotalProjects: 1));
         }
     }
 }

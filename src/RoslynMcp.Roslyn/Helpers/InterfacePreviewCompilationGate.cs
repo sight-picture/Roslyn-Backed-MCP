@@ -56,9 +56,10 @@ internal static class InterfacePreviewCompilationGate
 
     public static async Task ValidateAsync(Solution baseline, Solution pending, string remedy, CancellationToken ct)
     {
-        var changed = pending.GetChanges(baseline).GetProjectChanges()
+        var verification = TransitiveReferenceProjection.Apply(baseline, pending, ct);
+        var changed = verification.GetChanges(baseline).GetProjectChanges()
             .Select(change => change.NewProject.Id).ToHashSet();
-        var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(baseline, pending, changed, LocationKey, ct)
+        var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(baseline, verification, changed, LocationKey, ct)
             .ConfigureAwait(false);
 
         if (introduced.Count > 0)

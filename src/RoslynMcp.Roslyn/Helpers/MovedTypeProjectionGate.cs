@@ -11,12 +11,12 @@ internal static class MovedTypeProjectionGate
 
     /// <summary>
     /// Compiles every project the move changes, and every dependent, with the transitive project references a build
-    /// would give them. Those extra references exist only in the verification solution; <paramref name="pending"/>,
+    /// would give them (<see cref="TransitiveReferenceProjection"/>). <paramref name="pending"/>,
     /// which is what gets stored and written to the project files, is left alone.
     /// </summary>
     public static async Task ValidateAsync(Solution baseline, Solution pending, CancellationToken ct)
     {
-        var verification = WithTransitiveReferences(baseline, pending);
+        var verification = TransitiveReferenceProjection.Apply(baseline, pending, ct);
         var changed = verification.GetChanges(baseline).GetProjectChanges()
             .Select(change => change.NewProject.Id).ToHashSet();
         var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(
@@ -45,45 +45,4 @@ internal static class MovedTypeProjectionGate
         project.ProjectReferences.Select(reference => reference.ProjectId).FirstOrDefault(id =>
             id == head.Id || head.FilePath is not null && project.Solution.GetProject(id) is { } referenced &&
             FileSystemPath.Comparer.Equals(referenced.FilePath, head.FilePath));
-
-    /// <summary>
-    /// A loaded workspace carries MSBuild's transitive project references as direct ones; an added reference does
-    /// not. Every project that gains an edge, and every project that depends on it, gets the added project's closure.
-    /// </summary>
-    private static Solution WithTransitiveReferences(Solution baseline, Solution pending)
-    {
-        var graph = baseline.GetProjectDependencyGraph();
-        var edges = pending.GetChanges(baseline).GetProjectChanges()
-            .SelectMany(change => change.GetAddedProjectReferences()
-                .Select(reference => (From: change.ProjectId, To: reference.ProjectId)))
-            .ToArray();
-
-        var verification = pending;
-        foreach (var (from, to) in edges)
-        {
-            var closure = new List<ProjectId> { to };
-            for (var index = 0; index < closure.Count; index++)
-            {
-                closure.AddRange(pending.GetProject(closure[index])!.ProjectReferences
-                    .Select(reference => reference.ProjectId)
-                    .Where(id => pending.GetProject(id) is not null && !closure.Contains(id)));
-            }
-
-            foreach (var recipientId in graph.GetProjectsThatTransitivelyDependOnThisProject(from).Append(from))
-            {
-                foreach (var dependencyId in closure)
-                {
-                    var recipient = verification.GetProject(recipientId)!;
-                    var dependency = verification.GetProject(dependencyId)!;
-                    if (recipientId != dependencyId && ReferencedHead(recipient, dependency) is null &&
-                        !ProjectGraphHelpers.WouldCreateProjectReferenceCycle(recipient, dependency))
-                    {
-                        verification = verification.AddProjectReference(recipientId, new ProjectReference(dependencyId));
-                    }
-                }
-            }
-        }
-
-        return verification;
-    }
 }

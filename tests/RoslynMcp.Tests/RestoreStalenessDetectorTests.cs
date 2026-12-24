@@ -345,6 +345,55 @@ public sealed class RestoreStalenessDetectorTests
     }
 
     [TestMethod]
+    [DataRow("primary", true, false)]
+    [DataRow("fallback", true, false)]
+    [DataRow("none", true, true)]
+    // Only SDK-implicit packages (NETStandard.Library), so there is no version expectation.
+    [DataRow("primary", false, false)]
+    [DataRow("none", false, true)]
+    public void IsRestoreRequired_RestoredPackageDirectory_MustExistInSomePackageFolder(
+        string location, bool explicitReference, bool expected)
+    {
+        var project = WriteProject("Purged.csproj", explicitReference
+            ? PackageReferenceProject
+            : """
+              <Project Sdk="Microsoft.NET.Sdk">
+                <PropertyGroup>
+                  <TargetFramework>netstandard2.0</TargetFramework>
+                </PropertyGroup>
+              </Project>
+              """);
+        var primary = Path.Combine(_tempRoot, "primary") + Path.DirectorySeparatorChar;
+        var fallback = Path.Combine(_tempRoot, "fallback");
+        if (location != "none")
+        {
+            Directory.CreateDirectory(Path.Combine(location == "primary" ? primary : fallback, "newtonsoft.json", "13.0.3"));
+        }
+
+        var assetsDirectory = Path.Combine(Path.GetDirectoryName(project)!, "obj");
+        Directory.CreateDirectory(assetsDirectory);
+        File.WriteAllText(Path.Combine(assetsDirectory, "project.assets.json"), JsonSerializer.Serialize(new
+        {
+            project = new
+            {
+                frameworks = new Dictionary<string, object>
+                {
+                    ["net10.0"] = new { dependencies = new Dictionary<string, object> { ["Newtonsoft.Json"] = new { version = "13.0.3" } } },
+                },
+            },
+            libraries = new Dictionary<string, object>
+            {
+                ["Newtonsoft.Json/13.0.3"] = new { type = "package", path = "newtonsoft.json/13.0.3" },
+                ["SiblingProject/1.0.0"] = new { type = "project", path = "../Sibling/Sibling.csproj" },
+            },
+            packageFolders = new Dictionary<string, object> { [primary] = new { }, [fallback] = new { } },
+        }));
+
+        Assert.AreEqual(expected, new RestoreStalenessDetector().IsRestoreRequired(
+            project, ImmutableDictionary<string, string>.Empty, NullLogger.Instance, evaluation: null));
+    }
+
+    [TestMethod]
     public void IsRestoreRequired_NonexistentProjectFile_ReturnsFalse()
     {
         var detector = new RestoreStalenessDetector();

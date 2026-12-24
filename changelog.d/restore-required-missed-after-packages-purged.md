@@ -1,0 +1,4 @@
+---
+category: Fixed
+---
+- **Fixed:** Code that was not restored no longer verifies as clean. `restoreRequired` is now true when packages recorded in `project.assets.json` are missing from every package folder (for example after the packages cache was deleted). `apply_text_edit`, `apply_multi_file_edit` and `apply_with_verify` no longer report `clean` / `applied` when the code could not be compiled (package restore required, or a selected project has no compilation): with auto-revert requested, an edit whose baseline cannot be compiled is refused and nothing is written (`success:false` / `apply_failed`), and a result that cannot be compiled is reverted; without it the edit applies and reports `skipped` / `applied_unverified` with the reason. `verify_pragma_suppresses` now answers "unavailable" instead of "does not fire" in that state.

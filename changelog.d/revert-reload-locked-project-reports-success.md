@@ -1,0 +1,5 @@
+---
+category: Fixed
+---
+
+- **Fixed:** `revert_last_apply` and `revert_apply_by_sequence` no longer report success when the reload after a revert cannot load a project that loaded when the change was applied (for example a locked or unreadable project file). They now report failure and keep the undo target; `apply_text_edit` / `apply_multi_file_edit` (`verify` with `autoRevertOnError`) report `revert_failed` and `apply_with_verify` reports `rollback_failed`. In this case the files have normally already been restored on disk, even though the failure text does not say so: do not undo the change by hand. Make the project loadable and keep the workspace open. After a failed `revert_apply_by_sequence`, repeat it with the same sequence number (`revert_last_apply` can revert a different, later apply). After any other failure, including `revert_failed` or `rollback_failed` from a verify rollback, call `revert_last_apply`, only if nothing has been applied since. The server log states whether the files were restored. Closes `revert-reload-locked-project-reports-success`.

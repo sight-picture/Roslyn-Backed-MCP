@@ -28,7 +28,9 @@ public interface IEditService
     /// already fails to compile will not mis-attribute its errors to this call.
     /// </param>
     /// <param name="autoRevertOnError">
-    /// When <c>true</c> AND <paramref name="verify"/> surfaces new compile errors,
+    /// When <c>true</c> and <paramref name="verify"/> is <c>true</c>: the edit is refused
+    /// before writing if the pre-edit code cannot be compiled, and rolled back if the result
+    /// cannot be compiled. When <paramref name="verify"/> surfaces new compile errors,
     /// the edit is rolled back through the same single-slot <c>revert_last_apply</c>
     /// undo path that this call just populated. Single-shot per call: only the
     /// snapshot this call captured can be reverted — prior-turn edits are never
@@ -80,8 +82,9 @@ public interface IEditService
     /// is attached to <see cref="MultiFileEditResultDto.Verification"/>.
     /// </param>
     /// <param name="autoRevertOnError">
-    /// When <c>true</c> AND <paramref name="verify"/> surfaces new compile errors,
-    /// the entire batch is rolled back via the single batch-level undo snapshot.
+    /// When <c>true</c> and <paramref name="verify"/> is <c>true</c>: the batch is refused
+    /// before writing if the pre-edit code cannot be compiled, and rolled back via the single
+    /// batch-level undo snapshot if the result cannot be compiled or has new compile errors.
     /// Ignored when <paramref name="verify"/> is <c>false</c>.
     /// </param>
     Task<MultiFileEditResultDto> ApplyMultiFileTextEditsAsync(

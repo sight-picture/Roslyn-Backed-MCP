@@ -21,7 +21,9 @@ public interface IApplyUndoWorkflowService
     /// Applies a previously previewed refactoring, verifies the workspace still compiles by
     /// comparing pre/post error IDENTITIES (id+file+line), and — when new errors appear and
     /// <paramref name="rollbackOnError"/> is <see langword="true"/> — reverts the apply. Returns
-    /// one of the four <see cref="ApplyVerifyOutcome"/> shapes describing what happened. A caller
+    /// one of the <see cref="ApplyVerifyOutcome"/> shapes describing what happened. An apply that
+    /// could not be compiled is never reported as applied; with <paramref name="rollbackOnError"/>
+    /// an uncompilable baseline refuses the apply and an uncompilable result reverts it. A caller
     /// cancellation observed after a successful apply triggers a bounded best-effort revert on a
     /// fresh token before the <see cref="OperationCanceledException"/> is surfaced.
     /// </summary>
@@ -37,10 +39,10 @@ public interface IApplyUndoWorkflowService
 }
 
 /// <summary>
-/// Outcome of <see cref="IApplyUndoWorkflowService.ApplyWithVerifyAsync"/>. The four variants map
-/// 1:1 onto the four distinct JSON shapes the <c>apply_with_verify</c> tool historically produced
-/// (<c>apply_failed</c>, <c>applied</c>, <c>applied_with_errors</c>, and the
-/// <c>rolled_back</c>/<c>rollback_failed</c> pair collapsed into <see cref="RolledBack"/>).
+/// Outcome of <see cref="IApplyUndoWorkflowService.ApplyWithVerifyAsync"/>. Each variant maps onto
+/// one JSON shape of the <c>apply_with_verify</c> tool (<c>apply_failed</c>, <c>applied</c>,
+/// <c>applied_with_errors</c>, the <c>rolled_back</c>/<c>rollback_failed</c> pair of
+/// <see cref="RolledBack"/>, and <see cref="Unverified"/>).
 /// </summary>
 public abstract record ApplyVerifyOutcome
 {
@@ -76,6 +78,19 @@ public abstract record ApplyVerifyOutcome
         IReadOnlyList<DiagnosticDto> IntroducedErrors,
         int PreErrorCount,
         int PostErrorCount) : ApplyVerifyOutcome;
+
+    /// <summary>
+    /// The apply happened but could not be compiled, so nothing is known about new errors.
+    /// <see cref="Reverted"/> is <see langword="null"/> when no rollback was requested
+    /// (<c>status="applied_unverified"</c>), otherwise it selects <c>rolled_back</c> or
+    /// <c>rollback_failed</c>.
+    /// </summary>
+    public sealed record Unverified(
+        bool? Reverted,
+        IReadOnlyList<string> AppliedFiles,
+        int PreErrorCount,
+        int PostErrorCount,
+        string Message) : ApplyVerifyOutcome;
 }
 
 /// <summary>
@@ -166,6 +181,11 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
             workspaceId,
             projectFilter,
             ct).ConfigureAwait(false);
+        if (rollbackOnError && preBaseline.UnevaluatedReason is { } unverified)
+        {
+            return new ApplyVerifyOutcome.ApplyFailed($"{unverified} Nothing was applied.");
+        }
+
         var applyResult = await _refactoringService.ApplyRefactoringAsync(previewToken, "apply_with_verify", ct).ConfigureAwait(false);
         if (!applyResult.Success)
         {
@@ -281,12 +301,18 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
                 projectFilter,
                 ct).ConfigureAwait(false);
 
-            var newErrors = CompilationVerification.FindIntroducedDiagnostics(
-                preBaseline,
-                postCheck);
+            IReadOnlyList<DiagnosticDto> newErrors = preBaseline.Evaluated
+                ? CompilationVerification.FindIntroducedDiagnostics(preBaseline, postCheck)
+                : [];
 
             if (newErrors.Count == 0)
             {
+                if ((preBaseline.UnevaluatedReason ?? postCheck.UnevaluatedReason) is { } unverified)
+                {
+                    return await ResolveUnverifiedApplyAsync(
+                        workspaceId, unverified, preBaseline, postCheck, applyResult, rollbackOnError, ct).ConfigureAwait(false);
+                }
+
                 return new ApplyVerifyOutcome.Applied(
                     applyResult.AppliedFiles, preBaseline.ErrorCount, postCheck.ErrorCount);
             }
@@ -306,6 +332,28 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
             await BestEffortRevertAfterCancellationAsync(workspaceId).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private async Task<ApplyVerifyOutcome> ResolveUnverifiedApplyAsync(
+        string workspaceId,
+        string unverified,
+        CompilationErrorSnapshot preBaseline,
+        CompilationErrorSnapshot postCheck,
+        ApplyResultDto applyResult,
+        bool rollbackOnError,
+        CancellationToken ct)
+    {
+        bool? reverted = rollbackOnError
+            ? await _undoService.RevertAsync(workspaceId, ct).ConfigureAwait(false)
+            : null;
+        var consequence = reverted switch
+        {
+            true => "The apply was reverted. The workspace is back to the pre-apply state.",
+            false => "The rollback failed and the workspace is in an inconsistent state. Inspect manually.",
+            null => "The change is applied and was not verified. Call revert_last_apply to undo it.",
+        };
+        return new ApplyVerifyOutcome.Unverified(
+            reverted, applyResult.AppliedFiles, preBaseline.ErrorCount, postCheck.ErrorCount, $"{unverified} {consequence}");
     }
 
     /// <inheritdoc/>

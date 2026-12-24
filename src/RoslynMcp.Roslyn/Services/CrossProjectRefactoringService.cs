@@ -433,7 +433,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     }
 
     /// <summary>The framework one compilation head builds for, or null when it cannot be determined.</summary>
-    private static string? TargetFrameworkOf(Project head)
+    internal static string? TargetFrameworkOf(Project head)
     {
         if (TargetFrameworkSuffix(head) is { Length: > 2 } suffix)
             return suffix[1..^1];
