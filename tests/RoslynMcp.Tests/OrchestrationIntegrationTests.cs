@@ -1,4 +1,6 @@
 using System.Xml.Linq;
+using RoslynMcp.Core.Models;
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Tests.Helpers;
 
@@ -50,6 +52,49 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(packagesXml.Descendants("PackageVersion").Any(element =>
             string.Equals((string?)element.Attribute("Include"), "Modern.Package", StringComparison.OrdinalIgnoreCase) &&
             string.Equals((string?)element.Attribute("Version"), "2.5.0", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    // composite-preview-complete-review: a token is issued only when the diffs show every write.
+    // Turns red if a per-file (16 KiB) or aggregate (64 KiB) overflow still yields a token, or if a
+    // large CRLF project with a small change is refused.
+    [TestMethod]
+    [DataRow(1, 20000, 0, true)]
+    [DataRow(5, 7200, 0, true)]
+    [DataRow(1, 0, 20000, false)]
+    public async Task Migrate_Package_Preview_Refuses_Only_When_The_Review_Cannot_Show_Every_Write(
+        int projectCount, int metadataLength, int paddingLength, bool refused)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        string[] projects = ["SampleLib", "SampleApp", "SampleLib.Tests", "Extra", "Other"];
+        foreach (var added in projects.Take(projectCount).Skip(3))
+            AddProjectToCopiedSolution(workspace.RootPath, added, "net10.0");
+        foreach (var name in projects.Take(projectCount))
+        {
+            var path = workspace.GetPath(name, name + ".csproj");
+            var metadata = metadataLength == 0 ? string.Empty : $"<Note>{new string('x', metadataLength)}</Note>";
+            var padding = string.Concat(Enumerable.Repeat("  <!-- padding -->\n", paddingLength / 20));
+            var content = (await File.ReadAllTextAsync(path, CancellationToken.None)).ReplaceLineEndings("\n").Replace(
+                "</Project>",
+                $"{padding}  <ItemGroup>\n    <PackageReference Include=\"Legacy.Package\">{metadata}</PackageReference>\n  </ItemGroup>\n</Project>",
+                StringComparison.Ordinal);
+            await File.WriteAllTextAsync(path, content.ReplaceLineEndings("\r\n"), CancellationToken.None);
+        }
+
+        InjectCentralPackageVersion(workspace.GetPath("Directory.Packages.props"), "Legacy.Package", "1.0.0");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        Task<RefactoringPreviewDto> PreviewAsync() => PackageMigrationOrchestrator.PreviewMigratePackageAsync(
+            workspace.WorkspaceId, "Legacy.Package", "Modern.Package", "2.5.0", CancellationToken.None);
+
+        if (refused)
+        {
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(PreviewAsync);
+            StringAssert.Contains(error.Message, "diff review budget");
+        }
+        else
+        {
+            Assert.IsNotEmpty((await PreviewAsync()).PreviewToken);
+        }
     }
 
     [TestMethod]

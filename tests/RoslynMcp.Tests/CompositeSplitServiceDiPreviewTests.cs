@@ -96,6 +96,24 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             "Host registration must keep the facade available so existing consumers keep working.");
     }
 
+    // composite-preview-complete-review: turns red if a truncated split-service diff yields a token.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Refuses_When_The_Review_Cannot_Show_Every_Write()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "BigService.cs");
+        await File.WriteAllTextAsync(serviceFilePath,
+            "namespace SampleLib;\n\npublic class BigService\n{\n" +
+            $"    public string Alpha() => \"{new string('x', 20000)}\";\n\n    public int Beta(int x) => x;\n}}\n",
+            CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewSplitAsync(workspace, serviceFilePath, "BigService"));
+
+        StringAssert.Contains(error.Message, "diff review budget");
+    }
+
     [TestMethod]
     public async Task Split_Service_With_Di_Preview_Migrates_Fields_And_Strips_Async_From_Forwarding_Stubs()
     {

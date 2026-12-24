@@ -115,18 +115,16 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
 
         var originalContent = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
         var updatedOriginalContent = updatedRoot.ToFullString();
-        var mutations = new List<CompositeFileMutation>
-        {
-            new(filePath, updatedOriginalContent, CompositeFileMutationMode.Edit),
-            new(newFilePath, newFileContent, CompositeFileMutationMode.Create)
-        };
-        var changes = new List<FileChangeDto>
-        {
-            new(filePath, DiffGenerator.GenerateUnifiedDiff(originalContent, updatedOriginalContent, filePath)),
-            new(newFilePath, DiffGenerator.GenerateUnifiedDiff(string.Empty, newFileContent, newFilePath))
-        };
+        CompositeSolutionMutationPlanner.FileEdit[] edits =
+        [
+            new(new(filePath, updatedOriginalContent, CompositeFileMutationMode.Edit), originalContent),
+            new(new(newFilePath, newFileContent, CompositeFileMutationMode.Create), null)
+        ];
+        // Refuses, before a token exists, a diff that cannot show every write.
+        var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
 
-        var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description, mutations);
+        var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description,
+            edits.Select(edit => edit.Mutation).ToArray());
         return new RefactoringPreviewDto(token, description, changes, null);
     }
 

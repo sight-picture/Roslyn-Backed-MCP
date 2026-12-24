@@ -58,6 +58,23 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         Assert.AreEqual(existing, await File.ReadAllTextAsync(existingPath));
     }
 
+    // composite-preview-complete-review: turns red if a truncated class-split diff yields a token.
+    [TestMethod]
+    public async Task Split_RefusesWhenTheReviewCannotShowTheMovedMember()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var sourcePath = workspace.GetPath("SampleLib", "Worker.cs");
+        await File.WriteAllTextAsync(sourcePath,
+            $"public class Worker\n{{\n    public string Move() => \"{new string('x', 20000)}\";\n}}\n");
+        await workspace.LoadAsync();
+        var split = new ClassSplitOrchestrator(WorkspaceManager, new CompositePreviewStore(), Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            split.PreviewSplitClassAsync(workspace.WorkspaceId, sourcePath, "Worker", ["Move"], "Worker.Move.cs", CancellationToken.None));
+
+        StringAssert.Contains(error.Message, "diff review budget");
+    }
+
     [TestMethod]
     public async Task Split_DestinationCreatedAfterDriftCheckPreservesBothFiles()
     {
