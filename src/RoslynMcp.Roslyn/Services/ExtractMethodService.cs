@@ -975,7 +975,8 @@ public sealed class ExtractMethodService : IExtractMethodService
     /// Applies the containing-type guard (same-type unless cross-file) and the semantic-type guard
     /// (every free variable must carry the same <see cref="ITypeSymbol"/> as the example's).
     /// Refuses extraction when a candidate's binding cannot be proven equivalent to the example, or when
-    /// its use site needs a variable or a compile-time constant (<see cref="SharedExpressionUseSite"/>).
+    /// its use site needs a variable or a compile-time constant, or it writes a variable the helper would receive by
+    /// value (<see cref="SharedExpressionUseSite"/>).
     /// Occurrences inside expression trees are skipped and counted, never rewritten.
     /// </summary>
     private static async Task<(List<ExpressionHit> Hits, int ExpressionTreeOccurrences)> CollectMatchingExpressionHitsAsync(
@@ -1028,7 +1029,8 @@ public sealed class ExtractMethodService : IExtractMethodService
                 // Use-site guard, for the example and every candidate. An occurrence inside an expression tree
                 // stays unchanged (a helper call would change the tree a provider receives). A helper call is a
                 // value, so an occurrence that needs a variable (assignment target, ref/out/in argument, mutated
-                // struct receiver) cannot be replaced by it and refuses the extraction.
+                // struct receiver) cannot be replaced by it and refuses the extraction, as does one that writes a
+                // variable the helper would receive by value.
                 var useSite = SharedExpressionUseSite.Classify(candidate, docModel, ct);
                 if (useSite == SharedExpressionUseSiteKind.ExpressionTree)
                 {
@@ -1111,6 +1113,10 @@ public sealed class ExtractMethodService : IExtractMethodService
                 throw new PublicInvalidOperationException(
                     $"The expression at {location} is used where a writable variable or by-reference storage is required, " +
                     "which a value-returning helper cannot provide. Select a different example or narrow the extraction scope.");
+            case SharedExpressionUseSiteKind.WritesCapturedVariable:
+                throw new PublicInvalidOperationException(
+                    $"The expression at {location} writes, or may write (including through a non-readonly call), a local or " +
+                    "parameter that the helper would receive by value. Select a different example or narrow the extraction scope.");
         }
     }
 
@@ -1278,20 +1284,13 @@ public sealed class ExtractMethodService : IExtractMethodService
     }
 
     /// <summary>
-    /// Per free variable of one hit: the flow state at its first evaluated reference in that hit's model,
-    /// and whether the expression writes it (unknown analysis counts as written, the conservative choice).
+    /// Per free variable of one hit: the flow state at its first evaluated reference in that hit's model.
     /// </summary>
-    private static IReadOnlyList<VariableEntryFlow> CollectEntryFlows(
+    private static IReadOnlyList<NullableFlowState> CollectEntryFlows(
         ExpressionSyntax expression, IReadOnlyList<FreeVariable> freeVariables, SemanticModel model)
     {
-        if (freeVariables.Count == 0) return [];
-
-        var analysis = model.AnalyzeDataFlow(expression);
         return freeVariables
-            .Select(variable => new VariableEntryFlow(
-                FirstEvaluatedReferenceFlowState(expression, variable.Symbol, model),
-                analysis is not { Succeeded: true }
-                    || analysis.WrittenInside.Any(written => SymbolEqualityComparer.Default.Equals(written, variable.Symbol))))
+            .Select(variable => FirstEvaluatedReferenceFlowState(expression, variable.Symbol, model))
             .ToList();
     }
 
@@ -1312,7 +1311,7 @@ public sealed class ExtractMethodService : IExtractMethodService
 
     /// <summary>
     /// Helper parameter types: the example's declared type adjusted by the flow of every hit, never the first hit
-    /// alone. Any None (oblivious) or write keeps the declared type; otherwise any MaybeNull entry widens, and
+    /// alone. Any None (oblivious) keeps the declared type; otherwise any MaybeNull entry widens, and
     /// only all-NotNull entries narrow.
     /// </summary>
     private static List<FreeVariable> AdjustSharedHelperParameters(
@@ -1328,12 +1327,12 @@ public sealed class ExtractMethodService : IExtractMethodService
         return adjusted;
     }
 
-    private static ITypeSymbol ApplyAggregatedEntryFlow(ITypeSymbol declared, IReadOnlyList<VariableEntryFlow> flows)
+    private static ITypeSymbol ApplyAggregatedEntryFlow(ITypeSymbol declared, IReadOnlyList<NullableFlowState> flows)
     {
-        if (flows.Any(flow => flow.Written || flow.EntryState == NullableFlowState.None))
+        if (flows.Any(flow => flow == NullableFlowState.None))
             return declared;
 
-        var aggregate = flows.Any(flow => flow.EntryState == NullableFlowState.MaybeNull)
+        var aggregate = flows.Any(flow => flow == NullableFlowState.MaybeNull)
             ? NullableFlowState.MaybeNull
             : NullableFlowState.NotNull;
         return ApplyEntryFlowState(declared, aggregate);
@@ -1405,14 +1404,11 @@ public sealed class ExtractMethodService : IExtractMethodService
 
     private sealed record FreeVariable(string Name, ITypeSymbol Type, ISymbol Symbol);
 
-    /// <summary>Entry flow state of one free variable at one hit, and whether the hit's expression writes it.</summary>
-    private sealed record VariableEntryFlow(NullableFlowState EntryState, bool Written);
-
     private sealed record ExpressionHit(
         Document Document,
         ExpressionSyntax Expression,
         IReadOnlyList<FreeVariable> FreeVariables,
         bool NeedsQualifiedOwner,
         int Index,
-        IReadOnlyList<VariableEntryFlow> EntryFlows);
+        IReadOnlyList<NullableFlowState> EntryFlows);
 }

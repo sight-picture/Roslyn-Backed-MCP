@@ -235,35 +235,32 @@ internal static class ExtractMethodSafety
     /// Whether this use can change the variable's storage, following value-type receivers (<c>s.Field.Bump()</c>,
     /// <c>s[0] = 1</c>). A type that is not known to be a reference type counts as a value type.
     /// </summary>
-    private static (bool Writes, string? TypeParameterCall) Mutation(
+    internal static (bool Writes, string? TypeParameterCall) Mutation(
         ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
         while (true)
         {
-            while (expression.Parent is ParenthesizedExpressionSyntax parenthesized) expression = parenthesized;
+            expression = SharedExpressionUseSite.OutermostSameVariable(expression);
             if (model.GetTypeInfo(expression, ct).Type is not { IsReferenceType: false } type) break;
 
-            if (expression.Parent is MemberAccessExpressionSyntax member && member.Expression == expression)
+            // The step from the value to what it contains: `value.Member`, `value[…]`, or the leftmost binding of
+            // `value?.…`.
+            ExpressionSyntax? path = expression.Parent switch
             {
-                if (member.Parent is InvocationExpressionSyntax call && call.Expression == member)
-                    return CallMutation(type, call, model, ct);
-                expression = member;
-            }
-            else if (expression.Parent is ElementAccessExpressionSyntax element && element.Expression == expression)
-            {
-                expression = element;
-            }
-            else if (expression.Parent is ConditionalAccessExpressionSyntax
-            {
-                WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } conditionalCall,
-            } conditional && conditional.Expression == expression)
-            {
-                return CallMutation(type, conditionalCall, model, ct);
-            }
-            else
-            {
-                break;
-            }
+                MemberAccessExpressionSyntax member when member.Expression == expression => member,
+                ElementAccessExpressionSyntax element when element.Expression == expression => element,
+                ConditionalAccessExpressionSyntax conditional when conditional.Expression == expression =>
+                    conditional.WhenNotNull.DescendantNodesAndSelf().OfType<ExpressionSyntax>().FirstOrDefault(node =>
+                        node is MemberBindingExpressionSyntax or ElementBindingExpressionSyntax),
+                _ => null,
+            };
+            if (path is null) break;
+            if (path.Parent is InvocationExpressionSyntax call && call.Expression == path)
+                return CallMutation(type, call, model, ct);
+
+            // A readonly struct cannot change through its members: what `span[0] = x` writes lives elsewhere.
+            if (type.IsReadOnly) return (false, null);
+            expression = path;
         }
 
         return (SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
