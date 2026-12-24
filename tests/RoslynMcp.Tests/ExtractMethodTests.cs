@@ -1087,6 +1087,8 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("int n = 0; var g = Make();", "n = n + 5; _seen = g();", "return _seen; System.Func<int> Make() => () => n;", 5)]
     [DataRow("System.Func<int> g = null; var n = 0; for (var i = 0; i < 2; i++) {", "n = n + 5; if (g != null) _seen = g();", "g ??= () => n; } return _seen;", 10)]
     [DataRow("var s = new T(); int Get() => s.Get();", "s.Bump();", "return Get();", 1)]
+    // Nullable<T>.ToString() runs on the stored value, not on a copy.
+    [DataRow("Counter? n = new Counter();", "n.ToString();", "return n.GetValueOrDefault().N;", 1)]
     public async Task ExtractMethod_CapturedOrMutatedVariable_KeepsRuntimeBehavior(
         string before, string selectedLine, string after, int expected)
     {
@@ -1174,6 +1176,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "    {",
             "        public int N;",
             "        public void Bump() => N++;",
+            "        public override string ToString() { N++; return \"Counter\"; }",
             "        public int Get() => N;",
             "        public void Dispose() { }",
             "        public int this[int index] { get => N; set => N = value; }",

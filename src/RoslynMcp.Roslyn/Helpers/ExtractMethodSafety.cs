@@ -294,10 +294,14 @@ internal static class ExtractMethodSafety
         else if (receiver is ITypeParameterSymbol)
             writes = !method.IsStatic && !method.IsReadOnly && method.Name != nameof(GetType);
         else
-            // Nullable<T> holds its value in a readonly field, so its members work on a copy.
+            // Nullable<T>.ToString, Equals and GetHashCode run on the stored value, so they write when it can change.
             writes = !method.IsStatic && !method.IsReadOnly
                 && method.ContainingType is { IsValueType: true, IsReadOnly: false }
-                && method.ContainingType.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
+                && method.ContainingType is not
+                {
+                    OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+                    TypeArguments: [{ IsReadOnly: true } or { TypeKind: TypeKind.Enum }],
+                };
 
         return (writes, writes && receiver is ITypeParameterSymbol ? method.Name : null);
     }
