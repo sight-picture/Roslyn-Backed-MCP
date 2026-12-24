@@ -124,7 +124,7 @@ internal static class ExtractMethodSafety
             : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
         if (uses.Any(use => use.Name.SpanStart < horizon && AliasesStorage(use.Name, model, ct))) return true;
 
-        if(uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
+        if (uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
         {
             // A write ahead of the selection finished before the copy was taken, unless control can come back to it.
             var canRunAgain = hasGoto || sharingLoops.Count > 0
