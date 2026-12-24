@@ -29,7 +29,7 @@ internal sealed class FakeUndo : IUndoService
 
     public PreparedUndoCapture Prepare(string workspaceId, string description, object? preApplySolution,
         IReadOnlyList<FileSnapshotDto>? fileSnapshots) =>
-        new(workspaceId, description, preApplySolution, fileSnapshots, 0, DateTime.UtcNow);
+        new(workspaceId, description, preApplySolution, fileSnapshots, 0, DateTime.UtcNow, []);
 
     public UndoCaptureId Publish(PreparedUndoCapture prepared, IReadOnlyList<FileSnapshotDto>? ownedSnapshots,
         UndoRecoveryMode recoveryMode) => UndoCaptureId.None;

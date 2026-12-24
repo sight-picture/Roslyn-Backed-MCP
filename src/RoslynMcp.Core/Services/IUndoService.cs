@@ -136,8 +136,13 @@ public readonly record struct UndoCaptureId(long Value)
 }
 
 /// <summary>Pre-apply state sampled before any mutation, independent of the pending slot.</summary>
+/// <param name="LoadedProjectFiles">
+/// Project files that had loaded documents at capture time. A revert whose reload reports a workspace
+/// failure and no longer loads one of them is not complete.
+/// </param>
 public sealed record PreparedUndoCapture(string WorkspaceId, string Description, object? PreApplySolution,
-    IReadOnlyList<FileSnapshotDto>? FileSnapshots, int PreApplyWorkspaceVersion, DateTime CapturedAtUtc);
+    IReadOnlyList<FileSnapshotDto>? FileSnapshots, int PreApplyWorkspaceVersion, DateTime CapturedAtUtc,
+    IReadOnlyList<string> LoadedProjectFiles);
 
 /// <summary>How a published pre-image can safely be used.</summary>
 public enum UndoRecoveryMode

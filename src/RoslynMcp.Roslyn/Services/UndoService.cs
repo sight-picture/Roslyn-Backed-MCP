@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
@@ -37,8 +38,9 @@ namespace RoslynMcp.Roslyn.Services;
 /// nothing, and FAILS CLOSED when the apply also added/removed documents or projects or changed
 /// references or options, which it cannot undo.
 ///
-/// A restore whose workspace reload or version restore does not complete reports failure and retains
-/// the snapshot; the retry finishes the sync (the solution path replays the restore set it recorded).
+/// A restore whose workspace reload or version restore does not complete, or whose reload fails to load a
+/// project that loaded at capture time, reports failure and retains the snapshot; the retry finishes the
+/// sync (the solution path replays the restore set it recorded).
 /// </summary>
 public sealed class UndoService : IUndoService, IDisposable
 {
@@ -120,8 +122,13 @@ public sealed class UndoService : IUndoService, IDisposable
         if (preApplySolution is not null && preApplySolution is not Solution)
             throw InvalidOperationErrors.Internal("preApplySolution must be a Roslyn Solution or null.");
 
+        var loadedProjectFiles = _workspaceManager.GetStatus(workspaceId).Projects
+            .Where(project => project.DocumentCount > 0)
+            .Select(project => project.FilePath)
+            .ToArray();
+
         return new PreparedUndoCapture(workspaceId, description, preApplySolution, fileSnapshots,
-            _workspaceManager.GetCurrentVersion(workspaceId), DateTime.UtcNow);
+            _workspaceManager.GetCurrentVersion(workspaceId), DateTime.UtcNow, loadedProjectFiles);
     }
 
     public UndoCaptureId Publish(
@@ -151,7 +158,8 @@ public sealed class UndoService : IUndoService, IDisposable
                 SequenceNumber: 0,
                 AffectedFiles: Array.Empty<string>(),
                 capture,
-                recoveryMode);
+                recoveryMode,
+                prepared.LoadedProjectFiles);
             return capture;
         }
     }
@@ -585,7 +593,7 @@ public sealed class UndoService : IUndoService, IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (snapshot.RecoveryMode == UndoRecoveryMode.ReloadOnly)
-            return ReloadForRecoveryAsync(workspaceId, restoreVersion: null, cancellationToken);
+            return ReloadForRecoveryAsync(snapshot, restoreVersion: null, filesRestored: false, cancellationToken);
 
         // No solution plus an explicitly empty file capture owns no effects. Missing
         // captures and solution-backed empty lists retain their existing restore paths.
@@ -604,22 +612,58 @@ public sealed class UndoService : IUndoService, IDisposable
     /// <summary>
     /// Reloads the workspace and, when <paramref name="restoreVersion"/> is given, lowers the workspace
     /// version back to it so preview tokens created before the reverted apply stay valid. False when
-    /// either step failed: the workspace is not synchronized and the caller must retain the snapshot.
+    /// either step failed or the reload lost a project (<see cref="FindLostProject"/>): the workspace is
+    /// not synchronized and the caller must retain the snapshot. <paramref name="filesRestored"/> only
+    /// selects what the warning says about the files on disk.
     /// </summary>
-    private async Task<bool> ReloadForRecoveryAsync(string workspaceId, int? restoreVersion, CancellationToken cancellationToken)
+    private async Task<bool> ReloadForRecoveryAsync(
+        UndoSnapshot snapshot, int? restoreVersion, bool filesRestored, CancellationToken cancellationToken)
     {
+        var workspaceId = snapshot.WorkspaceId;
+        var disk = filesRestored
+            ? "The files are already restored on disk; do not undo them by hand."
+            : "The file restore is not confirmed complete.";
+        const string Retry =
+            "after a failed revert_apply_by_sequence, repeat it with the same sequence number; after any other failure "
+            + "(a verify rollback included), call revert_last_apply, only if nothing has been applied since.";
         try
         {
-            await _workspaceManager.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
+            var status = await _workspaceManager.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
+            if (FindLostProject(status, snapshot.LoadedProjectFiles) is { } lostProject)
+            {
+                _logger.LogWarning(
+                    "Undo workspace reload for {WorkspaceId} did not load project {ProjectFile}. {DiskState} Once the project loads, {Retry}",
+                    workspaceId, lostProject, disk, Retry);
+                return false;
+            }
+
             if (restoreVersion is { } version)
                 _workspaceManager.RestoreVersion(workspaceId, version);
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or KeyNotFoundException)
         {
-            _logger.LogWarning(ex, "Undo workspace reload or version restore failed for {WorkspaceId}", workspaceId);
+            _logger.LogWarning(
+                ex,
+                "Undo workspace reload or version restore failed for {WorkspaceId}. {DiskState} Once the cause is resolved, {Retry}",
+                workspaceId, disk, Retry);
             return false;
         }
+    }
+
+    /// <summary>
+    /// The first project file that had documents at capture time, still exists, and has none after a reload
+    /// that reported a workspace failure; else null. The baseline is the capture, not the previous attempt,
+    /// so a retry over a still-broken project fails again; a project already broken at capture, removed from
+    /// the solution or emptied without a load failure does not count.
+    /// </summary>
+    private static string? FindLostProject(WorkspaceStatusDto status, IReadOnlyList<string> loadedProjectFiles)
+    {
+        if (!status.WorkspaceDiagnostics.Any(diagnostic => diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" }))
+            return null;
+
+        return loadedProjectFiles.FirstOrDefault(file => File.Exists(file)
+            && !status.Projects.Any(project => project.DocumentCount > 0 && FileSystemPath.Comparer.Equals(project.FilePath, file)));
     }
 
     private async Task<bool> RevertFromFileSnapshotsAsync(
@@ -701,7 +745,7 @@ public sealed class UndoService : IUndoService, IDisposable
 
         // `|| diskOk`: a retry finds a file the apply created already deleted, and must still reload.
         if ((restoredAny || diskOk)
-            && !await ReloadForRecoveryAsync(workspaceId, restoreVersion, cancellationToken).ConfigureAwait(false))
+            && !await ReloadForRecoveryAsync(snapshot, restoreVersion, filesRestored: diskOk, cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -1153,7 +1197,8 @@ public sealed class UndoService : IUndoService, IDisposable
         // caches for a revert that did nothing would let them serve stale entries.
         if (anyDiskWrite)
         {
-            if (!await ReloadForRecoveryAsync(workspaceId, snapshot.PreApplyWorkspaceVersion, cancellationToken).ConfigureAwait(false))
+            if (!await ReloadForRecoveryAsync(
+                    snapshot, snapshot.PreApplyWorkspaceVersion, filesRestored: diskOk, cancellationToken).ConfigureAwait(false))
                 return false;
         }
         else if (workspaceApplied)
@@ -1214,7 +1259,8 @@ public sealed class UndoService : IUndoService, IDisposable
         int SequenceNumber,
         IReadOnlyList<string> AffectedFiles,
         UndoCaptureId CaptureId,
-        UndoRecoveryMode RecoveryMode)
+        UndoRecoveryMode RecoveryMode,
+        IReadOnlyList<string> LoadedProjectFiles)
     {
         /// <summary>
         /// Solution-path restore set of an attempt that started persisting. Written and read only by the
