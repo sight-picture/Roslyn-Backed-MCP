@@ -112,6 +112,8 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
     [DataRow("T t", "(t?.P = 3) + 1")]
     [DataRow("T t", "t?.F().ToString() + \"a\"")]
     [DataRow("T t", "(t!.P = 3) + 1")]
+    // A fixed-size buffer is typed as a pointer but lives inside the struct.
+    [DataRow("Holder h", "(h.Items[0] = 1) + 1")]
     public async Task ExpressionWritingCapturedVariable_RefusesBeforeToken(string parameter, string expression)
     {
         var source = CapturedSource(parameter, expression);
@@ -124,10 +126,13 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
         });
     }
 
-    // Neither writes the variable: an `in` argument only reads it, and a span element lives outside the span.
+    // Neither writes the variable: an `in` argument only reads what its path reaches, a span element
+    // lives outside the variable, and Nullable<T> members work on a copy.
     [TestMethod]
     [DataRow("int a", "ValueContextTarget.Peek(in a) + 1")]
     [DataRow("Span<int> span", "(span[0] = 3) + 1")]
+    [DataRow("ValueCounter s", "ValueContextTarget.Peek(in s.N) + 1")]
+    [DataRow("int? n", "n.ToString() + \"a\"")]
     public async Task ExpressionNotWritingCapturedVariable_Extracts(string parameter, string expression)
     {
         var source = CapturedSource(parameter, expression);
@@ -143,7 +148,8 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
     private static string CapturedSource(string parameter, string expression) =>
         "using System;\n" + TargetSource +
         "public interface IHas { int P { get; set; } int F(); }\n" +
-        "public static class CapturedCase<T> where T : IHas\n{\n" +
+        "public unsafe struct Holder { public fixed int Items[1]; }\n" +
+        "public static unsafe class CapturedCase<T> where T : IHas\n{\n" +
         $"    public static void A({parameter}) {{ var r = {expression}; }}\n" +
         $"    public static void B({parameter}) {{ var r = {expression}; }}\n" +
         "}\n";

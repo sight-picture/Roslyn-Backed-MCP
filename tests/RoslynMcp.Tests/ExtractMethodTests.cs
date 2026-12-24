@@ -1068,6 +1068,8 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("var s = new T();", "s!.P = 3;", "return s.Get();", 3)]
     [DataRow("var s = new Counter();", "s.Changed += () => { };", "return s.HasHandler() ? 1 : 0;", 1)]
     // Copies that cannot differ keep extracting.
+    // An `in` argument cannot write, so this `foreach` variable never has to be passed by reference.
+    [DataRow("foreach (var s in new Counter[1]) {", "_seen = Peek(in s.N) + 1;", "_seen += s.N; } return _seen;", 1)]
     // A span element lives outside the span, so this `foreach` variable never has to be passed by reference.
     [DataRow("foreach (var span in new Spans()) {", "span[0] = 3;", "_seen += span[0]; } return _seen;", 3)]
     [DataRow("int n = 1; n = 2;", "System.Func<int> g = () => n; _seen = g();", "return _seen;", 2)]
@@ -1092,6 +1094,38 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         // rows for copies that cannot differ, and for closures that cannot run during the selection, guard the opposite
         // break: refusing or re-wiring a copy that behaves like the original.
         var source = SharedStorageProbe("public static int Run() => Host<Counter>.M(0);", "int M(int seed)", before, selectedLine, after);
+        await AssertExtractionKeepsResultAsync(source, selectedLine, expected);
+    }
+
+    [TestMethod]
+    // A write through a pointer does not write the pointer, which here cannot be passed by reference.
+    [DataRow("var a = new int[1]; fixed (int* p = a) {", "p[0] = 1;", "a[0] += p[0] - 1; } return a[0];", 1)]
+    // A fixed-size buffer is typed as a pointer but lives inside the struct, so the struct is written.
+    [DataRow("var h = new Holder { Seed = 1 };", "h.Items[0] = h.Seed;", "return h.Items[0];", 1)]
+    public async Task ExtractMethod_WriteThroughPointerType_KeepsRuntimeBehavior(
+        string before, string selectedLine, string after, int expected)
+    {
+        var source = string.Join('\n',
+            "namespace SampleLib;",
+            "",
+            "public static unsafe class Probe",
+            "{",
+            "    internal struct Holder { public fixed int Items[1]; public int Seed; }",
+            "    public static int Run()",
+            "    {",
+            "        " + before,
+            "        " + selectedLine,
+            "        " + after,
+            "    }",
+            "}",
+            "");
+
+        await AssertExtractionKeepsResultAsync(source, selectedLine, expected);
+    }
+
+    /// <summary>Extracts <paramref name="selectedLine"/>, applies the preview and runs the result.</summary>
+    private async Task AssertExtractionKeepsResultAsync(string source, string selectedLine, int expected)
+    {
         var lines = source.Split('\n');
         var line = Array.FindIndex(lines, candidate => candidate.Trim() == selectedLine);
 
@@ -1168,6 +1202,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "        }",
             "    }",
             "    private static void RefBump(this ref Counter counter) => counter.N++;",
+            "    private static int Peek(in int value) => value;",
             "}",
             "");
 
@@ -1285,6 +1320,15 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         var solutionPath = CreateSampleSolutionCopy();
         var fixturePath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", fileName);
         await File.WriteAllTextAsync(fixturePath, source);
+        // Pointer fixtures need the project to allow unsafe code.
+        if (source.Contains("unsafe ", StringComparison.Ordinal))
+        {
+            var projectPath = Path.Combine(Path.GetDirectoryName(solutionPath)!, "SampleLib", "SampleLib.csproj");
+            var project = System.Xml.Linq.XDocument.Load(projectPath);
+            project.Root!.Add(new System.Xml.Linq.XElement(
+                "PropertyGroup", new System.Xml.Linq.XElement("AllowUnsafeBlocks", "true")));
+            project.Save(projectPath);
+        }
 
         var loadResult = await WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None);
         try

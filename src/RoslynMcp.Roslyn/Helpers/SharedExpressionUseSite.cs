@@ -147,13 +147,8 @@ internal static class SharedExpressionUseSite
         var analysis = model.AnalyzeDataFlow(expression);
         return analysis is not { Succeeded: true }
             || captured.Any(use => analysis.WrittenInside.Contains(use.Symbol!, SymbolEqualityComparer.Default)
-                // An explicit `in` argument counts as a storage use but cannot write.
-                || (!IsInArgument(use.Name) && ExtractMethodSafety.Mutation(use.Name, model, ct).Writes));
+                || ExtractMethodSafety.Mutation(use.Name, model, ct).Writes);
     }
-
-    /// <summary>Whether <paramref name="name"/> is itself the operand of an argument written with <c>in</c>.</summary>
-    internal static bool IsInArgument(ExpressionSyntax name) =>
-        OutermostSameVariable(name).Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.InKeyword };
 
     /// <summary>
     /// The outermost expression that still denotes the same variable as <paramref name="expression"/>: parentheses,

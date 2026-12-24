@@ -141,8 +141,7 @@ internal static class ExtractMethodSafety
         var reported = moved.Any(statement => model.AnalyzeDataFlow(statement) is { Succeeded: true } flow
             && flow.WrittenInside.Contains(variable, SymbolEqualityComparer.Default));
         var unreported = uses
-            .Where(use => use.InMoved && use.Writes && (use.TypeParameterCall is not null
-                || (!reported && !SharedExpressionUseSite.IsInArgument(use.Name))))
+            .Where(use => use.InMoved && use.Writes && (use.TypeParameterCall is not null || !reported))
             .ToList();
         if (unreported.Count == 0) return false;
 
@@ -248,6 +247,7 @@ internal static class ExtractMethodSafety
     {
         while (true)
         {
+            var operand = expression;
             expression = SharedExpressionUseSite.OutermostSameVariable(expression);
             if (model.GetTypeInfo(expression, ct).Type is not { IsReferenceType: false } type) break;
 
@@ -263,6 +263,13 @@ internal static class ExtractMethodSafety
                 _ => null,
             };
             if (path is null) break;
+            // A write through a pointer changes what it points to, not the variable. A fixed-size buffer is typed as a
+            // pointer too but lives inside its struct; `operand` is that member before widening.
+            if (type.TypeKind == TypeKind.Pointer
+                && model.GetSymbolInfo(operand, ct).Symbol is not IFieldSymbol { IsFixedSizeBuffer: true })
+            {
+                return (false, null);
+            }
             if (path.Parent is InvocationExpressionSyntax call && call.Expression == path)
                 return CallMutation(type, call, model, ct);
 
@@ -271,7 +278,9 @@ internal static class ExtractMethodSafety
             expression = path;
         }
 
-        return (SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
+        // An `in` argument cannot write what it passes, however deep the path that reaches it.
+        var passedIn = expression.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.InKeyword };
+        return (!passedIn && SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
     }
 
     private static (bool Writes, string? TypeParameterCall) CallMutation(
@@ -285,8 +294,10 @@ internal static class ExtractMethodSafety
         else if (receiver is ITypeParameterSymbol)
             writes = !method.IsStatic && !method.IsReadOnly && method.Name != nameof(GetType);
         else
+            // Nullable<T> holds its value in a readonly field, so its members work on a copy.
             writes = !method.IsStatic && !method.IsReadOnly
-                && method.ContainingType is { IsValueType: true, IsReadOnly: false };
+                && method.ContainingType is { IsValueType: true, IsReadOnly: false }
+                && method.ContainingType.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
 
         return (writes, writes && receiver is ITypeParameterSymbol ? method.Name : null);
     }
