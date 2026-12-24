@@ -376,6 +376,14 @@ public sealed class RefactoringService : IRefactoringService
             return InvalidPreviewResult();
         }
 
+        // A new file is never written over an existing one: the destination may have been occupied
+        // before the preview, or become occupied after it. Refused before undo capture and writes.
+        if (AddsDocumentAtOccupiedPath(currentSolution, preparation))
+        {
+            _previewStore.Invalidate(previewToken);
+            return OccupiedDestinationResult();
+        }
+
         var alreadySatisfied = ReferenceEquals(preparation.ModifiedSolution, currentSolution);
         var preparedUndo = _undoService?.Prepare(
             workspaceId,
@@ -445,6 +453,25 @@ public sealed class RefactoringService : IRefactoringService
             false,
             [],
             "Preview token is invalid, expired, or stale because the workspace changed since the preview was generated. Please create a new preview.");
+
+    private static bool AddsDocumentAtOccupiedPath(Solution currentSolution, RefactoringApplyPreparation preparation)
+    {
+        var projectChanges = preparation.SolutionChanges.GetProjectChanges().ToList();
+        var removed = projectChanges.SelectMany(change => change.GetRemovedDocuments()).ToHashSet();
+        // A document without a path is left to the persistence validator, which refuses it.
+        return projectChanges
+            .SelectMany(change => change.GetAddedDocuments())
+            .Select(id => preparation.ModifiedSolution.GetDocument(id)?.FilePath)
+            .Any(path => !string.IsNullOrWhiteSpace(path)
+                && DestinationFileCollision.IsOccupiedAfterRemovals(currentSolution, path, removed));
+    }
+
+    private static ApplyResultDto OccupiedDestinationResult() =>
+        new(
+            false,
+            [],
+            "Cannot apply changes: a destination for a new file is already occupied on disk or in the workspace. " +
+            "Choose a different destination and create a new preview.");
 
     private static ApplyResultDto TruncatedPreviewResult() =>
         new(
