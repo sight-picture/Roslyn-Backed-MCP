@@ -98,7 +98,226 @@ internal static class ExtractMethodSafety
     }
 
     /// <summary>
-    /// <c>ref</c> and <c>out</c> parameters are passed by reference; other parameters and results are emitted by value.
+    /// Whether a by-value copy of <paramref name="variable"/> can behave differently from the variable itself. A closure
+    /// shares its storage: one created by the moved statements keeps the copy, and one that can run while they execute
+    /// reads or writes the original instead of it. Without either, data flow returns every write except a call through
+    /// a type-parameter receiver, which mutates a value-type argument in place.
+    /// </summary>
+    public static bool CopyCanDiverge(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        ISymbol variable,
+        CancellationToken ct)
+    {
+        var declaration = variable.DeclaringSyntaxReferences[0].GetSyntax(ct);
+        var uses = UsesOf(model, member, moved, variable, declaration, ct);
+        var ancestors = moved[0].Ancestors().TakeWhile(node => node != member).ToList();
+        var hasGoto = member.DescendantNodes().OfType<GotoStatementSyntax>().Any();
+        var sharingLoops = ancestors.Where(node => SharesAcrossIterations(node, declaration)).ToList();
+
+        if (uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
+        {
+            // A write ahead of the selection finished before the copy was taken, unless control can come back to it.
+            var canRunAgain = hasGoto || sharingLoops.Count > 0
+                || ancestors.Any(node => node is LocalFunctionStatementSyntax);
+            return uses.Any(use => use.Writes && (use.Function is not null || use.InMoved))
+                || uses.Any(use => use.Writes && (canRunAgain || use.Name.Span.End > moved[0].SpanStart));
+        }
+
+        // A closure created at or past this position does not exist yet while the selection runs. A goto, or a
+        // selection that is itself inside a closure, can run the selection after any position in the member.
+        var horizon = hasGoto || ancestors.Any(node => IsFunction(node) && !node.Span.Contains(declaration.Span))
+            ? member.Span.End
+            : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
+        var running = uses
+            .Where(use => use.Function is { } function
+                && CanRunDuringSelection(model, member, moved, function, horizon, [], ct))
+            .ToHashSet();
+        if (running.Count > 0 && uses.Any(use => use.Writes && (use.InMoved || running.Contains(use)))) return true;
+
+        var calls = uses.Where(use => use.InMoved).Select(use => use.TypeParameterCall).OfType<string>().ToList();
+        if (calls.Count == 0) return false;
+
+        // The mutation matters only where the variable is observed again; Dispose observes a using variable.
+        return hasGoto || sharingLoops.Count > 0
+            || uses.Any(use => !use.InMoved && (use.Function is not null || use.Name.SpanStart >= moved[^1].Span.End))
+            || (variable is ILocalSymbol { IsUsing: true }
+                && calls.Any(call => call is not (nameof(ToString) or nameof(Equals) or nameof(GetHashCode))));
+    }
+
+    /// <summary>
+    /// Whether the closure <paramref name="function"/> can exist or run while the moved statements execute. A lambda or
+    /// query exists from where it is written; a local function is hoisted, so only its references say when it runs.
+    /// </summary>
+    private static bool CanRunDuringSelection(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        SyntaxNode function,
+        int horizon,
+        HashSet<SyntaxNode> visited,
+        CancellationToken ct)
+    {
+        if (function.Span.Contains(moved[0].Span)) return true;
+        if (!visited.Add(function)) return false;
+
+        // The closure around a node that does not also hold the selection: that node runs only when the closure does.
+        SyntaxNode? Enclosing(SyntaxNode node) => node.Ancestors().TakeWhile(ancestor => ancestor != member)
+            .FirstOrDefault(ancestor => IsFunction(ancestor) && !ancestor.Span.Contains(moved[0].Span));
+        bool Runs(SyntaxNode closure) => CanRunDuringSelection(model, member, moved, closure, horizon, visited, ct);
+
+        if (Enclosing(function) is { } outer) return Runs(outer);
+        if (function is not LocalFunctionStatementSyntax local) return function.SpanStart < horizon;
+
+        var symbol = model.GetDeclaredSymbol(local, ct);
+        return member.DescendantNodes().OfType<SimpleNameSyntax>()
+            .Where(name => name.Identifier.ValueText == local.Identifier.ValueText && !local.Span.Contains(name.Span)
+                && BoundSymbols(model, [name], ct).Contains(symbol, SymbolEqualityComparer.Default))
+            .Any(name => moved.Any(statement => statement.Span.Contains(name.Span))
+                || (Enclosing(name) is { } caller ? Runs(caller) : name.SpanStart < horizon));
+    }
+
+    private static bool IsFunction(SyntaxNode node) =>
+        node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax;
+
+    /// <summary>
+    /// A variable declared by the moved statements and returned is copied into the caller. A closure created by the
+    /// moved statements keeps the original, so a later write on either side is not seen by the other.
+    /// </summary>
+    public static string? FindReturnedSharedVariableRefusal(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        IReadOnlySet<ISymbol> carried,
+        CancellationToken ct)
+    {
+        var shared = carried.FirstOrDefault(variable =>
+        {
+            if (IsDeclaredOutside(variable, member, moved)) return false;
+            var uses = UsesOf(model, member, moved, variable, variable.DeclaringSyntaxReferences[0].GetSyntax(ct), ct);
+            return uses.Any(use => use.Function is not null && use.InMoved)
+                && uses.Any(use => use.Writes && (use.Function is not null || !use.InMoved));
+        });
+        return shared is null
+            ? null
+            : $"Cannot extract: '{shared.Name}' is declared in the selection, returned to the caller and also captured by " +
+                "a lambda or local function there, so the caller's copy and the captured variable would no longer change " +
+                "together. Include every later use in the selection.";
+    }
+
+    /// <summary>One reference to a variable inside the enclosing member.</summary>
+    private sealed record VariableUse(
+        IdentifierNameSyntax Name, bool InMoved, SyntaxNode? Function, bool Writes, string? TypeParameterCall);
+
+    private static List<VariableUse> UsesOf(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        IReadOnlyList<StatementSyntax> moved,
+        ISymbol variable,
+        SyntaxNode declaration,
+        CancellationToken ct) =>
+        member.DescendantNodes().OfType<IdentifierNameSyntax>()
+            .Where(name => name.Identifier.ValueText == variable.Name && name.Parent is not NameColonSyntax
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name, ct).Symbol, variable))
+            .Select(name =>
+            {
+                var (writes, typeParameterCall) = Mutation(name, model, ct);
+                // A function or query between the reference and the declaration captures the variable.
+                var capturing = name.Ancestors().TakeWhile(node => node != member)
+                    .FirstOrDefault(node => IsFunction(node) && !node.Span.Contains(declaration.Span));
+                return new VariableUse(
+                    name, moved.Any(statement => statement.Span.Contains(name.Span)), capturing, writes, typeParameterCall);
+            })
+            .ToList();
+
+    /// <summary>
+    /// Whether this use can change the variable's storage, following value-type receivers (<c>s.Field.Bump()</c>,
+    /// <c>s[0] = 1</c>). A type that is not known to be a reference type counts as a value type.
+    /// </summary>
+    private static (bool Writes, string? TypeParameterCall) Mutation(
+        ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        while (true)
+        {
+            while (expression.Parent is ParenthesizedExpressionSyntax parenthesized) expression = parenthesized;
+            if (model.GetTypeInfo(expression, ct).Type is not { IsReferenceType: false } type) break;
+
+            if (expression.Parent is MemberAccessExpressionSyntax member && member.Expression == expression)
+            {
+                if (member.Parent is InvocationExpressionSyntax call && call.Expression == member)
+                    return CallMutation(type, call, model, ct);
+                expression = member;
+            }
+            else if (expression.Parent is ElementAccessExpressionSyntax element && element.Expression == expression)
+            {
+                expression = element;
+            }
+            else if (expression.Parent is ConditionalAccessExpressionSyntax
+            {
+                WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } conditionalCall,
+            } conditional && conditional.Expression == expression)
+            {
+                return CallMutation(type, conditionalCall, model, ct);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return (SharedExpressionUseSite.RequiresStorage(expression, model, ct), null);
+    }
+
+    private static (bool Writes, string? TypeParameterCall) CallMutation(
+        ITypeSymbol receiver, InvocationExpressionSyntax call, SemanticModel model, CancellationToken ct)
+    {
+        if (model.GetSymbolInfo(call, ct).Symbol is not IMethodSymbol method) return (false, null);
+
+        bool writes;
+        if (method.ReducedFrom is { } extension)
+            writes = extension.Parameters[0].RefKind == RefKind.Ref;
+        else if (receiver is ITypeParameterSymbol)
+            writes = !method.IsStatic && !method.IsReadOnly && method.Name != nameof(GetType);
+        else
+            writes = !method.IsStatic && !method.IsReadOnly
+                && method.ContainingType is { IsValueType: true, IsReadOnly: false };
+
+        return (writes, writes && receiver is ITypeParameterSymbol ? method.Name : null);
+    }
+
+    // True when one iteration of `loop` sees the storage the previous one left: the declaration is not re-created.
+    private static bool SharesAcrossIterations(SyntaxNode loop, SyntaxNode declaration)
+    {
+        SyntaxNode? body;
+        SyntaxNode? perIteration;
+        switch (loop)
+        {
+            case ForStatementSyntax forLoop:
+                (body, perIteration) = (forLoop.Statement, forLoop.Condition);
+                break;
+            case WhileStatementSyntax whileLoop:
+                (body, perIteration) = (whileLoop.Statement, whileLoop.Condition);
+                break;
+            case DoStatementSyntax doLoop:
+                (body, perIteration) = (doLoop.Statement, doLoop.Condition);
+                break;
+            case ForEachStatementSyntax forEach:
+                // The iteration variable's declaration is the statement itself.
+                return declaration != forEach && !forEach.Statement.Span.Contains(declaration.Span);
+            case ForEachVariableStatementSyntax forEachVariable:
+                (body, perIteration) = (forEachVariable.Statement, forEachVariable.Variable);
+                break;
+            default:
+                return false;
+        }
+
+        return !body.Span.Contains(declaration.Span) && perIteration?.Span.Contains(declaration.Span) != true;
+    }
+
+    /// <summary>
+    /// Variables that <see cref="CopyCanDiverge"/> reports, and <c>ref</c> and <c>out</c> parameters, are passed by
+    /// reference; other parameters and results are emitted by value.
     /// A ref local (writable or readonly) or an <c>in</c> parameter that crosses the selection boundary would become a
     /// copy: writes through the reference are lost and later changes to the referenced storage are not seen. Read-only
     /// use is refused too; writes cannot be detected reliably. A moved ref assignment to a by-reference parameter is

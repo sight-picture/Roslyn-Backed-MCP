@@ -122,7 +122,7 @@ internal static class SharedExpressionUseSite
         _ => null,
     };
 
-    private static bool RequiresStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    internal static bool RequiresStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
         var child = (SyntaxNode)expression;
         while (child.Parent is ParenthesizedExpressionSyntax parenthesized) child = parenthesized;
