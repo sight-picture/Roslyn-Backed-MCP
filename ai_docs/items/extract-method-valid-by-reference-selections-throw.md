@@ -18,3 +18,7 @@
 
 - Impact: a valid selection is refused (no wrong code), P2. Reach L2. Origin pre-existing. Route: I5.
 - Read from source at `b4e67070`: both output checks run over every output, and `ref`/`out` parameters leave `flowsOut` only afterwards. Recorded in PR #2420 "Not in this PR".
+
+## Notes
+
+2026-12-24: the two-output and conditional-write refusals also reach captured variables that are now passed by reference.

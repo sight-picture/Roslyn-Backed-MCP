@@ -1,6 +1,6 @@
 # shared-expression-preserve-capture-read-timing — Preserve capture read timing during shared extraction
 
-**row:** `shared-expression-preserve-capture-read-timing` · **pri:** `Medium` · **size:** `S` · **deps:** `shared-expression-projected-helper-binding`
+**row:** `shared-expression-preserve-capture-read-timing` · **pri:** `Medium` · **size:** `S`
 
 ## Anchors
 
