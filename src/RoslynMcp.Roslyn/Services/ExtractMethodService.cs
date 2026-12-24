@@ -66,6 +66,9 @@ public sealed class ExtractMethodService : IExtractMethodService
             return Refused(methodName,
                 "Cannot extract: the selection contains only declarations that code outside it uses, so nothing would move.");
 
+        if (FindTakenNameRefusal(semanticModel, enclosingMember, movedStatements, methodName, ct) is { } nameRefusal)
+            return Refused(methodName, nameRefusal);
+
         var (parameters, flowsOut, carried, variablesDeclaredInRegion, isStatic, dataFlow, outputs) =
             AnalyzeFlowAndInferSignature(
                 semanticModel, statementsInSelection, enclosingMember,
@@ -199,6 +202,23 @@ public sealed class ExtractMethodService : IExtractMethodService
     /// <summary>The empty-token envelope: nothing is stored and <paramref name="reason"/> says why.</summary>
     private static RefactoringPreviewDto Refused(string methodName, string reason) =>
         new(string.Empty, $"Cannot extract method '{methodName}'", [], null, GuidanceMessage: reason);
+
+    /// <summary>Refuses a method name that existing code, or the new call, could bind differently (see <see cref="TakenMemberName"/>).</summary>
+    private static string? FindTakenNameRefusal(
+        SemanticModel model, MemberDeclarationSyntax member, IReadOnlyList<StatementSyntax> moved, string methodName,
+        CancellationToken ct)
+    {
+        var name = IdentifierValidation.CreateMemberIdentifierToken(methodName).ValueText;
+        if (member.Parent is not TypeDeclarationSyntax type || model.GetDeclaredSymbol(type, ct) is not { } owner)
+            return null;
+
+        var isInstance = !member.Modifiers.Any(SyntaxKind.StaticKeyword);
+        return TakenMemberName.IsVisibleInOwner(model.Compilation, owner, name, includeExtensions: isInstance, ct)
+            || TakenMemberName.IsLocalNameAt(model, moved[0].SpanStart, name, moved)
+            ? $"Cannot extract: '{name}' already names a member or local visible in '{owner.Name}', so a method of that " +
+                "name could change what existing code or the new call binds to. Choose a different method name."
+            : null;
+    }
 
     private async Task<(CompilationUnitSyntax Root, SemanticModel Model, Microsoft.CodeAnalysis.Text.SourceText Text, Document Document, Solution Solution)>
         ResolveDocumentAsync(string workspaceId, string filePath, CancellationToken ct)
@@ -927,7 +947,9 @@ public sealed class ExtractMethodService : IExtractMethodService
             exampleExpression, new SharedExpressionBindings.BindingContext(exampleModel),
             exampleFreeVars.Select(variable => variable.Symbol), ct);
         var helperIdentifier = IdentifierValidation.CreateMemberIdentifierToken(helperName).ValueText;
-        ThrowIfHelperNameIsTaken(exampleModel, exampleType, helperIdentifier);
+        await ThrowIfHelperNameIsTakenAsync(
+            solution, exampleModel.Compilation, helperOwner, helperIdentifier,
+            isPrivate: accessibilityToken.IsKind(SyntaxKind.PrivateKeyword), ct).ConfigureAwait(false);
         var (hits, expressionTreeOccurrences) = await CollectMatchingExpressionHitsAsync(
             exampleDocument, exampleExpression, exampleType, exampleFreeVars, exampleBindings, helperOwner, ownerTypeSyntax,
             helperIdentifier, allowCrossFile, ct)
@@ -977,19 +999,21 @@ public sealed class ExtractMethodService : IExtractMethodService
     }
 
     /// <summary>
-    /// Refuses a helper name that already names a member visible where the helper is declared (declared, inherited,
-    /// of a containing type or imported by <c>using static</c>): adding the helper could rebind existing calls to it,
+    /// Refuses a helper name that existing code already uses: where the helper is declared, and for a helper that is not
+    /// private also in derived types and files importing its type. Adding the helper could rebind those calls,
     /// including the helper body's own, which then calls itself.
     /// </summary>
-    private static void ThrowIfHelperNameIsTaken(SemanticModel model, TypeDeclarationSyntax type, string helperName)
+    private static async Task ThrowIfHelperNameIsTakenAsync(
+        Solution solution, Compilation compilation, INamedTypeSymbol owner, string helperName, bool isPrivate,
+        CancellationToken ct)
     {
-        // The closing brace sees the type's members without any method's locals hiding them.
-        if (model.LookupSymbols(type.CloseBraceToken.SpanStart, name: helperName).Any(symbol =>
-                symbol.Kind is SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event))
+        if (TakenMemberName.IsVisibleInOwner(compilation, owner, helperName, includeExtensions: false, ct)
+            || (!isPrivate
+                && await TakenMemberName.IsBoundOutsideOwnerAsync(solution, owner, helperName, ct).ConfigureAwait(false)))
         {
             throw new PublicInvalidOperationException(
-                $"'{helperName}' already names a member visible in '{type.Identifier.ValueText}', so a helper of that " +
-                "name could change the binding of existing code. Choose a different helper name.");
+                $"'{helperName}' already names a member visible to code that would see a helper in '{owner.Name}', so a " +
+                "helper of that name could change the binding of existing code. Choose a different helper name.");
         }
     }
 
@@ -1143,8 +1167,9 @@ public sealed class ExtractMethodService : IExtractMethodService
                     "which a value-returning helper cannot provide. Select a different example or narrow the extraction scope.");
             case SharedExpressionUseSiteKind.WritesCapturedVariable:
                 throw new PublicInvalidOperationException(
-                    $"The expression at {location} writes, or may write (including through a non-readonly call), a local or " +
-                    "parameter that the helper would receive by value. Select a different example or narrow the extraction scope.");
+                    $"The expression at {location} writes, or may write (including through a non-readonly call, a reference, " +
+                    "a pointer or a closure), a local or parameter that the helper would receive by value. Select a " +
+                    "different example or narrow the extraction scope.");
         }
     }
 
