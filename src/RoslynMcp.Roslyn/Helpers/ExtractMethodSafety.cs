@@ -159,13 +159,28 @@ internal static class ExtractMethodSafety
     /// <summary>
     /// Whether <paramref name="variable"/> can change, or be changed, other than by the code that names it: it is itself
     /// a reference, a reference or pointer to its storage is kept somewhere in <paramref name="member"/>, or a closure
-    /// writes it.
+    /// writes it. A primary constructor parameter is shared by the whole type, so any write to it counts.
     /// </summary>
     internal static bool SharesStorage(
-        SemanticModel model, MemberDeclarationSyntax member, ISymbol variable, CancellationToken ct) =>
-        variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None }
-        || UsesOf(model, member, [], variable, variable.DeclaringSyntaxReferences[0].GetSyntax(ct), ct)
+        SemanticModel model, MemberDeclarationSyntax member, ISymbol variable, CancellationToken ct)
+    {
+        if (variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None })
+            return true;
+
+        // `value` and an accessor's indexer parameters have no declaration syntax: the member declares them.
+        var declaration = variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) ?? member;
+        if (declaration is ParameterSyntax { Parent.Parent: TypeDeclarationSyntax })
+        {
+            return variable.ContainingType.DeclaringSyntaxReferences
+                .Select(reference => (TypeDeclarationSyntax)reference.GetSyntax(ct))
+                .Any(part => UsesOf(model.Compilation.GetSemanticModel(part.SyntaxTree), part, [], variable, declaration, ct)
+                    .Any(use => use.Writes
+                        || AliasesStorage(use.Name, model.Compilation.GetSemanticModel(part.SyntaxTree), ct)));
+        }
+
+        return UsesOf(model, member, [], variable, declaration, ct)
             .Any(use => (use.Function is not null && use.Writes) || AliasesStorage(use.Name, model, ct));
+    }
 
     /// <summary>
     /// Whether this use hands out a reference or pointer to the variable's storage that can outlive the expression,

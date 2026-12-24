@@ -523,6 +523,34 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         Assert.AreNotEqual(string.Empty, preview.PreviewToken);
     }
 
+    [TestMethod]
+    // `value` and an accessor's indexer parameter have no declaration syntax of their own.
+    [DataRow("public int P { set { a = System.Math.Abs(value); b = System.Math.Abs(value); } }", "value")]
+    [DataRow("public int this[int i] { set { a = System.Math.Abs(i); b = System.Math.Abs(i); } }", "i")]
+    public async Task ExtractSharedExpression_AccessorParameter_Previews(string member, string parameter)
+    {
+        var preview = await PreviewSharedAsync(
+            "namespace SampleLib;\npublic class Owner\n{\n    int a, b;\n    " + member + "\n}\n",
+            null, $"System.Math.Abs({parameter})", "Helper", "private");
+
+        Assert.AreNotEqual(string.Empty, preview.PreviewToken);
+    }
+
+    [TestMethod]
+    [DataRow("public class Owner { int a, b; static int Run(System.Action act) { act(); return 0; } "
+        + "public int P { set { System.Action bump = () => value = 5; a = Run(bump) + value; b = Run(bump) + value; } } }",
+        "Run(bump) + value")]
+    // A primary constructor parameter is shared by every member of the type.
+    [DataRow("public class Owner(int p) { int Bump() => p++; public int A(Owner o) => o.Bump() + p; "
+        + "public int B(Owner o) => o.Bump() + p; }", "o.Bump() + p")]
+    public async Task ExtractSharedExpression_ParameterWrittenElsewhere_IsRefused(string type, string expression)
+    {
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewSharedAsync("namespace SampleLib;\n" + type + "\n", null, expression, "Helper", "private"));
+
+        StringAssert.Contains(refusal.Message, "receive by value");
+    }
+
     private static string StorageProbe(string setup, string expression) => $$"""
         namespace SampleLib;
         public static class Owner
