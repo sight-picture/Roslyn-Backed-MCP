@@ -26,6 +26,7 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
     private const string ElseOnNamespace = "#if !FOO\nusing System.IO;\n#else\nusing System.Text;\n#endif\n\n";
     private const string Region = "#region Usings\nusing System.Text;\n#endregion\n\n";
     private const string ClosedAfterType = "#if !NEVER\nusing System.Text;\n\n";
+    private const string GuardedOuterAlias = "using System.Text;\n#if !NEVER\nusing Chosen = System.Int32;\n#endif\n";
 
     /// <summary>A rejected chain (it disables a declaration) and an open region precede the carried chain.</summary>
     private const string MixedPrefix =
@@ -40,6 +41,7 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
     [DataRow("move-to-project", EndIfOnNamespace, "")]
     [DataRow("move-to-project", ElseOnNamespace, "")]
     [DataRow("move-to-project-global", AboveNamespace, "")]
+    [DataRow("move-to-project-shadowed-alias", GuardedOuterAlias, "")]
     [DataRow("change-namespace-new-file", AboveNamespace, "")]
     [DataRow("change-namespace-same-file", AboveNamespace, "")]
     [DataRow("extract-type", AboveNamespace, "")]
@@ -59,13 +61,21 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
         var source = route switch
         {
             "move-to-project-global" => header + "public class Stays { }\n" + members,
+            // An inner alias replaces a guarded outer one of the same name.
+            "move-to-project-shadowed-alias" => "namespace Sample\n{\n" + header
+                + "namespace Inner\n{\nusing Chosen = System.String;\n" + members + "}\n}\n",
             // The imports are scoped to the namespace, and a sibling precedes the moved type.
             "change-namespace-same-file" => "namespace Sample\n{\n" + header + "public class Stays { }\n" + members + "}\n",
             "split-class" or "split-service" or "extract-type" => header + "namespace Sample\n{\n" + members + "}\n" + footer,
             _ => header + "namespace Sample\n{\npublic class Stays { }\n" + members + "}\n" + footer,
         };
         foreach (var symbols in new[] { Array.Empty<string>(), ["FOO"] })
-            AssertCompiles(source, route == "move-to-project-global" ? "Worker" : "Sample.Worker", symbols);
+            AssertCompiles(source, route switch
+            {
+                "move-to-project-global" => "Worker",
+                "move-to-project-shadowed-alias" => "Sample.Inner.Worker",
+                _ => "Sample.Worker",
+            }, symbols);
         await File.WriteAllTextAsync(sourcePath, source);
         if (route.StartsWith("move-to-project", StringComparison.Ordinal))
             AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
@@ -85,6 +95,7 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
         {
             case "move-to-project":
             case "move-to-project-global":
+            case "move-to-project-shadowed-alias":
                 var moved = await CrossProjectRefactoringService.PreviewMoveTypeToProjectAsync(
                     id, sourcePath, "Worker", "Contracts", "Dest", CancellationToken.None);
                 return (await DocumentTextAsync(moved, document =>

@@ -111,14 +111,14 @@ internal static class MovedDeclarationFileWriter
         var externQualifiers = GetExternQualifiers(member, semanticModel, ct).ToArray();
         var movedMember = Globalize(member, externQualifiers
             .Where(name => globalizedExternAliases.Contains(name.Identifier.ValueText)));
-        var (namespaceUsings, afterNamespaceImports) = GetNamespaceUsings(member, semanticModel, ct);
+        var (namespaceUsings, afterNamespaceImports, carriedByScopes) = GetNamespaceUsings(member, semanticModel, ct);
         // File-level directives are shared by a same-file copy, so only a new file repeats them.
         var afterFileImports = endOfFileTravelsWithMember
             ? GetFileImportsTail(sourceRoot, copiedUsings)
             : [];
         // The member's own leading trivia holds the carried directives when it follows the imports;
         // they are emitted there, ahead of it, so they must not stay on it as well.
-        var carried = afterFileImports.Concat(afterNamespaceImports).Select(t => t.FullSpan).ToHashSet();
+        var carried = afterFileImports.Concat(carriedByScopes).Select(t => t.FullSpan).ToHashSet();
         var skipped = member.GetFirstToken() == sourceRoot.GetFirstToken() ? prelude.Count : 0;
         var written = member.GetLeadingTrivia();
         movedMember = movedMember.WithLeadingTrivia(movedMember.GetLeadingTrivia()
@@ -353,30 +353,49 @@ internal static class MovedDeclarationFileWriter
 
     /// <summary>
     /// The enclosing namespace scopes' imports, outermost first, each scope's carried directives
-    /// ahead of the next scope's imports; <c>Tail</c> holds those no import follows.
+    /// ahead of the next scope's imports; <c>Tail</c> holds those no import follows. <c>Carried</c> is
+    /// every one of them, still positioned in the source tree.
     /// </summary>
-    private static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail) GetNamespaceUsings(
+    private static (SyntaxList<UsingDirectiveSyntax> Usings, IReadOnlyList<SyntaxTrivia> Tail,
+        IReadOnlyList<SyntaxTrivia> Carried) GetNamespaceUsings(
         MemberDeclarationSyntax member, SemanticModel semanticModel, CancellationToken ct)
     {
         var result = new List<UsingDirectiveSyntax>();
         var pending = new List<SyntaxTrivia>();
+        var carried = new List<SyntaxTrivia>();
         foreach (var scope in member.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse())
         {
             foreach (var import in scope.Usings)
             {
                 if (import.Alias is { } alias)
-                    result.RemoveAll(u => u.Alias?.Name.Identifier.ValueText == alias.Name.Identifier.ValueText);
+                {
+                    for (var index = result.Count - 1; index >= 0; index--)
+                    {
+                        if (result[index].Alias?.Name.Identifier.ValueText != alias.Name.Identifier.ValueText)
+                            continue;
+                        // Only the alias is replaced: directives written ahead of it still pair with later ones.
+                        var leading = result[index].GetLeadingTrivia();
+                        result.RemoveAt(index);
+                        if (index < result.Count)
+                            result[index] = TriviaNormalizationHelper.Prefix(result[index], leading);
+                        else
+                            pending.InsertRange(0, leading);
+                    }
+                }
+
                 // Namespace-local imports bind relative to their old namespace. Make that
                 // binding explicit before placing them in the destination namespace.
                 result.Add(TriviaNormalizationHelper.Prefix(QualifyImport(import, semanticModel, ct, onlyWhenRelative: false), pending));
                 pending = [];
             }
 
-            pending.AddRange(TriviaNormalizationHelper.CopyWithCompleteDirectives(
+            var tail = TriviaNormalizationHelper.CopyWithCompleteDirectives(
                 scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings),
-                TriviaNormalizationHelper.GetTriviaAfterImports(scope)).Tail);
+                TriviaNormalizationHelper.GetTriviaAfterImports(scope)).Tail;
+            carried.AddRange(tail);
+            pending.AddRange(tail);
         }
-        return (SyntaxFactory.List(result), pending);
+        return (SyntaxFactory.List(result), pending, carried);
     }
 
     /// <summary>
