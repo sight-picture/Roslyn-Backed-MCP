@@ -269,11 +269,12 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
     }
 
     [TestMethod]
-    public async Task Split_RefusesNamespaceAncestryThatDiffersByConfiguration()
+    [DataRow("FEATURE", "#if FEATURE\nnamespace Extra {\n#endif\nnamespace Plain\n{\n", "}\n#if FEATURE\n}\n#endif\n")]
+    // The loaded build declares the type in the global namespace; only the other one nests it.
+    [DataRow("FEATURE", "#if OTHER\nnamespace Extra {\n#endif\n", "#if OTHER\n}\n#endif\n")]
+    public async Task Split_RefusesNamespaceAncestryThatDiffersByConfiguration(string symbol, string before, string after)
     {
-        await using var workspace = await LoadContractsAsync(
-            "#if FEATURE\nnamespace Extra {\n#endif\nnamespace Plain\n{\n" + SplitType + "}\n#if FEATURE\n}\n#endif\n",
-            ("FEATURE", null));
+        await using var workspace = await LoadContractsAsync(before + SplitType + after, (symbol, null));
         var (json, newPath) = await PreviewMoveAsync(workspace);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
         Assert.AreEqual(string.Empty, preview.PreviewToken, json);
