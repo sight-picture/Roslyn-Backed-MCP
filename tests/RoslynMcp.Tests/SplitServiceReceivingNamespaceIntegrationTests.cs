@@ -110,8 +110,9 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
             var generatedNamespace = root.Members.Single() as BaseNamespaceDeclarationSyntax;
             Assert.IsNotNull(generatedNamespace);
             Assert.AreEqual(version is "7.3" or "9.0", generatedNamespace is NamespaceDeclarationSyntax);
-            Assert.AreEqual(namespaceName, generatedNamespace.Name.ToString());
-            StringAssert.Contains(partitionDiff, $"+namespace {namespaceName}");
+            Assert.AreEqual(namespaceName, string.Concat(generatedNamespace.Name.DescendantTokens().Select(t => t.Text)));
+            if (outerNamespaceSource is null)
+                StringAssert.Contains(partitionDiff, $"+namespace {namespaceName}");
         }
         await AssertRuntimeAsync(pending, metadataPrefix);
         CollectionAssert.AreEqual(sourceBytes, await File.ReadAllBytesAsync(sourcePath));
@@ -130,11 +131,154 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
         Assert.AreEqual(expected, ((CSharpParseOptions)applied.Projects.Single(p => p.Name == "Contracts").ParseOptions!).LanguageVersion);
         await AssertContractsCompilesAsync(applied);
         await AssertRuntimeAsync(applied, metadataPrefix);
+        if (outerNamespaceSource is not null)
+        {
+            var alternate = WithoutFeature(applied);
+            await AssertContractsCompilesAsync(alternate);
+            await AssertRuntimeAsync(alternate, metadataPrefix.Replace("Chosen", "Alternate", StringComparison.Ordinal));
+        }
         Assert.AreEqual(partitionText, await File.ReadAllTextAsync(partitionPath));
         CollectionAssert.AreEqual(projectBytes, await File.ReadAllBytesAsync(projectPath));
         CollectionAssert.AreEqual(unrelatedBytes, await File.ReadAllBytesAsync(unrelatedPath));
         Assert.IsFalse((await new CompositeApplyOrchestrator(WorkspaceManager, store)
             .ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None)).Success);
+    }
+
+    [TestMethod]
+    [DataRow("#if FEATURE\nnamespace Contracts.Chosen;\n#else\nnamespace Contracts.Alternate;\n#endif\n",
+        "Contracts.Chosen.", "Contracts.Alternate.")]
+    [DataRow("namespace Contracts\n{\n    extern alias Lib;\n", "Contracts.", "Contracts.")]
+    public async Task Partition_CompilesInBothConfigurationsWithItsDirectives(string header, string defined, string alternate)
+    {
+        var externScoped = header.Contains("extern alias", StringComparison.Ordinal);
+        var source = header + "public class Calculator { public int Add(int value) => value + " +
+            (externScoped ? "Lib::Library.Value.One" : "1") + "; }\n" + (externScoped ? "}\n" : "");
+        await using var workspace = await LoadCalculatorAsync(source);
+        var (preview, store, gate) = await PreviewCalculatorAsync(workspace, hostRegistrationFile: null);
+        using (gate)
+        {
+            var applyJson = await OrchestrationTools.ApplyComposite(gate,
+                new CompositeApplyOrchestrator(WorkspaceManager, store), store, preview.PreviewToken, CancellationToken.None);
+            Assert.IsTrue(JsonSerializer.Deserialize<ApplyResultDto>(applyJson,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!.Success, applyJson);
+        }
+
+        await workspace.ReloadAsync();
+        var applied = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertContractsCompilesAsync(applied);
+        await AssertRuntimeAsync(applied, defined);
+        var other = WithoutFeature(applied);
+        await AssertContractsCompilesAsync(other);
+        await AssertRuntimeAsync(other, alternate);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("// header\nusing System;\n")]
+    public async Task Partition_PreviewsATypeInsideAWholeFileGuard(string header)
+    {
+        await using var workspace = await LoadCalculatorAsync(header + "#if FEATURE\nnamespace Contracts.Guarded;\n" +
+            "public class Calculator { public int Add(int value) => value + 1; }\n#endif\n");
+        var (preview, store, gate) = await PreviewCalculatorAsync(workspace, hostRegistrationFile: null);
+        using (gate)
+        {
+            var applyJson = await OrchestrationTools.ApplyComposite(gate,
+                new CompositeApplyOrchestrator(WorkspaceManager, store), store, preview.PreviewToken, CancellationToken.None);
+            Assert.IsTrue(JsonSerializer.Deserialize<ApplyResultDto>(applyJson,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!.Success, applyJson);
+        }
+
+        await workspace.ReloadAsync();
+        var applied = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertContractsCompilesAsync(applied);
+        await AssertRuntimeAsync(applied, "Contracts.Guarded.");
+    }
+
+    [TestMethod]
+    public async Task Partition_RefusesNamespaceAncestryThatDiffersByConfiguration()
+    {
+        await using var workspace = await LoadCalculatorAsync(
+            "#if FEATURE\nnamespace Extra {\n#endif\nnamespace Contracts\n{\n" +
+            "public class Calculator { public int Add(int value) => value + 1; }\n}\n#if FEATURE\n}\n#endif\n");
+        var service = CreateService(new CompositePreviewStore());
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            service.PreviewSplitServiceWithDiAsync(workspace.WorkspaceId, workspace.GetPath("Contracts", "Calculator.cs"),
+                "Calculator", [new SplitServicePartition("CalculatorPart", ["Add"])], null, CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "namespace");
+        Assert.IsFalse(File.Exists(workspace.GetPath("Contracts", "CalculatorPart.cs")));
+    }
+
+    [TestMethod]
+    public async Task Partition_OmitsHostRegistrationThatCannotNameAConditionalNamespace()
+    {
+        await using var workspace = await LoadCalculatorAsync(
+            "#if FEATURE\nnamespace Contracts.Chosen;\n#else\nnamespace Contracts.Alternate;\n#endif\n" +
+            "public class Calculator { public int Add(int value) => value + 1; }\n",
+            "namespace Contracts.Host\n{\n    public interface IRegistry { void AddScoped<T>(); }\n" +
+            "    public static class Setup\n    {\n        public static void Run(IRegistry services)\n        {\n" +
+            "#if FEATURE\n            services.AddScoped<Contracts.Chosen.Calculator>();\n" +
+            "#else\n            services.AddScoped<Contracts.Alternate.Calculator>();\n#endif\n        }\n    }\n}\n");
+        var hostPath = workspace.GetPath("Contracts", "Setup.cs");
+
+        var (preview, _, gate) = await PreviewCalculatorAsync(workspace, hostPath);
+        gate.Dispose();
+
+        Assert.IsFalse(preview.Changes.Any(change => change.FilePath == hostPath));
+        Assert.IsTrue(preview.Warnings!.Any(warning => warning.Contains("conditional", StringComparison.Ordinal)),
+            string.Join(Environment.NewLine, preview.Warnings ?? []));
+    }
+
+    private async Task<IsolatedWorkspaceScope> LoadCalculatorAsync(string source, string? host = null)
+    {
+        var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        AddProjectToCopiedSolution(workspace.RootPath, "Library", "net10.0");
+        await File.WriteAllTextAsync(workspace.GetPath("Library", "Value.cs"),
+            "namespace Library { public static class Value { public const int One = 1; } }\n");
+        var projectPath = workspace.GetPath("Contracts", "Contracts.csproj");
+        var xml = XDocument.Load(projectPath);
+        xml.Root!.Add(new XElement("PropertyGroup", new XElement("LangVersion", "14.0"),
+            new XElement("Nullable", "disable"), new XElement("ImplicitUsings", "disable"),
+            new XElement("DefineConstants", "FEATURE")));
+        xml.Root!.Add(new XElement("ItemGroup", new XElement("ProjectReference",
+            new XAttribute("Include", @"..\Library\Library.csproj"), new XAttribute("Aliases", "Lib"))));
+        xml.Save(projectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Calculator.cs"), source);
+        await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Unchanged.cs"),
+            "namespace Contracts { public class Unchanged { public int Value() => 7; } }");
+        if (host is not null)
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Setup.cs"), host);
+        await workspace.LoadAsync();
+        await AssertContractsCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+        return workspace;
+    }
+
+    private static SymbolRefactorService CreateService(CompositePreviewStore store) =>
+        new(WorkspaceManager, RefactoringService, EditService, new RestructureService(WorkspaceManager, PreviewStore),
+            store, DiRegistrationService, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+
+    private async Task<(RefactoringPreviewDto Preview, CompositePreviewStore Store, WorkspaceExecutionGate Gate)>
+        PreviewCalculatorAsync(IsolatedWorkspaceScope workspace, string? hostRegistrationFile)
+    {
+        var store = new CompositePreviewStore();
+        var gate = new WorkspaceExecutionGate(new ExecutionGateOptions(), WorkspaceManager);
+        var json = await SymbolRefactorTools.PreviewSplitServiceWithDi(gate, CreateService(store), workspace.WorkspaceId,
+            workspace.GetPath("Contracts", "Calculator.cs"), "Calculator",
+            [new SplitServicePartition("CalculatorPart", ["Add"])], hostRegistrationFile, CancellationToken.None);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.IsFalse(string.IsNullOrWhiteSpace(preview.PreviewToken), json);
+        return (preview, store, gate);
+    }
+
+    private static Solution WithoutFeature(Solution solution)
+    {
+        var project = solution.Projects.Single(p => p.Name == "Contracts");
+        var options = (CSharpParseOptions)project.ParseOptions!;
+        return solution.WithProjectParseOptions(project.Id,
+            options.WithPreprocessorSymbols(options.PreprocessorSymbolNames.Where(name => name != "FEATURE")));
     }
 
     private static async Task AssertContractsCompilesAsync(Solution solution)

@@ -20,7 +20,7 @@ public class TriviaNormalizationHelperTests
         var root = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(preprocessorSymbols: ["X"]))
             .GetCompilationUnitRoot();
 
-        var (result, _) = TriviaNormalizationHelper.CopyFileImports(root);
+        var (_, result, _) = TriviaNormalizationHelper.CopyFileImports(root);
 
         Assert.AreEqual(expected, result.ToFullString());
         Assert.AreEqual(source, root.ToFullString());

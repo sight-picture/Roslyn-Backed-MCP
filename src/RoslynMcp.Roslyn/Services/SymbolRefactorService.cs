@@ -276,10 +276,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<FieldDeclarationSyntax> FieldDeclarations,
         IReadOnlyDictionary<string, SplitServicePartition> MemberToPartition,
         IReadOnlyDictionary<string, ConstructorInjection> ConstructorInjections,
-        string NamespaceName,
+        NamespaceHeader Namespace,
         string SourceDirectory,
+        SyntaxList<ExternAliasDirectiveSyntax> Externs,
         SyntaxList<UsingDirectiveSyntax> Usings,
-        IReadOnlyList<SyntaxTrivia> UsingsTail);
+        IReadOnlyList<SyntaxTrivia> ImportsTail);
 
     /// <summary>
     /// One <c>field = parameter</c> copy from the source type's constructor. The generated facade
@@ -384,7 +385,13 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var sourceDirectory = Path.GetDirectoryName(sourceFilePath)
             ?? throw new InvalidOperationException($"Source file '{sourceFilePath}' must have a parent directory.");
 
-        var (usings, usingsTail) = TriviaNormalizationHelper.CopyFileImports(root);
+        var namespaceHeader = NamespaceMemberClassifier.ReadContainingNamespaceHeader(typeDeclaration);
+        if (namespaceHeader.Unrepresentable)
+        {
+            throw new PublicInvalidOperationException(NamespaceHeader.RefusalMessage);
+        }
+
+        var (externs, usings, importsTail) = TriviaNormalizationHelper.CopyFileImports(root);
 
         return new SplitServiceContext(
             document,
@@ -394,10 +401,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             fieldDeclarations,
             memberToPartition,
             constructorInjections,
-            NamespaceMemberClassifier.GetContainingNamespaceName(typeDeclaration),
+            namespaceHeader,
             sourceDirectory,
+            externs,
             usings,
-            usingsTail);
+            importsTail);
     }
 
     // 1) Create partition files. Each partition file emits the requested methods PLUS any
@@ -437,8 +445,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             RefuseInjectionsNamingSourceMembers(context.TypeDeclaration, partition.TypeName, partitionInjections);
 
             var partitionContent = BuildPartitionFile(
-                context.NamespaceName, partition.TypeName, referencedFields, partitionInjections, partitionMethods, context.Usings,
-                context.Root, context.UsingsTail, receivingOptions);
+                context, partition.TypeName, referencedFields, partitionInjections, partitionMethods, receivingOptions);
             edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
     }
@@ -702,8 +709,20 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 continue;
             }
 
+            // A qualified name can only spell the loaded configuration's namespace.
+            if (context.Namespace.Text is not null && rewritable.Any(match =>
+                    PartitionQualifier(context.Namespace.Name, match.Model, match.Statement!.SpanStart, ct).Length > 0))
+            {
+                warnings.Add(
+                    $"'{sourceType}' registration(s) at '{displayPath}':{string.Join(",", rewritable.Select(match => match.Line))} were not rewritten: " +
+                    "the partitions' namespace is conditional, so one qualified name cannot serve every configuration. " +
+                    "Wire the partition registrations manually.");
+                continue;
+            }
+
             rewritten.AddRange(rewritable);
-            var updatedContent = InsertPartitionRegistrations(baseContent, rewritable, context.NamespaceName, partitions, ct);
+            var updatedContent = InsertPartitionRegistrations(
+                baseContent, rewritable, context.Namespace.Name, partitions, ct);
             StageEdit(edits, displayPath, originalContent, updatedContent);
             staged = true;
         }
@@ -955,14 +974,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     private static string BuildPartitionFile(
-        string namespaceName,
+        SplitServiceContext context,
         string partitionTypeName,
         IReadOnlyList<FieldDeclarationSyntax> referencedFields,
         IReadOnlyList<ConstructorInjection> partitionInjections,
         IReadOnlyList<MethodDeclarationSyntax> methods,
-        SyntaxList<UsingDirectiveSyntax> usings,
-        CompilationUnitSyntax sourceRoot,
-        IReadOnlyList<SyntaxTrivia> usingsTail,
         CSharpParseOptions receivingOptions)
     {
         // split-service-with-di-broken-output: assemble fields + (optional) ctor + methods so the
@@ -985,11 +1001,16 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword)))
             .WithMembers(SyntaxFactory.List(partitionMembers));
 
-        var compilationUnit = SyntaxFactory.CompilationUnit().WithUsings(usings);
-        compilationUnit = WrapInNamespace(compilationUnit, namespaceName, classDecl, receivingOptions);
+        var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(context.Externs).WithUsings(context.Usings);
+        var (scopedExterns, scopedTail) = TriviaNormalizationHelper.CopyNamespaceExterns(context.TypeDeclaration, context.Root);
+        compilationUnit = WrapInNamespace(compilationUnit, context.Namespace.Name, scopedExterns,
+            TriviaNormalizationHelper.Prefix(classDecl, scopedTail), receivingOptions);
         var wrapped = compilationUnit.Members[0];
-        compilationUnit = compilationUnit.ReplaceNode(wrapped, TriviaNormalizationHelper.Prefix(wrapped, usingsTail));
-        return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.NormalizeWhitespace())
+        compilationUnit = compilationUnit.ReplaceNode(
+            wrapped, TriviaNormalizationHelper.Prefix(wrapped, context.ImportsTail)).NormalizeWhitespace();
+        if (context.Namespace.Text is not null)
+            compilationUnit = UseConditionalHeader(compilationUnit, context, receivingOptions);
+        return TriviaNormalizationHelper.CarrySymbolDefinitions(context.Root, compilationUnit)
             .ToFullString() + Environment.NewLine;
     }
 
@@ -1490,6 +1511,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static CompilationUnitSyntax WrapInNamespace(
         CompilationUnitSyntax compilationUnit,
         string namespaceName,
+        SyntaxList<ExternAliasDirectiveSyntax> externs,
         MemberDeclarationSyntax member,
         CSharpParseOptions receivingOptions)
     {
@@ -1499,8 +1521,33 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             return compilationUnit.WithMembers(SyntaxFactory.SingletonList(member));
         }
 
-        var nsDecl = namespaceDeclaration.WithMembers(SyntaxFactory.SingletonList(member));
+        var nsDecl = namespaceDeclaration.WithExterns(externs).WithMembers(SyntaxFactory.SingletonList(member));
         return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(nsDecl));
+    }
+
+    /// <summary>
+    /// Replaces the normalized loaded-configuration namespace header with the source's conditional
+    /// one. It comes after normalization because the parsed directive lines must stay as written.
+    /// </summary>
+    private static CompilationUnitSyntax UseConditionalHeader(
+        CompilationUnitSyntax compilationUnit, SplitServiceContext context, CSharpParseOptions receivingOptions)
+    {
+        var (conditional, beforeMembers) = ReceivingNamespaceFactory.CreateConditional(
+            context.Namespace, TriviaNormalizationHelper.GetSymbolDefinitions(context.Root), receivingOptions);
+        var normalized = compilationUnit.Members.Single();
+        // A header in the global namespace of this configuration has no namespace node to replace.
+        var scope = normalized as BaseNamespaceDeclarationSyntax
+            ?? throw InvalidOperationErrors.Internal("A conditional namespace needs a normalized namespace to replace.");
+        var externs = scope.Externs;
+        var members = scope.Members;
+        if (externs.Count > 0)
+            externs = externs.Replace(externs[0], TriviaNormalizationHelper.Prefix(externs[0], beforeMembers));
+        else
+            members = members.Replace(members[0], TriviaNormalizationHelper.Prefix(members[0], beforeMembers));
+        return compilationUnit.ReplaceNode(scope, TriviaNormalizationHelper
+            .Prefix(conditional, scope.GetLeadingTrivia())
+            .WithExterns(externs)
+            .WithMembers(members));
     }
 
     private static string LowerFirst(string value)

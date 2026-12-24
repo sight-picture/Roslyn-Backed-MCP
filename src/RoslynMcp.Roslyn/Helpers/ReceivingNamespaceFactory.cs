@@ -24,6 +24,48 @@ internal static class ReceivingNamespaceFactory
     }
 
     /// <summary>
+    /// Builds an empty namespace from a conditional source header. It is parsed under the receiving
+    /// symbols and the source file's <paramref name="definitions"/>, so the same branch stays active.
+    /// <c>BeforeMembers</c> is the trivia that must precede whatever is put inside: the other
+    /// branches of a header that carries its own delimiter.
+    /// </summary>
+    internal static (BaseNamespaceDeclarationSyntax Declaration, SyntaxTriviaList BeforeMembers) CreateConditional(
+        NamespaceHeader header, string definitions, CSharpParseOptions receivingOptions)
+    {
+        var text = header.Text
+            ?? throw InvalidOperationErrors.Internal("A conditional namespace needs its source header.");
+        var newLine = Environment.NewLine;
+        var separator = text.EndsWith('\n') ? string.Empty : newLine;
+        string opening;
+        bool block;
+        if (header.HasDelimiter)
+        {
+            block = header.OpensBlock;
+            opening = text + separator;
+        }
+        else
+        {
+            block = receivingOptions.LanguageVersion < LanguageVersion.CSharp10;
+            opening = text + (block ? separator + "{" + newLine : ";" + newLine);
+        }
+
+        const string sentinel = "class __Sentinel { }";
+        var unit = SyntaxFactory.ParseCompilationUnit(
+            definitions + opening + sentinel + newLine + (block ? "}" + newLine : string.Empty),
+            options: receivingOptions);
+        if (unit.ContainsDiagnostics && unit.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error) ||
+            unit.Members is not [BaseNamespaceDeclarationSyntax { Members: [ClassDeclarationSyntax marker] } declaration])
+        {
+            throw InvalidOperationErrors.Internal("The conditional namespace header did not parse as one namespace.");
+        }
+
+        var leading = SyntaxFactory.TriviaList(declaration.GetLeadingTrivia()
+            .Where(trivia => trivia.FullSpan.Start >= definitions.Length));
+        var beforeMembers = marker.GetLeadingTrivia();
+        return (declaration.WithMembers(default).WithLeadingTrivia(leading), beforeMembers);
+    }
+
+    /// <summary>
     /// Validates caller-supplied dotted namespace text, which <see cref="CreateName"/> would silently
     /// truncate or splice into the file. Returns the canonical spelling (segments trimmed, escapes
     /// decoded, keywords escaped), or null when a segment is not exactly one C# identifier.
