@@ -68,6 +68,9 @@ public sealed class MoveTypeReceivingLanguageTests : IsolatedWorkspaceTestBase
     [TestMethod]
     [DataRow("namespace Src;\npublic record Moved(int Value);\n")]
     [DataRow("namespace Src;\npublic record Moved\n{\n    public int Value { get; set; }\n    public int Read() => Value;\n}\n")]
+    [DataRow("namespace Src;\npublic record class Moved { }\n")]
+    [DataRow("namespace Src;\npublic readonly record struct Moved(int Value);\n")]
+    [DataRow("public record class Moved { }\n")]
     public async Task ReportsCompilerIdsForARecordTheReceiverCannotParse(string source)
     {
         await using var workspace = await CreateAsync(SingleFramework, SingleFramework, source,
@@ -145,7 +148,9 @@ public sealed class MoveTypeReceivingLanguageTests : IsolatedWorkspaceTestBase
         var service = new CrossProjectRefactoringService(WorkspaceManager, store, cache,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         var json = await CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service,
-            workspace.WorkspaceId, workspace.GetPath("Src", "Moved.cs"), "Moved", targetProject);
+            workspace.WorkspaceId, workspace.GetPath("Src", "Moved.cs"), "Moved", targetProject,
+            // A global-namespace source then stays global in the receiver.
+            preserveNamespace: true);
         return (store, json);
     }
 
