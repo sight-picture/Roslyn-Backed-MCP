@@ -1,3 +1,5 @@
+using System.Reflection;
+using Microsoft.CodeAnalysis.CSharp;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 
@@ -422,10 +424,11 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
 
     [TestMethod]
     // A nameof operand is not evaluated and always reads NotNull: it must not stand for the entry state.
-    [DataRow("nameof(s) + s?.Length", 37)]
-    // A variable referenced only by nameof has no entry state; the declared type stays.
-    [DataRow("nameof(s) + string.Empty", 40)]
-    public async Task ExtractSharedExpression_NameofOperand_IsNotReadAsEntryState(string expression, int endColumn)
+    [DataRow("nameof(s) + s?.Length", 37, "Describe(string? s)")]
+    // A variable referenced only by nameof is never read: the helper takes its name as a constant, not a parameter.
+    [DataRow("nameof(s) + string.Empty", 40, "Describe()")]
+    public async Task ExtractSharedExpression_NameofOperand_IsNotReadAsEntryState(
+        string expression, int endColumn, string expectedSignature)
     {
         var source = $$"""
             #nullable enable
@@ -446,7 +449,7 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
             """;
         await AssertSharedHelperNullFlowAsync(
             source, exampleLine: 8, exampleStartColumn: 16, exampleEndColumn: endColumn,
-            helperName: "Describe", expectedParameter: "string? s");
+            helperName: "Describe", expectedParameter: expectedSignature);
     }
 
     private const string DoublingOwner = """
@@ -511,6 +514,8 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
     [DataRow("var w = new Writer(() => n = 5);", "w[^1] + n")]
     // A C# 14 `extension(ref int)` receiver writes without any keyword at the call.
     [DataRow("System.Func<int> set = () => n.Bump();", "set() + n")]
+    // A lambda with its own parameter is a supported selection; the outer capture keeps the same rule.
+    [DataRow("System.Func<int> update = () => n++;", "Pair(v => v + 1, update(), n)")]
     public Task ExtractSharedExpression_CapturedStorageChangedWhileEvaluating_IsRefused(string setup, string expression) =>
         AssertSharedRefusedAsync(StorageProbe(setup, expression), expression, "receive by value");
 
@@ -591,11 +596,154 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         StringAssert.Contains(refusal.Message, "receive by value");
     }
 
+    // What the selection declares is not an argument; what it only reads from outside is, range variables included.
+    [TestMethod]
+    [DataRow("int n = 1; var items = new[] { 1, 2 };", "string.Join(',', System.Linq.Enumerable.Where(items, x => x > n))")]
+    [DataRow("int n = 1;", "new System.Func<int, int>(v => v + 1)(n)")]
+    [DataRow("object o = 5; int n = 1;", "o is int i && i > n")]
+    [DataRow("object o = 5; int n = 1;", "o switch { int i => i + n, _ => 0 }")]
+    [DataRow("string s = \"7\"; int n = 1;", "int.TryParse(s, out var parsed) ? parsed : n")]
+    // A captured name that is a keyword where it is emitted keeps its verbatim spelling.
+    [DataRow("int @event = -2;", "System.Math.Abs(@event)")]
+    // A nameof operand is never read: the helper takes its constant, so an unassigned variable is not passed.
+    [DataRow("int n;", "nameof(n) + \"x\"")]
+    [DataRow("int n = 1;", "nameof(n) + \"x\"")]
+    [DataRow("string s;", "nameof(s.Length) + \"x\"")]
+    [DataRow("string s;", "new System.Func<string>(() => nameof(s))()")]
+    // A captured variable stays named; an argument name is not a variable.
+    [DataRow("int n = 1;", "nameof(n) + n")]
+    [DataRow("int n = 1;", "System.Math.Max(val1: n, val2: 0)")]
+    public Task ExtractSharedExpression_SelectionBoundary_PreviewAppliesAndKeepsResult(string setup, string expression) =>
+        AssertSharedKeepsResultAsync(TwoMethods($"{setup} var a = {expression}; return \"\" + a;"), expression);
+
+    // A value inside a query is a selection within that lambda: its range variables are its captures.
+    [TestMethod]
+    [DataRow("from v in new[] { 1, 2 } select v + 1", "v + 1")]
+    [DataRow("from v in new[] { 1, 2 } from w in new[] { 10, 20 } select v + w", "v + w")]
+    [DataRow("from v in new[] { 1, 2 } from w in new[] { 10, 20 } where w > v select v + w", "v + w")]
+    [DataRow("from v in new[] { 1, 2 } let w = v * 5 orderby w select System.Math.Max(v, w)", "System.Math.Max(v, w)")]
+    public Task ExtractSharedExpression_QueryRangeVariables_AreCapturedAsParameters(string query, string expression) =>
+        AssertSharedKeepsResultAsync(TwoMethods($"var a = {query}; return string.Join(',', a);"), expression);
+
+    // In a property accessor `field` is the backing field, so a variable named @field must stay verbatim.
+    [TestMethod]
+    public Task ExtractSharedExpression_AccessorLocalNamedField_StaysTheLocal() =>
+        AssertSharedKeepsResultAsync(
+            """
+            namespace SampleLib;
+            public static class Owner
+            {
+                static int First { get { int @field = -2; return System.Math.Abs(@field); } }
+                static int Second { get { int @field = -3; return System.Math.Abs(@field); } }
+                public static string Run() => "" + First + Second;
+            }
+            """,
+            "System.Math.Abs(@field)");
+
+    // A mutating call on a range variable changes the lambda's own copy, which a helper argument would not.
+    [TestMethod]
+    public Task ExtractSharedExpression_MutatedStructRangeVariable_IsRefused()
+    {
+        const string source = """
+            using System.Linq;
+            namespace SampleLib;
+            public struct Counter { public int N; public int Bump() => ++N; }
+            public static class Owner
+            {
+                public static object First() => from c in new Counter[2] let a = c.Bump() + 1 select a + c.N;
+                public static object Second() => from c in new Counter[2] let a = c.Bump() + 1 select a + c.N;
+            }
+            """;
+        return AssertSharedRefusedAsync(source, "c.Bump() + 1", "receive by value");
+    }
+
+    // One helper signature cannot serve captures of different types.
+    [TestMethod]
+    public Task ExtractSharedExpression_RangeVariablesOfDifferentTypes_AreRefused()
+    {
+        const string source = """
+            using System.Linq;
+            namespace SampleLib;
+            public static class Owner
+            {
+                public static object First() => from v in new[] { 1 } select v + 1;
+                public static object Second() => from v in new[] { 1L } select v + 1;
+            }
+            """;
+        return AssertSharedRefusedAsync(source, "v + 1", "provably equivalent bindings");
+    }
+
+    // The declaration would move into the helper, leaving the outer use unbound or bound to something else.
+    [TestMethod]
+    [DataRow("o is int i && o != null", "return \"\" + a;", "if (!a) return \"\"; return \"\" + i;")]
+    [DataRow("o is int i && o != null", "if (!a) return \"\"; return \"\" + i;", "return \"\" + a;")]
+    [DataRow("o is int field && o != null", "field = 3; return \"\" + a;", "field = 3; return \"\" + a;")]
+    [DataRow("int.TryParse(\"1\", out var i)", "return \"\" + a + i;", "return \"\" + a + i;")]
+    public Task ExtractSharedExpression_DeclarationUsedOutsideSelection_IsRefused(
+        string expression, string firstRest, string secondRest)
+    {
+        var source = $$"""
+            namespace SampleLib;
+            public static class Owner
+            {
+                static int field;
+                static string First() { object o = 1; var a = {{expression}}; {{firstRest}} }
+                static string Second() { object o = 2; var a = {{expression}}; {{secondRest}} }
+            }
+            """;
+        return AssertSharedRefusedAsync(source, expression, "declares a variable that code outside it uses");
+    }
+
+    private static string TwoMethods(string body) => $$"""
+        using System.Linq;
+        namespace SampleLib;
+        public static class Owner
+        {
+            static string First() { {{body}} }
+            static string Second() { {{body}} }
+            public static string Run() => First() + "|" + Second();
+        }
+        """;
+
+    /// <summary>Previews and applies the extraction, then requires the reparsed text to compile and return what it did.</summary>
+    private static async Task AssertSharedKeepsResultAsync(string source, string expression)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "SharedNameProbe.cs");
+        await File.WriteAllTextAsync(path, source);
+        var workspaceId = await workspace.LoadAsync();
+        var before = await RunOwnerAsync(workspaceId, path);
+
+        var preview = await PreviewFirstAsync(workspaceId, path, source, expression, "Helper", "private");
+        var applied = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsTrue(applied.Success, "Apply must succeed.");
+        Assert.AreEqual(before, await RunOwnerAsync(workspaceId, path), await File.ReadAllTextAsync(path));
+    }
+
+    /// <summary>Compiles the fixture project with <paramref name="path"/> reparsed from disk and runs <c>Owner.Run()</c>.</summary>
+    private static async Task<string> RunOwnerAsync(string workspaceId, string path)
+    {
+        var project = WorkspaceManager.GetCurrentSolution(workspaceId).Projects.Single(p => p.Name == "SampleLib");
+        var compilation = (await project.GetCompilationAsync())!;
+        var tree = compilation.SyntaxTrees.Single(t => t.FilePath == path);
+        var text = await File.ReadAllTextAsync(path);
+        compilation = compilation.ReplaceSyntaxTree(
+            tree, CSharpSyntaxTree.ParseText(text, (CSharpParseOptions)tree.Options, path));
+        using var stream = new MemoryStream();
+        var emitted = compilation.Emit(stream);
+        Assert.IsTrue(emitted.Success,
+            string.Join("; ", emitted.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)) + "\n" + text);
+        var owner = Assembly.Load(stream.ToArray()).GetType("SampleLib.Owner", throwOnError: true)!;
+        return (string)owner.GetMethod("Run")!.Invoke(null, null)!;
+    }
+
     private static string StorageProbe(string setup, string expression) => $$"""
         namespace SampleLib;
         public static class Owner
         {
             static int Set(System.Span<int> s) { s[0] = 5; return 0; }
+        static int Pair(System.Func<int, int> map, int first, int second) => map(second) + first;
             public static int Run()
             {
                 int n = 1;

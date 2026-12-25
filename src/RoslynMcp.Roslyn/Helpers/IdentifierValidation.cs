@@ -46,6 +46,17 @@ internal static class IdentifierValidation
         return SyntaxFactory.ParseToken(spelling);
     }
 
+    /// <summary>
+    /// The spelling under which a symbol name binds to that symbol in generated code. Reserved keywords need the
+    /// verbatim form everywhere; so do <c>await</c> in an async method and <c>field</c> in a property accessor.
+    /// </summary>
+    public static string EscapeVariableName(string name) =>
+        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None || name is "await" or "field" ? "@" + name : name;
+
+    /// <summary>The identifier token for a symbol name, spelled as <see cref="EscapeVariableName"/> says.</summary>
+    public static SyntaxToken CreateVariableIdentifierToken(string name) =>
+        SyntaxFactory.ParseToken(EscapeVariableName(name));
+
     private static void ThrowIfInvalidIdentifierCore(
         string newName, string parameterLabel, bool allowContextualKeywords)
     {
