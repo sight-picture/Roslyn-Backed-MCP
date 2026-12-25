@@ -195,6 +195,14 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
         "add", "Length", "Length/Count")]
     [DataRow("public record Target(int Count) { public int this[int i] => i; }|public static class Reader { public static bool Read() => new Target(3) is [.., 2]; }",
         "add", "Length", "Length/Count")]
+    [DataRow("public record Target(int Count) { public int this[int i] => i; }|public static class Reader { public static int? Read(Target? t) => t?[^1]; }",
+        "add", "Length", "Length/Count")]
+    [DataRow("public record Target(int Count) { public int this[int i] { get => i; set { } } }|public static class Reader { public static Target Read() => new Target(3) { [^1] = 3 }; }",
+        "add", "Length", "Length/Count")]
+    [DataRow("public record Target(long Id, int K);|public record Derived(int Id) : Target(Id, 0);", "remove", "Id",
+        "'Derived.Id'")]
+    [DataRow("public record Target(int Id, int K);|public record Middle(int Label) : Target(Label, 0); public record Derived(int Id) : Middle(0);",
+        "remove", "Id", "'Derived.Id'")]
     [DataRow("public record Target(int A) { public int N() => Outer.Count; } }|",
         "add", "Count", "reference to 'Count'")]
     public async Task ChangeSignaturePreview_RecordSilentTakeover_IsRefused(
@@ -216,6 +224,33 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
             Assert.IsFalse(message.Contains("removes or replaces", StringComparison.Ordinal), message);
     }
 
+    /// <summary>
+    /// Guards against refusing a removal that changes no value: a derived record that forwards its own
+    /// parameter unchanged, and a dynamic read of a property the record declares itself.
+    /// </summary>
+    [TestMethod]
+    [DataRow("public record Target(string Id, int K);\npublic record Derived(string Id, int K) : Target(Id, K);",
+        "new Derived(\"x\", 1)", "x")]
+    [DataRow("public record Target(string Id, int K);\npublic record Middle(string Label, int K) : Target(Label, K);\n"
+        + "public record Derived(string Id, int K) : Middle(Id, K);", "new Derived(\"x\", 1)", "x")]
+    [DataRow("public record Target(string Id, int K);\npublic interface IHas { string Id { get; } }\n"
+        + "public record Derived(string Id, int K) : Target(K: K, Id: Id), IHas;", "(IHas)new Derived(\"x\", 1)", "x")]
+    [DataRow("public record Target(string Id, int K) { public string Id { get; } = \"own\"; }",
+        "(dynamic)new Target(\"x\", 1)", "own")]
+    public async Task ChangeSignaturePreview_RecordRemoveKeepingValues_Succeeds(
+        string declarations, string instance, string expected)
+    {
+        var dynamicRead = instance.StartsWith("(dynamic)", StringComparison.Ordinal);
+        var read = instance.StartsWith("(IHas)", StringComparison.Ordinal) ? "return (" + instance + ").Id;"
+            : dynamicRead ? "return (" + instance + ").Id;"
+            : "object value = " + instance + "; return (string)value.GetType().GetProperty(\"Id\")!.GetValue(value)!;";
+        var source = "namespace SampleLib;\n" + declarations
+            + "\npublic static class SignatureProof { public static string Run() { " + read + " } }";
+
+        await AssertSignatureProofAsync(source, new ChangeSignatureRequest("remove", Name: "Id"),
+            2, Column(source, 2, "Target"), expected, expectedCalls: null);
+    }
+
     /// <summary>Guards the generated zero constructor against adding a nullability warning of its own.</summary>
     [TestMethod]
     [DataRow("", "string", "\"z\"")]
@@ -234,25 +269,27 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
 
     /// <summary>Guards a type's XML documentation against moving to a generated constructor.</summary>
     [TestMethod]
-    [DataRow("record struct", "int A", "remove")]
-    [DataRow("struct", "int A", "remove")]
-    [DataRow("record struct", "", "add")]
-    [DataRow("struct", "", "add")]
+    [DataRow("record struct", "int A", "remove", "System.Obsolete(\"c\")")]
+    [DataRow("struct", "int A", "remove", "System.Obsolete(\"c\")")]
+    [DataRow("record struct", "", "add", "System.Obsolete(\"c\")")]
+    [DataRow("record struct", "", "add", "System.ComponentModel.Description(\"runtime\")")]
+    [DataRow("struct", "", "add", "System.Obsolete(\"c\")")]
     public async Task ChangeSignaturePreview_PrimaryStructRewrite_KeepsDocumentationOnType(
-        string kind, string parameters, string op)
+        string kind, string parameters, string op, string attribute)
     {
-        var source = "namespace SampleLib;\n/// <summary>KEEPDOC</summary>\n[method: System.Obsolete(\"c\")]\n"
+        var source = "namespace SampleLib;\n/// <summary>KEEPDOC</summary>\n[method: " + attribute + "]\n// KEEPNOTE\n"
             + $"public {kind} Target({parameters}) {{ }}";
         var request = op == "add"
             ? new ChangeSignatureRequest("add", Name: "A", ParameterType: "int", DefaultValue: "0")
             : new ChangeSignatureRequest("remove", Name: "A");
 
-        var (_, text) = await PreviewTextAsync(source, 4, request);
+        var (_, text) = await PreviewTextAsync(source, 5, request);
 
         var type = CSharpSyntaxTree.ParseText(text).GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
             .Single(declaration => declaration.Identifier.ValueText == "Target");
         StringAssert.Contains(type.GetLeadingTrivia().ToFullString(), "KEEPDOC", text);
         Assert.AreEqual(1, text.Split("KEEPDOC", StringSplitOptions.None).Length - 1, text);
+        Assert.AreEqual(1, text.Split("KEEPNOTE", StringSplitOptions.None).Length - 1, text);
     }
 
     private async Task<(RefactoringPreviewDto Preview, string Text)> PreviewTextAsync(

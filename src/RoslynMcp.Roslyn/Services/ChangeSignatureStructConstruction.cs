@@ -104,7 +104,7 @@ internal sealed class ChangeSignatureStructConstruction
         var methodAttributes = declaration.AttributeLists.Where(list => list.Target?.Identifier.IsKind(SyntaxKind.MethodKeyword) == true).ToArray();
         if (_record && !_removingLast) return KeepPositionalList(declaration, updated, methodAttributes, isValueType);
         // The type's documentation is leading trivia of its first attribute list, which may be one that moves.
-        var documentation = declaration.GetLeadingTrivia();
+        var movedFirst = methodAttributes.Where(list => list == declaration.AttributeLists[0]).ToArray();
         var movingLists = methodAttributes.Select(list => list == declaration.AttributeLists[0]
             ? list.WithLeadingTrivia() : list).ToArray();
         var constructor = SyntaxFactory.ConstructorDeclaration(declaration.Identifier.WithoutTrivia()
@@ -115,11 +115,15 @@ internal sealed class ChangeSignatureStructConstruction
                 .WithOpenBracketToken(list.OpenBracketToken.WithTrailingTrivia(
                     list.OpenBracketToken.TrailingTrivia.AddRange(list.Target!.DescendantTrivia()))))))
             .WithAdditionalAnnotations(declaration.GetAnnotations(declarationTag));
-        return EnsureBraces(declaration).WithParameterList(null).WithoutAnnotations(declarationTag)
+        var owner = EnsureBraces(declaration).WithParameterList(null).WithoutAnnotations(declarationTag)
             .WithAttributeLists(SyntaxFactory.List(declaration.AttributeLists.Except(methodAttributes)))
-            .WithMembers(declaration.Members.Insert(0, constructor))
-            .WithLeadingTrivia(documentation);
+            .WithMembers(declaration.Members.Insert(0, constructor));
+        return KeepLeadingTrivia(owner, movedFirst);
     }
+
+    // The documentation or comment above an attribute list that leaves the declaration stays with the type.
+    private static TypeDeclarationSyntax KeepLeadingTrivia(TypeDeclarationSyntax declaration, IEnumerable<AttributeListSyntax> removed) =>
+        declaration.WithLeadingTrivia(removed.SelectMany(list => list.GetLeadingTrivia()).Concat(declaration.GetLeadingTrivia()));
 
     /// <summary>
     /// A record struct keeps the list on the type, because the list synthesizes its positional properties.
@@ -158,10 +162,10 @@ internal sealed class ChangeSignatureStructConstruction
         var retained = declaration.AttributeLists
             .Select(list => methodAttributes.Contains(list) ? WithoutOriginalOnly(list) : list)
             .Where(list => list.Attributes.Count > 0);
-        return EnsureBraces(declaration).WithParameterList(updated)
+        var owner = EnsureBraces(declaration).WithParameterList(updated)
             .WithAttributeLists(SyntaxFactory.List(retained))
-            .WithMembers(declaration.Members.Insert(0, constructor))
-            .WithLeadingTrivia(declaration.GetLeadingTrivia());
+            .WithMembers(declaration.Members.Insert(0, constructor));
+        return KeepLeadingTrivia(owner, methodAttributes.Where(list => WithoutOriginalOnly(list).Attributes.Count == 0));
     }
 
     private static AttributeListSyntax WithoutOriginalOnly(AttributeListSyntax list) => list.WithAttributes(

@@ -26,11 +26,11 @@ The preview is refused, not repaired, when the edit would break or redirect a us
 
 - a positional property read (including `with` and property patterns);
 - `Deconstruct` in a deconstruction or positional pattern;
-- a derived record that would start or stop synthesizing its own positional property;
+- a derived record that would stop synthesizing its own positional property, or start synthesizing one that holds a different value. It is accepted when the derived parameter of the same name is forwarded unchanged and unconverted through every base call to the removed parameter;
 - an interface member, in the record or a derived one, that another member would implement;
 - a `Length`/`Count` property that an index or list pattern would pick up;
-- a dynamic access to a removed property's name or to `Deconstruct`. The receiver's runtime type is unknown, so an unrelated dynamic access of that name is refused too.
+- a dynamic access to the name of a removed synthesized property or to `Deconstruct`. The receiver's runtime type is unknown, so an unrelated dynamic access of that name is refused too.
 
 Rewriting those uses would change what the caller reads or assigns. Warnings state what the accepted edit changes. Reflection-based access and consumers outside the loaded solution are not checked.
 
-Documentation on a struct stays on the type when a `method:` attribute list moves to a generated constructor.
+Documentation and comments above a `method:` attribute list stay on the struct when that list moves to a generated constructor.

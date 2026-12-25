@@ -407,7 +407,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                 var updatedList = updateDeclaration(list);
                 var positional = symbol.ContainingType.IsRecord && declaration is TypeDeclarationSyntax;
                 positionalRecord |= positional;
-                retainedBindings.Track(list, updatedList, positional);
+                retainedBindings.Track(list, updatedList, positional ? symbol.ContainingType : null);
                 var construction = constructionPlans.TryGetValue(identity, out var existingConstruction)
                     ? existingConstruction : ChangeSignatureStructConstruction.Create(symbol, list, updatedList);
                 if (construction is not null)

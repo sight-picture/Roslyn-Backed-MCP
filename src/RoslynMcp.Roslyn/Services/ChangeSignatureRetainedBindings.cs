@@ -23,17 +23,25 @@ internal sealed class ChangeSignatureRetainedBindings
 
     internal sealed record Entry(SyntaxAnnotation Annotation, SyntaxNode OriginalNode, string Identity);
 
+    // A record synthesizes a property for a positional parameter only when it neither declares nor
+    // inherits a member of that name.
+    internal static bool SynthesizesProperty(INamedTypeSymbol record, string name) => record.GetMembers(name)
+        .OfType<IPropertySymbol>()
+        .Any(property => property.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ParameterSyntax));
+
     /// <summary>Records the parameter names one declaration loses or gains. Call before any <see cref="Collect"/>.</summary>
-    /// <param name="positionalRecord">The list is a record's, so each parameter may back a synthesized property.</param>
-    internal void Track(ParameterListSyntax original, ParameterListSyntax updated, bool positionalRecord)
+    /// <param name="record">The record whose positional list this is, or null for any other list.</param>
+    internal void Track(ParameterListSyntax original, ParameterListSyntax updated, INamedTypeSymbol? record)
     {
         var names = original.Parameters.Select(p => p.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
         names.SymmetricExceptWith(updated.Parameters.Select(p => p.Identifier.ValueText));
         _changedNames.UnionWith(names);
-        if (!positionalRecord) return;
+        if (record is null) return;
         _editsRecordList = true;
+        // A declared or inherited member of the same name stays when its parameter goes.
         _removedPositional.UnionWith(original.Parameters.Select(p => p.Identifier.ValueText)
-            .Except(updated.Parameters.Select(p => p.Identifier.ValueText), StringComparer.Ordinal));
+            .Except(updated.Parameters.Select(p => p.Identifier.ValueText), StringComparer.Ordinal)
+            .Where(name => SynthesizesProperty(record, name)));
     }
 
     /// <summary>Returns the binding to verify at <paramref name="node"/>, or null when it has none. Safe to call concurrently.</summary>
@@ -121,7 +129,7 @@ internal sealed class ChangeSignatureRetainedBindings
                 return PatternIdentity((model.GetOperation(node, ct) as IPatternCaseClauseOperation)?.Pattern, methodIdentity);
             case SwitchExpressionArmSyntax:
                 return PatternIdentity((model.GetOperation(node, ct) as ISwitchExpressionArmOperation)?.Pattern, methodIdentity);
-            case ElementAccessExpressionSyntax:
+            case ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax:
                 return model.GetOperation(node, ct) is IImplicitIndexerReferenceOperation indexer
                     ? SymbolIdentity(indexer.LengthSymbol, methodIdentity) : null;
             default:
