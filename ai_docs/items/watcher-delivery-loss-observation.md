@@ -20,3 +20,5 @@
 ## Notes
 
 Rechecked 9e7a9439. FileWatcherService.cs:207–231 and :342–362 attach ordinary handlers before enabling the tree and shared watchers. Both still lack Error handlers. The remaining fix depends on file-watcher-error-event-unhandled because reload can clear stale state without restoring stopped watcher coverage. Qualify stable workspace_reload/workspace_status recovery first. If recovery requires a breaking response change, the trigger is the next operator-approved major with ADR, migration note and both raw protocol eras.
+
+Checked 2026-12-25 at b402c906: both watcher kinds now subscribe change and Error handlers before EnableRaisingEvents (FileWatcherService.cs:300-317 and :592-601), so the startup window in Evidence is gone. Open: the first acceptance box (deterministic delivery tests after activation and rearm) was not verified.

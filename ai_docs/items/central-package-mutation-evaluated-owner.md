@@ -18,3 +18,7 @@
 
 - Source audit at main `fc5bb88676214a942daa727c7ca88ac8dd34b61c`. Semantic references show these mutation entry points call raw IsCentralPackageManagementEnabled. Existing restore-drift-inactive-package-reference-conditions covers restore expectations, not these mutation consumers.
 - Source: closed PR #1806 head `d333c2e9`, kept by GitHub as `refs/pull/1806/head` (archive branch and tag deleted 2026-10-27). No build/test ran in this content audit; historical receipts are not current runtime qualification.
+
+## Notes
+
+Unselected 2026-12-25: release class of a new warning on stable remove_central is uncertain under 5.x. Choice: a dated exception extending the 2026-12-15 skip-text ruling (recommended), or wait for the next major.

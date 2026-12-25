@@ -1,6 +1,6 @@
 # change-signature-primary-ctor-rename-reorder — Support rename and reorder on primary constructors in change_signature_preview
 
-**row:** `change-signature-primary-ctor-rename-reorder` · **pri:** `Medium` · **size:** `M` · **deps:** `change-signature-record-primary-ctor-add-remove`
+**row:** `change-signature-primary-ctor-rename-reorder` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
