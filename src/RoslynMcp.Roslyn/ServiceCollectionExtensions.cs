@@ -200,7 +200,15 @@ public static class ServiceCollectionExtensions
                 sourceOwner.RunWithRetainedForkSourceAsync, sourceOwner.TryReserveForkStorageDeletion);
         });
         services.AddSingleton<IWorkspaceWarmService, WorkspaceWarmService>();
-        services.AddSingleton<IWorkspaceDriftService, WorkspaceDriftService>();
+        services.AddSingleton<IWorkspaceDriftService>(sp =>
+        {
+            var manager = sp.GetRequiredService<IWorkspaceManager>();
+            return new WorkspaceDriftService(
+                manager,
+                manager as ILoadedInputSource
+                    ?? throw InvalidOperationErrors.Internal("The workspace manager cannot supply what a load read."),
+                sp.GetRequiredService<ILogger<WorkspaceDriftService>>());
+        });
         services.AddSingleton<IChangeSignatureService, ChangeSignatureService>();
         services.AddSingleton<IParameterObjectService, ParameterObjectService>();
         services.AddSingleton<ISymbolRefactorService, SymbolRefactorService>();

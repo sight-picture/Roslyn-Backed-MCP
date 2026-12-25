@@ -21,7 +21,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// solution-mutation operations. Each session is independently versioned and monitored
 /// for file-system staleness via <see cref="RoslynMcp.Core.Services.IFileWatcherService"/>.
 /// </summary>
-public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDisposable
+public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, IDisposable, IAsyncDisposable
 {
     private const int MaxDiagnosticsPerWorkspace = 200;
 
@@ -527,8 +527,8 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             // Watch before the load reads disk, so a change made while it reads marks the new workspace
             // stale. The initial load never clears that mark.
             _fileWatcher.Watch(workspaceId, fullPath);
-            _fileWatcher.CaptureBaseline(workspaceId, ct);
-            await LoadIntoSessionAsync(session, fullPath, globalProperties, onSwapCommitted: static () => { }, ct).ConfigureAwait(false);
+            CaptureForLoad(workspaceId, ct, out var watched);
+            await LoadIntoSessionAsync(session, fullPath, globalProperties, watched, onSwapCommitted: static () => { }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             // Keep the post-load path check and publication in one lifecycle decision.
@@ -681,6 +681,22 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         if (removed) gate.RemoveGate(workspaceId);
     }
 
+    /// <summary>
+    /// Records the watched files before a load reads disk. <paramref name="watched"/> is this load's
+    /// own capture; a watcher that cannot hand it out leaves it <see langword="null"/>.
+    /// </summary>
+    private long CaptureForLoad(string workspaceId, CancellationToken ct, out WatchedTreeSnapshot? watched)
+    {
+        if (_fileWatcher is ILoadBaselineSource source)
+            return source.CaptureForLoad(workspaceId, ct, out watched);
+
+        watched = null;
+        return _fileWatcher.CaptureBaseline(workspaceId, ct);
+    }
+
+    LoadedInputs? ILoadedInputSource.GetLoadedInputs(string workspaceId) =>
+        GetRequiredSession(workspaceId).LoadedInputs;
+
     public async Task<WorkspaceStatusDto> ReloadAsync(string workspaceId, CancellationToken ct)
     {
         var session = GetRequiredSession(workspaceId);
@@ -698,7 +714,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         // Outside the lifecycle lock: this reads every watched file.
         // Captured BEFORE the load touches disk, so the post-load clear can tell whether a file marked
         // during the load is still what the load was given.
-        var generation = _fileWatcher.CaptureBaseline(workspaceId, ct);
+        var generation = CaptureForLoad(workspaceId, ct, out var watched);
 
         var swapCommitted = false;
         try
@@ -706,6 +722,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             await LoadIntoSessionAsync(session, session.LoadedPath ?? throw new InvalidOperationException(
                 $"Workspace '{workspaceId}' is not loaded."),
                 globalProperties: null,
+                watched,
                 onSwapCommitted: () => swapCommitted = true,
                 ct).ConfigureAwait(false);
         }
@@ -1492,6 +1509,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         WorkspaceSession session,
         string path,
         IDictionary<string, string>? globalProperties,
+        WatchedTreeSnapshot? watched,
         Action onSwapCommitted,
         CancellationToken ct)
     {
@@ -1609,6 +1627,9 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
                 StampCacheHitMetric(result);
             }
 
+            // What this load read, for the drift check; swapped together with the workspace.
+            var loadedInputs = LoadedInputs.Read(newWorkspace.CurrentSolution, path, watched, ct);
+
             // Virtual clock read hoisted above the swap: a throwing TimeProvider must fail before
             // any live session state is replaced, never between the assignments below.
             var loadedAtUtc = _timeProvider.GetUtcNow();
@@ -1626,6 +1647,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             session.RestoreRequired = projection.RestoreRequired;
             session.BuildRequired = projection.BuildRequired;
             session.LoadedAtUtc = loadedAtUtc;
+            session.LoadedInputs = loadedInputs;
             session.IncrementVersion();
             // Ownership flips here: the session owns newWorkspace/newLease, the finally must
             // dispose the RETIRED pair. Everything fallible (invalidation, logging) stays below.
@@ -1882,6 +1904,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         public bool RestoreRequired { get; set; }
         public bool BuildRequired { get; set; }
         public DateTimeOffset LoadedAtUtc { get; set; } = createdAtUtc;
+        public LoadedInputs? LoadedInputs { get; set; }
         public DateTimeOffset LastAccessedUtc { get; private set; } = createdAtUtc;
         public int Version => Volatile.Read(ref _version);
         public int IncrementVersion() => Interlocked.Increment(ref _version);

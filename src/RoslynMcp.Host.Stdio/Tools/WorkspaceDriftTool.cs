@@ -25,7 +25,7 @@ public static class WorkspaceDriftTool
     [McpServerTool(Name = "workspace_drift_check", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true, OutputSchemaType = typeof(WorkspaceDriftResult)),
      McpToolMetadata("workspace", "experimental", true, false,
-        "Compare the in-memory workspace snapshot against filesystem mtimes; return drift status, drifted file paths, and a reload/noop recommendation."),
+        "Compare the content the loaded workspace read against files on disk; return drift status, drifted file paths, and a reload/noop recommendation."),
      Description("Compare a loaded workspace snapshot with files on disk and return filesDrifted plus reload/noop guidance. Use before reads after out-of-band edits; source-generated documents are skipped.")]
     public static Task<CallToolResult> WorkspaceDriftCheck(
         IWorkspaceExecutionGate gate,

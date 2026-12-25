@@ -4,16 +4,55 @@ using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
+/// <summary>A file's content as the drift check compares it: absent, unreadable, or its hash.</summary>
+internal readonly struct FileContent
+{
+    private readonly byte[]? _hash;
+
+    private FileContent(bool exists, byte[]? hash)
+    {
+        Exists = exists;
+        _hash = hash;
+    }
+
+    internal bool Exists { get; }
+
+    internal static FileContent Read(string path) =>
+        File.Exists(path) ? new FileContent(true, TryHash(path)) : default;
+
+    /// <summary>Whether both are absent, both unreadable, or both hold the same bytes.</summary>
+    internal bool SameAs(FileContent other) => Exists == other.Exists && SameHash(_hash, other._hash);
+
+    internal static bool SameHash(byte[]? left, byte[]? right) =>
+        left is null ? right is null : right is not null && left.AsSpan().SequenceEqual(right);
+
+    /// <returns>The content hash, or <see langword="null"/> when the file cannot be read.</returns>
+    internal static byte[]? TryHash(string path)
+    {
+        try
+        {
+            using var stream = FileWatcherService.OpenConfigReadStream(path);
+            return SHA256.HashData(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>
 /// Recorded state of every file a workspace's watchers track: the watched-name files under the root
 /// (same name and excluded-path rules as the event path) and each ancestor <c>.editorconfig</c>, plus
 /// the state of the directories that hold them. Comparing two snapshots answers whether a dropped
 /// event could have hidden a change; <see cref="Matches"/> answers whether a path is still what it was
-/// at the capture. Stamps are only ever compared for equality, never with a clock.
+/// at the capture. Stamps are only ever compared for equality, never with a clock. The drift check
+/// compares the content alone, against the snapshot of the load it serves.
 /// </summary>
 internal sealed class WatchedTreeSnapshot
 {
-    // A null hash marks a file that could not be read; it never compares equal.
+    // A null hash marks a file that could not be read. An overflow or clear comparison never counts it
+    // equal; only the drift check counts two unreadable reads as the same.
     private readonly record struct FileState(byte[]? Hash, DateTime WriteTimeUtc, long? ChangeTime);
 
     private readonly record struct DirectoryState(DateTime WriteTimeUtc, long? ChangeTime);
@@ -148,6 +187,22 @@ internal sealed class WatchedTreeSnapshot
     internal HashSet<string> RestampedPathsSince(WatchedTreeSnapshot baseline) =>
         DifferingPaths(baseline, static (current, previous) => SameState(current, previous));
 
+    /// <summary>
+    /// Paths whose content differs from <paramref name="atLoad"/>, ignoring stamps; a file unreadable
+    /// in both is unchanged. <c>Removed</c> marks a path this snapshot no longer has.
+    /// </summary>
+    internal IEnumerable<(string Path, bool Removed)> ContentDifferencesSince(WatchedTreeSnapshot atLoad)
+    {
+        foreach (var (path, state) in _files)
+        {
+            if (!atLoad._files.TryGetValue(path, out var previous) || !FileContent.SameHash(state.Hash, previous.Hash))
+                yield return (path, false);
+        }
+
+        foreach (var path in atLoad._files.Keys.Where(path => !_files.ContainsKey(path)))
+            yield return (path, true);
+    }
+
     private HashSet<string> DifferingPaths(WatchedTreeSnapshot baseline, Func<FileState, FileState, bool> same)
     {
         var changed = new HashSet<string>(FileSystemPath.Comparer);
@@ -162,7 +217,7 @@ internal sealed class WatchedTreeSnapshot
     }
 
     private static bool SameContent(FileState left, FileState right) =>
-        left.Hash is not null && right.Hash is not null && left.Hash.AsSpan().SequenceEqual(right.Hash);
+        left.Hash is not null && FileContent.SameHash(left.Hash, right.Hash);
 
     private static bool SameState(FileState left, FileState right) =>
         SameContent(left, right) && left.WriteTimeUtc == right.WriteTimeUtc && left.ChangeTime == right.ChangeTime;
@@ -192,8 +247,9 @@ internal sealed class WatchedTreeSnapshot
         try
         {
             var writeTime = File.GetLastWriteTimeUtc(path);
-            using var stream = FileWatcherService.OpenConfigReadStream(path);
-            return new FileState(SHA256.HashData(stream), writeTime, changeTime);
+            return FileContent.TryHash(path) is { } hash
+                ? new FileState(hash, writeTime, changeTime)
+                : new FileState(null, default, changeTime);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

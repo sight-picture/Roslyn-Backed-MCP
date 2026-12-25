@@ -3,18 +3,16 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Compares an in-memory MSBuildWorkspace snapshot against filesystem mtimes so callers
-/// can branch — invoke <c>workspace_reload</c> only when the on-disk state has actually
-/// drifted past the workspace's load timestamp instead of either always-reloading
-/// (slow) or never-reloading (silent stale reads after out-of-band <c>Edit</c>/<c>Write</c>
-/// mutations).
+/// Compares what a loaded workspace read against the files on disk so callers can branch — invoke
+/// <c>workspace_reload</c> only when the workspace is actually behind disk instead of either
+/// always-reloading (slow) or never-reloading (silent stale reads after out-of-band
+/// <c>Edit</c>/<c>Write</c> mutations).
 /// </summary>
 /// <remarks>
 /// <para>
-/// The drift check compares <see cref="System.IO.File.GetLastWriteTimeUtc"/> for every
-/// document in the workspace's solution against the workspace's <c>LoadedAtUtc</c>
-/// timestamp from <see cref="WorkspaceStatusDto"/>. Files whose mtime exceeds the load
-/// time, or whose path no longer exists on disk, are reported as drifted.
+/// Content is compared, never a time: every document, additional document and analyzer config against
+/// the text the workspace holds or, while unread, against the content at the load; and the watched
+/// files under the workspace root that are not documents against their content at the load.
 /// </para>
 /// <para>
 /// This is intentionally a thin, deterministic probe — no semantic-model resolution, no
@@ -32,8 +30,7 @@ public interface IWorkspaceDriftService
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
     /// A <see cref="WorkspaceDriftResult"/> with <c>Stale=false</c> and
-    /// <c>Recommended="noop"</c> when no document file's mtime exceeds the workspace's
-    /// load timestamp. Otherwise <c>Stale=true</c>, <c>FilesDrifted</c> populated with
+    /// <c>Recommended="noop"</c> when disk holds what the workspace read. Otherwise <c>Stale=true</c>, <c>FilesDrifted</c> populated with
     /// the affected paths in stable alphabetical order, and <c>Recommended="reload"</c>.
     /// </returns>
     Task<WorkspaceDriftResult> CheckDriftAsync(string workspaceId, CancellationToken ct);
