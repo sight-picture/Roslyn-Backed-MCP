@@ -122,10 +122,7 @@ public sealed class UndoService : IUndoService, IDisposable
         if (preApplySolution is not null && preApplySolution is not Solution)
             throw InvalidOperationErrors.Internal("preApplySolution must be a Roslyn Solution or null.");
 
-        var loadedProjectFiles = _workspaceManager.GetStatus(workspaceId).Projects
-            .Where(project => project.DocumentCount > 0)
-            .Select(project => project.FilePath)
-            .ToArray();
+        var loadedProjectFiles = WorkspaceProjectLoss.LoadedProjectFiles(_workspaceManager.GetStatus(workspaceId));
 
         return new PreparedUndoCapture(workspaceId, description, preApplySolution, fileSnapshots,
             _workspaceManager.GetCurrentVersion(workspaceId), DateTime.UtcNow, loadedProjectFiles);
@@ -612,7 +609,7 @@ public sealed class UndoService : IUndoService, IDisposable
     /// <summary>
     /// Reloads the workspace and, when <paramref name="restoreVersion"/> is given, lowers the workspace
     /// version back to it so preview tokens created before the reverted apply stay valid. False when
-    /// either step failed or the reload lost a project (<see cref="FindLostProject"/>): the workspace is
+    /// either step failed or the reload lost a project (<see cref="WorkspaceProjectLoss.FindLostProject"/>): the workspace is
     /// not synchronized and the caller must retain the snapshot. <paramref name="filesRestored"/> only
     /// selects what the warning says about the files on disk.
     /// </summary>
@@ -629,7 +626,7 @@ public sealed class UndoService : IUndoService, IDisposable
         try
         {
             var status = await _workspaceManager.ReloadAsync(workspaceId, cancellationToken).ConfigureAwait(false);
-            if (FindLostProject(status, snapshot.LoadedProjectFiles) is { } lostProject)
+            if (WorkspaceProjectLoss.FindLostProject(status, snapshot.LoadedProjectFiles) is { } lostProject)
             {
                 _logger.LogWarning(
                     "Undo workspace reload for {WorkspaceId} did not load project {ProjectFile}. {DiskState} Once the project loads, {Retry}",
@@ -649,21 +646,6 @@ public sealed class UndoService : IUndoService, IDisposable
                 workspaceId, disk, Retry);
             return false;
         }
-    }
-
-    /// <summary>
-    /// The first project file that had documents at capture time, still exists, and has none after a reload
-    /// that reported a workspace failure; else null. The baseline is the capture, not the previous attempt,
-    /// so a retry over a still-broken project fails again; a project already broken at capture, removed from
-    /// the solution or emptied without a load failure does not count.
-    /// </summary>
-    private static string? FindLostProject(WorkspaceStatusDto status, IReadOnlyList<string> loadedProjectFiles)
-    {
-        if (!status.WorkspaceDiagnostics.Any(diagnostic => diagnostic is { Id: "WORKSPACE_FAILURE", Severity: "Error" }))
-            return null;
-
-        return loadedProjectFiles.FirstOrDefault(file => File.Exists(file)
-            && !status.Projects.Any(project => project.DocumentCount > 0 && FileSystemPath.Comparer.Equals(project.FilePath, file)));
     }
 
     private async Task<bool> RevertFromFileSnapshotsAsync(
