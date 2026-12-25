@@ -570,6 +570,7 @@ public sealed class ProjectMutationService : IProjectMutationService
                 normalizedProjectFilePath,
                 preApplyBytes,
                 fallbackText: null);
+            var loadedProjectFiles = WorkspaceProjectLoss.LoadedProjectFiles(_workspace.GetStatus(workspaceId));
             var preparedUndo = _undoService?.Prepare(
                 workspaceId,
                 $"Project mutation: {Path.GetFileName(projectFilePath)}",
@@ -584,9 +585,16 @@ public sealed class ProjectMutationService : IProjectMutationService
                 encoding: SourceFileEncoding.FromBytes(preApplyBytes)).ConfigureAwait(false);
             var capture = preparedUndo is null ? UndoCaptureId.None
                 : _undoService!.Publish(preparedUndo, preparedUndo.FileSnapshots, UndoRecoveryMode.Full);
-            await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
+            var status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
             _previewStore.Invalidate(previewToken);
             _changeTracker?.RecordChange(workspaceId, $"Project mutation: {Path.GetFileName(projectFilePath)}", [projectFilePath], "apply_project_mutation", capture);
+            if (WorkspaceProjectLoss.FindLostProject(status, loadedProjectFiles) is { } lostProject)
+            {
+                _logger.LogWarning("Project mutation reload for {WorkspaceId} did not load project {ProjectFile}.",
+                    workspaceId, lostProject);
+                return new ApplyResultDto(false, [projectFilePath], WorkspaceProjectLoss.ForwardApplyError);
+            }
+
             return new ApplyResultDto(true, [projectFilePath], null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
