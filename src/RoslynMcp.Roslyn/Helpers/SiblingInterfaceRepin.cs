@@ -257,19 +257,19 @@ internal static class SiblingInterfaceRepin
     };
 
     /// <summary>
-    /// Identifiers spelled <paramref name="name"/> that bound to a type or namespace before the generated interface existed and
+    /// Names spelled <paramref name="name"/>, with the generated arity, that bound to a type or namespace before the generated interface existed and
     /// do not bind to the same symbol now (a different type, or ambiguity). The earlier symbol need not be called
     /// <paramref name="name"/>: a using alias spelled that way reaches a differently named, generic, nested, tuple, nullable,
     /// array, pointer or function-pointer type, or a namespace, and the namespace member the new interface becomes beats the
     /// alias. With no <paramref name="before"/> model, names that now reach the generated interface.
     /// </summary>
-    private static List<(IdentifierNameSyntax Node, ISymbol? Original)> FindRebound(
+    private static List<(SimpleNameSyntax Node, ISymbol? Original)> FindRebound(
         SyntaxNode root, SemanticModel after, SemanticModel? before, INamedTypeSymbol generated, string name, CancellationToken ct)
     {
-        var rebound = new List<(IdentifierNameSyntax, ISymbol?)>();
-        foreach (var node in root.DescendantNodes().OfType<IdentifierNameSyntax>())
+        var rebound = new List<(SimpleNameSyntax, ISymbol?)>();
+        foreach (var node in root.DescendantNodes().OfType<SimpleNameSyntax>())
         {
-            if (!string.Equals(node.Identifier.ValueText, name, StringComparison.Ordinal)) continue;
+            if (node.Arity != generated.Arity || !string.Equals(node.Identifier.ValueText, name, StringComparison.Ordinal)) continue;
             var current = after.GetSymbolInfo(node, ct);
             if (before is null)
             {

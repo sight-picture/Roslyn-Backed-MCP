@@ -8,6 +8,9 @@ internal static class TypeNamespaceWalker
     {
         foreach (var referencedType in Enumerate(type))
         {
+            // A type parameter is declared where it is used: it has nothing to import.
+            if (referencedType is ITypeParameterSymbol) continue;
+
             var typeNamespace = referencedType.ContainingNamespace;
             if (typeNamespace is { IsGlobalNamespace: false })
             {
@@ -22,12 +25,18 @@ internal static class TypeNamespaceWalker
 
     public static IEnumerable<ITypeSymbol> Enumerate(ITypeSymbol? type)
     {
-        if (type is null or ITypeParameterSymbol)
+        if (type is null)
         {
             yield break;
         }
 
         yield return type;
+
+        // Its containing type is the type that declares it, whose type arguments are the parameters themselves.
+        if (type is ITypeParameterSymbol)
+        {
+            yield break;
+        }
 
         if (type is INamedTypeSymbol named && named.IsGenericType)
         {
