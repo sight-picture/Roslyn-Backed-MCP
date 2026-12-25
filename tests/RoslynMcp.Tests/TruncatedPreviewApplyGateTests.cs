@@ -229,6 +229,40 @@ public sealed class TruncatedPreviewApplyGateTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(state == "spent", File.Exists(path), "The refused apply must not recreate or remove the file.");
     }
 
+    /// <summary>
+    /// A file review is shown in full up to the 64 KiB review budget; past it the file keeps its
+    /// entry and the apply needs `force`.
+    /// </summary>
+    [TestMethod]
+    [DataRow(40_000, false)]
+    [DataRow(80_000, true)]
+    public async Task Review_Is_Complete_Or_Apply_Refuses(int contentLength, bool truncated)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var path = workspace.GetPath("SampleLib", "LargeNewFile.cs");
+        var preview = await FileOperationService.PreviewCreateFileAsync(
+            workspace.WorkspaceId,
+            new CreateFileDto("SampleLib", path, "// " + new string('x', contentLength) + "\n"),
+            CancellationToken.None);
+
+        var change = preview.Changes.Single();
+        Assert.AreEqual(path, change.FilePath, "A cut file must keep its review entry.");
+        Assert.AreEqual(truncated, change.UnifiedDiff.Contains("@@ truncated @@", StringComparison.Ordinal));
+
+        var first = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.AreEqual(!truncated, first.Success, first.Error);
+        Assert.AreEqual(!truncated, File.Exists(path), "A refused apply must not write.");
+        if (!truncated)
+            return;
+
+        StringAssert.Contains(first.Error, "force: true");
+        var forced = await RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", force: true, CancellationToken.None);
+        Assert.IsTrue(forced.Success, forced.Error);
+        Assert.IsTrue(File.Exists(path));
+    }
+
     private static async Task<(string Token, string Path)> StoreDogEditAsync(string workspaceId, bool diffTruncated)
     {
         var solution = WorkspaceManager.GetCurrentSolution(workspaceId);

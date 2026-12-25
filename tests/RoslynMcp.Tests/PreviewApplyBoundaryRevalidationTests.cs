@@ -958,11 +958,11 @@ public sealed class PreviewApplyBoundaryRevalidationTests
         {
             SecurityOptionsSnapshot.Value = new SecurityOptions { SanctionedRoots = [sanctionedRoot] };
             var store = new ProjectMutationPreviewStore();
-            var token = store.Store(WorkspaceId, outsideProject, "<Project />", 1, "out-of-root project mutation");
+            var token = store.Store(WorkspaceId, outsideProject, "<Project />", 1, "out-of-root project mutation", diffTruncated: false);
             var service = new RecordingProjectMutationService();
 
             var ex = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
-                ProjectMutationTools.ApplyProjectMutation(new FakeGate(), service, store, token, CancellationToken.None));
+                ProjectMutationTools.ApplyProjectMutation(new FakeGate(), service, store, token, force: false, CancellationToken.None));
 
             StringAssert.Contains(ex.Message, "outside the configured sanctioned-root boundary");
             Assert.IsFalse(service.ApplyCalled, "Revalidation must refuse BEFORE the mutation service runs.");
@@ -981,7 +981,7 @@ public sealed class PreviewApplyBoundaryRevalidationTests
     {
         public bool ApplyCalled { get; private set; }
 
-        public Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, CancellationToken ct)
+        public Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, bool force, CancellationToken ct)
         {
             ApplyCalled = true;
             return Task.FromResult(new ApplyResultDto(true, [], null));

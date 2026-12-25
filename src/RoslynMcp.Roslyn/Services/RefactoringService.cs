@@ -480,7 +480,7 @@ public sealed class RefactoringService : IRefactoringService
             "Cannot apply changes: a destination for a new file is already occupied on disk or in the workspace. " +
             "Choose a different destination and create a new preview.");
 
-    private static ApplyResultDto TruncatedPreviewResult() =>
+    internal static ApplyResultDto TruncatedPreviewResult() =>
         new(
             false,
             [],

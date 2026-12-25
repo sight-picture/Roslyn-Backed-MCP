@@ -236,7 +236,7 @@ internal sealed class BatchTestScaffolder
             .ComputeChangesAsync(state.OriginalSolution, state.Accumulator, ct)
             .ConfigureAwait(false);
         var description = $"Scaffold {state.CreatedFiles.Count} test file(s) in project '{project.Name}'";
-        var token = _previewStore.Store(workspaceId, state.Accumulator, _workspace.GetCurrentVersion(workspaceId), description);
+        var token = _previewStore.Store(workspaceId, state.Accumulator, _workspace.GetCurrentVersion(workspaceId), description, changes);
 
         return new RefactoringPreviewDto(
             token,

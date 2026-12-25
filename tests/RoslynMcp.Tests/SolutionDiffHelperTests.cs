@@ -25,6 +25,39 @@ public class SolutionDiffHelperTests
         Assert.IsFalse(refusal.PublicMessage.Contains(Path.GetDirectoryName(projectPath)!, StringComparison.Ordinal));
     }
 
+    // The full-budget rendering of a cut file must never cost another file its entry or a shown hunk.
+    [TestMethod]
+    public void Upgrade_Never_Drops_A_File_Or_Hunk()
+    {
+        var first = HunkedEdit("First.cs", 200);
+        var second = HunkedEdit("Second.cs", 200);
+        var small = HunkedEdit("Small.cs", 1);
+        var shownBefore = DiffGenerator.GenerateUnifiedDiff(second.Before, second.After, second.FilePath);
+
+        var changes = SolutionDiffHelper.RenderReview([first, second, small]);
+
+        CollectionAssert.AreEqual(new[] { "First.cs", "Second.cs", "Small.cs" }, changes.Select(change => change.FilePath).ToArray());
+        CollectionAssert.AreEqual(new[] { false, true, false }, changes.Select(change => change.IsTruncated).ToArray());
+        Assert.AreEqual(DiffGenerator.GenerateUnifiedDiff(first.Before, first.After, first.FilePath, maxChars: 0), changes[0].UnifiedDiff);
+        StringAssert.StartsWith(changes[1].UnifiedDiff, shownBefore[..shownBefore.IndexOf("@@ truncated @@", StringComparison.Ordinal)]);
+
+        var oversized = HunkedEdit("Oversized.cs", 800);
+        var alone = SolutionDiffHelper.RenderReview([oversized]).Single();
+
+        Assert.AreEqual("Oversized.cs", alone.FilePath, "One cut file needs no omission sentinel.");
+        Assert.IsTrue(alone.IsTruncated);
+        Assert.IsTrue(alone.UnifiedDiff.Length > DiffGenerator.DefaultMaxDiffChars, "A lone cut file is shown up to the total budget.");
+        StringAssert.Contains(alone.UnifiedDiff, "@@ truncated @@");
+    }
+
+    // One hunk per edited line, about 200 characters each.
+    private static (string FilePath, string Before, string After) HunkedEdit(string filePath, int hunks)
+    {
+        var padding = string.Concat(Enumerable.Repeat("// unchanged context line\n", 8));
+        var before = string.Concat(Enumerable.Range(0, hunks).Select(index => $"var value{index} = 1;\n{padding}"));
+        return (filePath, before, before.Replace(" = 1;", " = 2;", StringComparison.Ordinal));
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]

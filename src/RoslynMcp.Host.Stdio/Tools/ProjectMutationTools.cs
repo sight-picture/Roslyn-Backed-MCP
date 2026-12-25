@@ -237,12 +237,13 @@ public static class ProjectMutationTools
         IProjectMutationService projectMutationService,
         IProjectMutationPreviewStore projectMutationPreviewStore,
         [Description("The preview token returned by one of the project mutation preview tools")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             projectMutationPreviewStore.PeekWorkspaceId,
             projectMutationPreviewStore.PeekChangedPaths,
             previewToken,
-            (_, c) => projectMutationService.ApplyProjectMutationAsync(previewToken, c),
+            (_, c) => projectMutationService.ApplyProjectMutationAsync(previewToken, force, c),
             ct);
 }
