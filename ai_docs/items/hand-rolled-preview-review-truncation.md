@@ -1,6 +1,6 @@
 # hand-rolled-preview-review-truncation — Flag truncation in the hand-rolled preview producers
 
-**row:** `hand-rolled-preview-review-truncation` · **pri:** `Medium` · **size:** `L` · **verified:** `d8499094112cfdc4a7ef6449075772e628da47d8` · **deps:** `project-mutation-preview-truncated-diff-token`
+**row:** `hand-rolled-preview-review-truncation` · **pri:** `Medium` · **size:** `L` · **verified:** `d8499094112cfdc4a7ef6449075772e628da47d8`
 
 ## Anchors
 

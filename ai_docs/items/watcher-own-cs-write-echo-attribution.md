@@ -13,7 +13,7 @@
 - [ ] A delayed OS echo of the server's own `.cs`/`.csproj` write outside a reload is attributed Apply, not ExternalEdit, by committed-bytes ownership like the existing `.editorconfig` `_ownedConfigBytes` path; a genuine external edit to the same path with different bytes stays ExternalEdit.
 - [ ] ExternalEdit is sticky within a stale window: a later Apply mark never overwrites an earlier ExternalEdit reason (MarkStaleWithReason is last-writer-wins; EnsureFreshForWritePreview can read "apply" while an external edit is pending).
 - [ ] FileWatcherService.cs class remarks describe the `.cs` attribution rule.
-- Out of scope (done): the mid-reload echo window is closed by PR 2050 (time-based ClearStaleIfNoExternalEditSince; an echo carries the older write time and clears).
+- Out of scope (done): the mid-reload echo window is closed by `ClearStaleIfLoadInputsUnchanged` (PR 2455): an echo whose content the reload loaded clears.
 
 ## Evidence
 

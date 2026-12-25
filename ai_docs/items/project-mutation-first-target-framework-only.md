@@ -14,3 +14,7 @@
 
 - Reach, priority, origin: P2, L2, pre-existing.
 - Code reading, central-package plan.
+
+## Notes
+
+2026-12-25: same first-match mechanism in `remove_project_reference_preview`: it removes only the first matching `ProjectReference` (`src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:183`). Code reading; not run.

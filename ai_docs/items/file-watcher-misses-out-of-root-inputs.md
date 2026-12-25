@@ -1,6 +1,6 @@
 # file-watcher-misses-out-of-root-inputs — Notice edits to load inputs outside the watched root or extensions
 
-**row:** `file-watcher-misses-out-of-root-inputs` · **pri:** `Medium` · **size:** `M` · **deps:** `reload-staleness-content-comparison,workspace-drift-check-misses-new-and-preserved-mtime-files`
+**row:** `file-watcher-misses-out-of-root-inputs` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
