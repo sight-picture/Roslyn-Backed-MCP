@@ -796,7 +796,7 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
 
         try
         {
-            var options = new CompileCheckOptions(FileFilter: filePath, SeverityFilter: null, Limit: 200);
+            var options = new CompileCheckOptions(FileFilter: filePath, SeverityFilter: null, Limit: int.MaxValue);
             var result = await _compileCheck.CheckAsync(workspaceId, options, ct).ConfigureAwait(false);
             foreach (var diag in result.Diagnostics)
             {
