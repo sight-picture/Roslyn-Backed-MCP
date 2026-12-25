@@ -44,47 +44,84 @@ internal static class UsingDirectiveSynthesizer
         return SortUsingDirectives(result);
     }
 
-    /// <summary>Lift only aliases needed by projected signatures from the source type's visible namespace scopes.</summary>
+    /// <summary>
+    /// Lifts the alias directives the projected signatures use, and the alias-qualified imports visible to any declaration
+    /// that contributed them: a partial type's members may be written in files other than <paramref name="sourceRoot"/>.
+    /// </summary>
     public static (IReadOnlyList<UsingDirectiveSyntax> SourceUsings, IReadOnlyList<UsingDirectiveSyntax> QualifiedNamespaceUsings)
         SelectVisibleAliasUsings(CompilationUnitSyntax sourceRoot, TypeDeclarationSyntax typeDeclaration,
-            IReadOnlyCollection<string> referencedAliasNames, IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
+            IReadOnlyCollection<MemberDeclarationSyntax> contributingDeclarations,
+            IReadOnlyCollection<UsingDirectiveSyntax> referencedAliases, IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
             SemanticModel sourceSemanticModel, CancellationToken ct)
     {
-        var namespaceUsings = typeDeclaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
-            .SelectMany(scope => scope.Usings).ToArray(); // Nearest scope first.
-        var selectedAliases = namespaceUsings
-            .Where(directive => directive.Alias is { } alias && referencedAliasNames.Contains(alias.Name.Identifier.ValueText))
-            .DistinctBy(directive => directive.Alias!.Name.Identifier.ValueText, StringComparer.Ordinal)
-            .ToArray();
-        var shadowedRootAliases = selectedAliases.Select(directive => directive.Alias!.Name.Identifier.ValueText)
+        // Another file's comments and conditional directives do not belong in the interface file.
+        UsingDirectiveSyntax Lift(UsingDirectiveSyntax directive) =>
+            directive.SyntaxTree == sourceRoot.SyntaxTree ? directive : directive.WithoutTrivia();
+
+        // A referenced alias replaces any other source directive that spells the same name.
+        var referencedNames = referencedAliases.Select(directive => directive.Alias!.Name.Identifier.ValueText)
             .ToHashSet(StringComparer.Ordinal);
         var sourceUsings = sourceRoot.Usings
-            .Where(directive => directive.Alias is not { } alias || !shadowedRootAliases.Contains(alias.Name.Identifier.ValueText))
-            .Concat(selectedAliases).ToArray();
+            .Where(directive => directive.Alias is not { } alias || !referencedNames.Contains(alias.Name.Identifier.ValueText)
+                || referencedAliases.Contains(directive))
+            .Concat(referencedAliases.Except(sourceRoot.Usings).Select(Lift)).ToArray();
 
-        var qualifiedNamespaceUsings = namespaceUsings.Concat(sourceRoot.Usings)
-            .Where(directive => directive.Alias is null && directive.Name is { } name
-                && name.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>().Any()
-                && (directive.StaticKeyword.IsKind(SyntaxKind.StaticKeyword)
-                    ? directive.Parent is BaseNamespaceDeclarationSyntax
-                        && sourceSemanticModel.GetSymbolInfo(name, ct).Symbol is INamedTypeSymbol importedType
+        var declarations = contributingDeclarations.Prepend<SyntaxNode>(typeDeclaration).ToArray();
+        var qualifiedNamespaceUsings = declarations
+            .SelectMany(declaration => declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()) // Nearest scope first.
+            .SelectMany(scope => scope.Usings)
+            .Concat(sourceRoot.Usings)
+            .Concat(declarations.SelectMany(declaration => CompilationUnitOf(declaration, ct)?.Usings ?? default))
+            .Distinct()
+            .Where(directive =>
+            {
+                if (directive.Alias is not null || directive.Name is not { } name
+                    || !name.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>().Any()) return false;
+                var model = sourceSemanticModel.Compilation.GetSemanticModel(directive.SyntaxTree);
+                // The source root's own static imports are already among the source usings.
+                return directive.StaticKeyword.IsKind(SyntaxKind.StaticKeyword)
+                    ? directive.Parent != sourceRoot
+                        && model.GetSymbolInfo(name, ct).Symbol is INamedTypeSymbol importedType
                         && referencedUnqualifiedTypes.OfType<INamedTypeSymbol>()
                             .Any(type => SymbolEqualityComparer.Default.Equals(type.ContainingType, importedType))
-                    : sourceSemanticModel.GetSymbolInfo(name, ct).Symbol is INamespaceSymbol importedNamespace
-                        && referencedUnqualifiedTypes.Any(type => SymbolEqualityComparer.Default.Equals(type.ContainingNamespace, importedNamespace))))
-            .DistinctBy(directive => (directive.StaticKeyword.RawKind, Name: directive.Name!.ToString()));
+                    // A type a global reference also supplies binds through the plain using; repeating it here is CS0105.
+                    : model.GetSymbolInfo(name, ct).Symbol is INamespaceSymbol importedNamespace
+                        && referencedUnqualifiedTypes.Any(type => SymbolEqualityComparer.Default.Equals(type.ContainingNamespace, importedNamespace)
+                            && !HasGlobalReference(sourceSemanticModel.Compilation, type));
+            })
+            .DistinctBy(directive => (directive.StaticKeyword.RawKind, Name: directive.Name!.ToString()))
+            .Select(Lift);
         return (sourceUsings, qualifiedNamespaceUsings.ToArray());
     }
 
+    /// <summary>Whether <paramref name="type"/> is reachable without an extern alias, so a plain using binds it.</summary>
+    public static bool HasGlobalReference(Compilation compilation, ITypeSymbol type)
+    {
+        if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)) return true;
+        var matching = compilation.References.Where(reference =>
+            SymbolEqualityComparer.Default.Equals(compilation.GetAssemblyOrModuleSymbol(reference), type.ContainingAssembly));
+        return !matching.Any() || matching.Any(reference => reference.Properties.Aliases.IsDefaultOrEmpty
+            || reference.Properties.Aliases.Contains("global"));
+    }
+
+    private static CompilationUnitSyntax? CompilationUnitOf(SyntaxNode node, CancellationToken ct) =>
+        node.SyntaxTree.GetRoot(ct) as CompilationUnitSyntax;
+
     /// <summary>Copy the nearest visible extern declaration for each alias required by emitted syntax.</summary>
     public static SyntaxList<ExternAliasDirectiveSyntax> BuildRequiredExternAliases(
-        CompilationUnitSyntax sourceRoot, TypeDeclarationSyntax typeDeclaration,
+        TypeDeclarationSyntax typeDeclaration, IReadOnlyCollection<MemberDeclarationSyntax> contributingDeclarations,
         IEnumerable<MemberDeclarationSyntax> emittedMembers, IEnumerable<UsingDirectiveSyntax> emittedUsings)
     {
         var required = emittedMembers.SelectMany(member => member.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>())
             .Concat(emittedUsings.SelectMany(directive => directive.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>()))
-            .Select(name => name.Alias.Identifier.ValueText);
-        return SyntaxFactory.List(SelectVisibleExternAliases(sourceRoot, typeDeclaration, required)
+            .Select(name => name.Alias.Identifier.ValueText)
+            .ToArray();
+        // An extern alias name means one reference everywhere in the project, so the first declaration of it serves.
+        return SyntaxFactory.List(contributingDeclarations.Prepend<SyntaxNode>(typeDeclaration)
+            .SelectMany(declaration => CompilationUnitOf(declaration, CancellationToken.None) is { } root
+                ? SelectVisibleExternAliases(root, declaration, required)
+                : [])
+            .DistinctBy(directive => directive.Identifier.ValueText, StringComparer.Ordinal)
             .Select(directive => directive.WithoutTrivia()));
     }
 

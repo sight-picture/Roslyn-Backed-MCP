@@ -104,6 +104,7 @@ internal sealed class InterfaceMemberProjector
         Part PartOf(MemberDeclarationSyntax syntax)
         {
             var model = _compilation.ContainsSyntaxTree(syntax.SyntaxTree) ? _compilation.GetSemanticModel(syntax.SyntaxTree) : null;
+            if (model is not null) references.Declarations.Add(syntax);
             return new Part(syntax, model, new ScopeQualifier(model, _generator, references, projectedNames, _receiverIsSourceAssembly));
         }
 
@@ -304,9 +305,37 @@ internal sealed class InterfaceMemberProjector
     /// <summary>What the emitted declarations spell, recorded where each piece is emitted.</summary>
     internal sealed class References
     {
+        private readonly Dictionary<string, (INamespaceOrTypeSymbol Target, UsingDirectiveSyntax Directive)> _aliases =
+            new(StringComparer.Ordinal);
+
+        /// <summary>The source declarations (every contributing part) whose syntax is emitted.</summary>
+        internal List<MemberDeclarationSyntax> Declarations { get; } = [];
         internal List<ITypeSymbol> Types { get; } = [];
-        internal HashSet<string> UsingAliases { get; } = new(StringComparer.Ordinal);
+        internal IReadOnlyCollection<UsingDirectiveSyntax> UsingAliases => _aliases.Values.Select(alias => alias.Directive).ToArray();
         internal HashSet<ITypeSymbol> UnqualifiedTypes { get; } = new(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// Records the using directive that declares <paramref name="alias"/>, as the compiler resolved it for the file that
+        /// wrote the name, and returns the name the interface file spells it by. An alias belongs to one file, so two parts
+        /// may bind the same name to different targets; one interface file cannot, and each further target is renamed.
+        /// An extern alias has no using directive and keeps its name.
+        /// </summary>
+        internal string RecordAlias(IAliasSymbol alias)
+        {
+            if (alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not UsingDirectiveSyntax directive) return alias.Name;
+            var name = alias.Name;
+            for (var suffix = 2; _aliases.TryGetValue(name, out var taken); suffix++)
+            {
+                if (SymbolEqualityComparer.Default.Equals(taken.Target, alias.Target) &&
+                    taken.Target.ToDisplayString() == alias.Target.ToDisplayString()) return name;
+                name = $"{alias.Name}_{suffix}";
+            }
+
+            _aliases.Add(name, (alias.Target, name == alias.Name
+                ? directive
+                : directive.WithAlias(directive.Alias!.WithName(SyntaxFactory.IdentifierName(name)))));
+            return name;
+        }
     }
 
     /// <summary>One declaring part of a member, with the model and qualifier that understand its syntax tree.</summary>
@@ -484,6 +513,9 @@ internal sealed class InterfaceMemberProjector
                 return null;
             }
 
+            // The `N` of `N::Type` is itself a use of the alias.
+            if (node.Parent is AliasQualifiedNameSyntax aliasQualified && aliasQualified.Alias == node)
+                return model!.GetAliasInfo(node) is { } qualifier ? SpellAlias(node, qualifier) : null;
             if (node.Parent is AliasQualifiedNameSyntax or NameColonSyntax or NameEqualsSyntax or MemberBindingExpressionSyntax) return null;
 
             switch (model!.GetSymbolInfo(node).Symbol)
@@ -499,8 +531,8 @@ internal sealed class InterfaceMemberProjector
                 case INamedTypeSymbol type when InDefaultOrAttributeArgument(node):
                     // A default such as `Limits.Cap` keeps its type name, so the interface file must import the type's namespace.
                     references.Types.Add(type);
-                    if (model!.GetAliasInfo(node) is { } typeAlias) references.UsingAliases.Add(typeAlias.Name);
-                    else references.UnqualifiedTypes.Add(type);
+                    if (model!.GetAliasInfo(node) is { } typeAlias) return SpellAlias(node, typeAlias);
+                    references.UnqualifiedTypes.Add(type);
                     return null;
                 case IFieldSymbol { ContainingType: not null, IsStatic: true } or IPropertySymbol { ContainingType: not null, IsStatic: true }:
                     var member = model.GetSymbolInfo(node).Symbol!;
@@ -510,10 +542,17 @@ internal sealed class InterfaceMemberProjector
                         SyntaxFactory.ParseName(member.ContainingType.ToDisplayString(_containingTypeFormat)),
                         SyntaxFactory.IdentifierName(EscapedIdentifier(member.Name))).WithTriviaFrom(node);
                 default:
-                    if (model!.GetAliasInfo(node) is { } emittedAlias) references.UsingAliases.Add(emittedAlias.Name);
-                    else if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type) references.UnqualifiedTypes.Add(type);
+                    if (model!.GetAliasInfo(node) is { } emittedAlias) return SpellAlias(node, emittedAlias);
+                    if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol unaliased) references.UnqualifiedTypes.Add(unaliased);
                     return null;
             }
+        }
+
+        /// <summary>The replacement for an alias use the interface file has to rename; <c>null</c> keeps the written name.</summary>
+        private SyntaxNode? SpellAlias(SimpleNameSyntax node, IAliasSymbol alias)
+        {
+            var name = references.RecordAlias(alias);
+            return name == alias.Name ? null : SyntaxFactory.IdentifierName(name).WithTriviaFrom(node);
         }
 
         private bool HasAliasQualifiedStaticImport(SimpleNameSyntax node, INamedTypeSymbol containingType)
@@ -541,7 +580,10 @@ internal sealed class InterfaceProjection(
         .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
         .ToArray();
 
-    internal IReadOnlyCollection<string> ReferencedUsingAliases { get; } = references.UsingAliases.ToArray();
+    internal IReadOnlyCollection<UsingDirectiveSyntax> ReferencedUsingAliases { get; } = references.UsingAliases;
+
+    /// <summary>The declarations whose files supply the usings and extern aliases the emitted syntax relies on.</summary>
+    internal IReadOnlyCollection<MemberDeclarationSyntax> SourceDeclarations { get; } = references.Declarations;
 
     internal IReadOnlyCollection<ITypeSymbol> ReferencedUnqualifiedTypes { get; } = references.UnqualifiedTypes.ToArray();
 
@@ -561,21 +603,12 @@ internal sealed class InterfaceProjection(
         {
             if (type.ContainingNamespace is not { IsGlobalNamespace: false } typeNamespace) continue;
             var name = typeNamespace.ToDisplayString();
-            (HasGlobalReference(type) ? globallyAvailable : aliasOnly).Add(name);
+            (UsingDirectiveSynthesizer.HasGlobalReference(compilation, type) ? globallyAvailable : aliasOnly).Add(name);
         }
 
         aliasOnly.ExceptWith(globallyAvailable);
         namespaces.ExceptWith(aliasOnly);
         namespaces.Remove(ownNamespace ?? string.Empty);
         return namespaces;
-    }
-
-    private bool HasGlobalReference(ITypeSymbol type)
-    {
-        if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)) return true;
-        var matching = compilation.References.Where(reference =>
-            SymbolEqualityComparer.Default.Equals(compilation.GetAssemblyOrModuleSymbol(reference), type.ContainingAssembly));
-        return !matching.Any() || matching.Any(reference => reference.Properties.Aliases.IsDefaultOrEmpty
-            || reference.Properties.Aliases.Contains("global"));
     }
 }

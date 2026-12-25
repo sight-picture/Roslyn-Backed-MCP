@@ -1010,8 +1010,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             .WithMembers(SyntaxFactory.List(projection.Members));
 
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
-            sourceRoot, typeDeclaration, projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes,
-            sourceSemanticModel, ct);
+            sourceRoot, typeDeclaration, projection.SourceDeclarations, projection.ReferencedUsingAliases,
+            projection.ReferencedUnqualifiedTypes, sourceSemanticModel, ct);
         var usings = UsingDirectiveSynthesizer.BuildUsingDirectives(
             sourceUsings, projection.RequiredNamespaces(string.IsNullOrWhiteSpace(namespaceName) ? null : namespaceName),
             preserveGlobalUsings: isCrossProject,
@@ -1019,7 +1019,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             sourceSemanticModel: sourceSemanticModel, ct: ct);
         var cleanUsings = SyntaxFactory.List(usings.Concat(qualifiedNamespaceUsings).Select(u => u.WithoutTrivia()));
         var externs = UsingDirectiveSynthesizer.BuildRequiredExternAliases(
-            sourceRoot, typeDeclaration, projection.Members, cleanUsings);
+            typeDeclaration, projection.SourceDeclarations, projection.Members, cleanUsings);
         var destinationNamespace = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
         MemberDeclarationSyntax wrappedMember = destinationNamespace is null
             ? interfaceDeclaration

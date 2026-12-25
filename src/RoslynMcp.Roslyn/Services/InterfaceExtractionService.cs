@@ -95,7 +95,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             ?? throw InvalidOperationErrors.Internal("Source semantic model is unavailable.");
         var interfaceFileRoot = BuildInterfaceFile(
             interfaceDecl, typeDecl, sourceRoot, requiredNamespaces,
-            projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes, destinationGlobalPlainNamespaces,
+            projection.SourceDeclarations, projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes,
+            destinationGlobalPlainNamespaces,
             sourceSemanticModel, ct);
 
         var newSolution = solution;
@@ -222,7 +223,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         TypeDeclarationSyntax typeDecl,
         CompilationUnitSyntax sourceRoot,
         IReadOnlyCollection<string> requiredNamespaces,
-        IReadOnlyCollection<string> referencedUsingAliases,
+        IReadOnlyCollection<MemberDeclarationSyntax> sourceDeclarations,
+        IReadOnlyCollection<UsingDirectiveSyntax> referencedUsingAliases,
         IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
         IReadOnlyCollection<string> destinationGlobalPlainNamespaces,
         SemanticModel sourceSemanticModel,
@@ -230,14 +232,14 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
     {
         var namespaceScopes = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().ToArray();
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
-            sourceRoot, typeDecl, referencedUsingAliases, referencedUnqualifiedTypes, sourceSemanticModel, ct);
+            sourceRoot, typeDecl, sourceDeclarations, referencedUsingAliases, referencedUnqualifiedTypes, sourceSemanticModel, ct);
         var usings = UsingDirectiveSynthesizer.BuildUsingDirectives(
             sourceUsings, requiredNamespaces, preserveGlobalUsings: false,
             destinationGlobalPlainNamespaces: destinationGlobalPlainNamespaces,
             sourceSemanticModel: sourceSemanticModel, ct: ct);
         var emittedUsings = SyntaxFactory.List(usings.Concat(qualifiedNamespaceUsings));
         var externs = UsingDirectiveSynthesizer.BuildRequiredExternAliases(
-            sourceRoot, typeDecl, interfaceDecl.Members, emittedUsings);
+            typeDecl, sourceDeclarations, interfaceDecl.Members, emittedUsings);
         var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(emittedUsings);
 
         if (namespaceScopes.Length == 0)

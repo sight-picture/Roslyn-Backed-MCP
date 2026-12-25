@@ -510,6 +510,90 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(text.Contains("System.Diagnostics.CodeAnalysis", StringComparison.Ordinal), text);
     }
 
+    private const string AliasDefinitionSource = """
+        using M = System.Text.StringBuilder;
+
+        namespace Contracts;
+
+        public partial class AliasHost
+        {
+            public M Build() => new();
+            public partial string? Find(string key);
+        }
+        """;
+
+    // Binds `M` to another type than the definition file does, and every other alias form only here.
+    private const string AliasOtherPartSource = """
+        extern alias ext;
+        using ext::MatrixShared;
+        using M = System.Text.Encoding;
+        using MN = System.Diagnostics.CodeAnalysis.MaybeNullAttribute;
+        using Number = System.Int32;
+
+        namespace Contracts
+        {
+            using Io = System.IO;
+
+            public partial class AliasHost
+            {
+                [return: MN]
+                public partial string? Find(string key) => null;
+                public M Encode() => M.UTF8;
+                public void Read(Io::Stream stream, int max = Number.MaxValue) { }
+                public ext::MatrixShared.MarkerAttribute? Qualified() => null;
+                public MarkerAttribute? Imported() => null;
+            }
+        }
+        """;
+
+    // Each part of a partial type binds names through its own file, so the interface file takes each file's aliases.
+    // With "global,ext" the plain using already binds what `using ext::...` imports, so only one of the two is emitted.
+    [TestMethod]
+    [DataRow("standalone", "ext")]
+    [DataRow("cross-project", "ext")]
+    [DataRow("standalone", "global,ext")]
+    [DataRow("cross-project", "global,ext")]
+    public async Task Aliases_Of_Every_Contributing_Partial_File_Bind_In_The_Interface(string route, string referenceAliases)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        foreach (var name in new[] { "SampleLib", "Contracts" })
+        {
+            var projectPath = workspace.GetPath(name, name + ".csproj");
+            var xml = XDocument.Load(projectPath);
+            xml.Descendants("ProjectReference").Single().Add(new XElement("Aliases", referenceAliases));
+            if (name == "SampleLib")
+                xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "AliasHost.Other.cs"))));
+            xml.Save(projectPath);
+        }
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, AliasDefinitionSource);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "AliasHost.Other.cs"), AliasOtherPartSource);
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = route == "standalone"
+            ? await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "AliasHost", "IAliasHost", null, false, CancellationToken.None)
+            : await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "AliasHost", "IAliasHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == (route == "standalone" ? "SampleLib" : "Contracts"));
+        var text = (await project.Documents.Single(d => d.Name == "IAliasHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IAliasHost")!;
+        IMethodSymbol Method(string name) => contract.GetMembers(name).OfType<IMethodSymbol>().Single();
+
+        Assert.AreEqual("System.Text.StringBuilder", Method("Build").ReturnType.ToDisplayString(), text);
+        Assert.AreEqual("System.Text.Encoding", Method("Encode").ReturnType.ToDisplayString(), text);
+        Assert.AreEqual("MaybeNullAttribute", Method("Find").GetReturnTypeAttributes().Single().AttributeClass!.Name, text);
+        Assert.AreEqual("System.IO.Stream", Method("Read").Parameters[0].Type.ToDisplayString(), text);
+        Assert.AreEqual(int.MaxValue, Method("Read").Parameters[1].ExplicitDefaultValue, text);
+        Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Qualified").ReturnType.ToDisplayString(), text);
+        Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Imported").ReturnType.ToDisplayString(), text);
+    }
+
     private const string DroppedHostSource = """
         using MatrixShared;
 
