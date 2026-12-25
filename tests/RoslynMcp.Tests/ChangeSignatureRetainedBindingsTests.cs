@@ -33,6 +33,12 @@ public sealed class ChangeSignatureRetainedBindingsTests : ChangeSignatureTestBa
     [DataRow("add", "return new Target() is (1, var second) ? second : 0;")]
     [DataRow("remove", "var (first, second) = new Target(); return first + second;")]
     [DataRow("reorder", "var (_, (first, second)) = (0, new Target()); return first - second;")]
+    [DataRow("add", "return new Target() is var (first, second) ? first + second : 0;")]
+    [DataRow("add", "switch (new Target()) { case var (first, second): return first + second; }")]
+    [DataRow("add", "return new Target() switch { var (first, second) => first + second };")]
+    [DataRow("add", "return (0, new Target()) is var (_, (first, second)) ? first + second : 0;")]
+    [DataRow("remove", "return new Target() is var (first, second) ? first + second : 0;")]
+    [DataRow("reorder", "return new Target() is var (first, second) ? first - second : 0;")]
     public async Task ChangeSignaturePreview_DeconstructRebinding_IsRefused(string op, string body)
     {
         // For remove, the extra required parameter keeps the instance method out of deconstruction until it is gone.

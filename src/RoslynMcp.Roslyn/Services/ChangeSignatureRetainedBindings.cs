@@ -78,9 +78,14 @@ internal sealed class ChangeSignatureRetainedBindings
                 return DeconstructionIdentity(model.GetDeconstructionInfo(assignment), methodIdentity);
             case ForEachVariableStatementSyntax loop:
                 return DeconstructionIdentity(model.GetDeconstructionInfo(loop), methodIdentity);
-            case RecursivePatternSyntax { PositionalPatternClause: not null }:
-                return model.GetOperation(node, ct) is IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol method }
-                    ? DeconstructIdentity(method, methodIdentity) : null;
+            // Every pattern hangs off one of these three. `var (a, b)` has no operation of its own, so the
+            // whole pattern is read from its root.
+            case IsPatternExpressionSyntax:
+                return PatternIdentity((model.GetOperation(node, ct) as IIsPatternOperation)?.Pattern, methodIdentity);
+            case CasePatternSwitchLabelSyntax:
+                return PatternIdentity((model.GetOperation(node, ct) as IPatternCaseClauseOperation)?.Pattern, methodIdentity);
+            case SwitchExpressionArmSyntax:
+                return PatternIdentity((model.GetOperation(node, ct) as ISwitchExpressionArmOperation)?.Pattern, methodIdentity);
             default:
                 return null;
         }
@@ -108,6 +113,14 @@ internal sealed class ChangeSignatureRetainedBindings
         var nested = info.Nested.IsDefaultOrEmpty
             ? [] : info.Nested.Select(child => DeconstructionIdentity(child, methodIdentity)).ToArray();
         return method is null && nested.All(child => child is null) ? null : method + "[" + string.Join(";", nested) + "]";
+    }
+
+    private static string? PatternIdentity(IPatternOperation? pattern, Func<IMethodSymbol, string> methodIdentity)
+    {
+        var methods = pattern?.DescendantsAndSelf().OfType<IRecursivePatternOperation>()
+            .Select(p => p.DeconstructSymbol is IMethodSymbol method ? DeconstructIdentity(method, methodIdentity) : null)
+            .ToArray();
+        return methods is null || methods.All(method => method is null) ? null : string.Join(";", methods);
     }
 
     // Deconstruction is positional: the same method with reordered out parameters assigns different values.
