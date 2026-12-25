@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 // donotparallelize-audit-wave-16: [DoNotParallelize] removed. Each test deletes only its own GUID-named sample
 // copy under TestTempRoot.Current; the FileWatcherService root/identity watchers are filtered to that exact
@@ -326,32 +327,18 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
             evictionGate: new Lazy<IWorkspaceExecutionGate>(() => gate),
             timeProvider: timeProvider);
 
-    private sealed class SignalingFileWatcher : IFileWatcherService
+    private sealed class SignalingFileWatcher : DelegatingFileWatcher
     {
-        public event Action<string>? WorkspaceRootMissing;
+        public override event Action<string>? WorkspaceRootMissing;
 
         public bool Disposed { get; private set; }
         internal Action? OnUnwatch { get; init; }
 
         public void RaiseRootMissing(string workspaceId) => WorkspaceRootMissing?.Invoke(workspaceId);
 
-        public void Watch(string workspaceId, string workspacePath) { }
+        public override void Unwatch(string workspaceId) => OnUnwatch?.Invoke();
 
-        public void CaptureBaseline(string workspaceId) { }
-
-        public void Unwatch(string workspaceId) => OnUnwatch?.Invoke();
-
-        public bool IsStale(string workspaceId) => false;
-
-        public Task WaitForStaleAsync(string workspaceId, CancellationToken ct) => Task.CompletedTask;
-
-        public string? GetStaleReason(string workspaceId) => null;
-
-        public void MarkStale(string workspaceId, string reason) { }
-
-        public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc) => false;
-
-        public void Dispose() => Disposed = true;
+        public override void Dispose() => Disposed = true;
     }
 
     private sealed class RetirementLogger : ILogger<WorkspaceManager>

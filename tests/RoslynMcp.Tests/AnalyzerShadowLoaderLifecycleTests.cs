@@ -13,6 +13,7 @@ using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -882,38 +883,21 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
     }
 
     /// <summary>File watcher whose stale flag the test controls; everything else forwards to the real watcher.</summary>
-    private sealed class ControllableStaleWatcher(IFileWatcherService inner) : IFileWatcherService
+    private sealed class ControllableStaleWatcher(IFileWatcherService inner) : DelegatingFileWatcher(inner)
     {
         private int _forcedStale;
 
         public void ForceStale() => Volatile.Write(ref _forcedStale, 1);
 
-        public event Action<string>? WorkspaceRootMissing
-        {
-            add => inner.WorkspaceRootMissing += value;
-            remove => inner.WorkspaceRootMissing -= value;
-        }
+        public override bool IsStale(string workspaceId) => Volatile.Read(ref _forcedStale) == 1 || base.IsStale(workspaceId);
 
-        public void Watch(string workspaceId, string workspacePath) => inner.Watch(workspaceId, workspacePath);
-        public void CaptureBaseline(string workspaceId) => inner.CaptureBaseline(workspaceId);
-        public void Unwatch(string workspaceId) => inner.Unwatch(workspaceId);
-        public bool IsStale(string workspaceId) => Volatile.Read(ref _forcedStale) == 1 || inner.IsStale(workspaceId);
-        public Task WaitForStaleAsync(string workspaceId, CancellationToken ct) => inner.WaitForStaleAsync(workspaceId, ct);
-        public string? GetStaleReason(string workspaceId) => inner.GetStaleReason(workspaceId);
-        public void MarkStale(string workspaceId, string reason) => inner.MarkStale(workspaceId, reason);
-
-        public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc)
+        protected override void OnStaleCleared(string workspaceId, bool cleared)
         {
-            var cleared = inner.ClearStaleIfNoExternalEditSince(workspaceId, sinceUtc);
             if (cleared)
             {
                 Volatile.Write(ref _forcedStale, 0);
             }
-
-            return cleared;
         }
-
-        public void Dispose() => inner.Dispose();
     }
 
     /// <summary>Forwards every call and records when a reload starts and finishes.</summary>

@@ -295,12 +295,12 @@ public sealed class TestServiceContainerTests
         return value;
     }
 
-    private sealed class CountingFileWatcher : IFileWatcherService
+    private sealed class CountingFileWatcher : DelegatingFileWatcher
     {
         private Action<string>? _workspaceRootMissing;
         private int _disposeCount;
 
-        public event Action<string>? WorkspaceRootMissing
+        public override event Action<string>? WorkspaceRootMissing
         {
             add => _workspaceRootMissing += value;
             remove => _workspaceRootMissing -= value;
@@ -310,22 +310,6 @@ public sealed class TestServiceContainerTests
 
         public int RootMissingSubscriberCount => _workspaceRootMissing?.GetInvocationList().Length ?? 0;
 
-        public void Watch(string workspaceId, string workspacePath) { }
-
-        public void CaptureBaseline(string workspaceId) { }
-
-        public void Unwatch(string workspaceId) { }
-
-        public bool IsStale(string workspaceId) => false;
-
-        public Task WaitForStaleAsync(string workspaceId, CancellationToken ct) => Task.CompletedTask;
-
-        public string? GetStaleReason(string workspaceId) => null;
-
-        public void MarkStale(string workspaceId, string reason) { }
-
-        public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc) => false;
-
-        public void Dispose() => Interlocked.Increment(ref _disposeCount);
+        public override void Dispose() => Interlocked.Increment(ref _disposeCount);
     }
 }

@@ -1156,11 +1156,26 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     }
 
     /// <summary>Delegates to a real watcher; throws on demand from Watch / IsStale / Unwatch.</summary>
-    private sealed class ScriptedWatcher : IFileWatcherService
+    private sealed class ScriptedWatcher : DelegatingFileWatcher
     {
         public const string WatchFailureMessage = "Simulated watcher registration failure";
 
-        private readonly FileWatcherService _inner = new(NullLogger<FileWatcherService>.Instance);
+        private readonly FileWatcherService _inner;
+
+        public ScriptedWatcher()
+            : this(new FileWatcherService(NullLogger<FileWatcherService>.Instance))
+        {
+        }
+
+        private ScriptedWatcher(FileWatcherService inner)
+            : base(inner) => _inner = inner;
+
+        // The real watcher's root-loss signal stays unsubscribed: these tests script registration only.
+        public override event Action<string>? WorkspaceRootMissing
+        {
+            add { }
+            remove { }
+        }
 
         public int ThrowOnWatchCalls { get; set; }
         public int ThrowOnIsStaleCalls { get; set; }
@@ -1177,13 +1192,9 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         public List<string> UnwatchedIds { get; } = [];
         public Action<string>? AfterCaptureBaseline { get; set; }
 
-        public void CaptureBaseline(string workspaceId)
-        {
-            _inner.CaptureBaseline(workspaceId);
-            AfterCaptureBaseline?.Invoke(workspaceId);
-        }
+        protected override void OnBaselineCaptured(string workspaceId) => AfterCaptureBaseline?.Invoke(workspaceId);
 
-        public void Watch(string workspaceId, string workspacePath)
+        public override void Watch(string workspaceId, string workspacePath)
         {
             WatchedIds.Add(workspaceId);
             if (PauseWatch)
@@ -1198,10 +1209,10 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 ThrowOnWatchCalls--;
                 throw new InvalidOperationException(WatchFailureMessage);
             }
-            _inner.Watch(workspaceId, workspacePath);
+            base.Watch(workspaceId, workspacePath);
         }
 
-        public void Unwatch(string workspaceId)
+        public override void Unwatch(string workspaceId)
         {
             UnwatchedIds.Add(workspaceId);
             if (PauseUnwatch)
@@ -1211,26 +1222,20 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
                 ReleaseUnwatch.Task.GetAwaiter().GetResult();
             }
             if (ThrowOnUnwatch) throw new InvalidOperationException("Simulated unwatch failure");
-            _inner.Unwatch(workspaceId);
+            base.Unwatch(workspaceId);
         }
 
-        public bool IsStale(string workspaceId)
+        public override bool IsStale(string workspaceId)
         {
             if (ThrowOnIsStaleCalls > 0)
             {
                 ThrowOnIsStaleCalls--;
                 throw new InvalidOperationException("Simulated IsStale failure");
             }
-            return _inner.IsStale(workspaceId);
+            return base.IsStale(workspaceId);
         }
 
-        public Task WaitForStaleAsync(string workspaceId, CancellationToken ct) => _inner.WaitForStaleAsync(workspaceId, ct);
-        public string? GetStaleReason(string workspaceId) => _inner.GetStaleReason(workspaceId);
-        public void MarkStale(string workspaceId, string reason) => _inner.MarkStale(workspaceId, reason);
-        public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc) =>
-            _inner.ClearStaleIfNoExternalEditSince(workspaceId, sinceUtc);
         public void RecordFileChange(string workspaceId, string path, bool contentEvent) =>
             _inner.RecordFileChange(workspaceId, path, contentEvent);
-        public void Dispose() => _inner.Dispose();
     }
 }
