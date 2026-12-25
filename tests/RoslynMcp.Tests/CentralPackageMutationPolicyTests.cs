@@ -248,6 +248,57 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => MigrateAsync(fixture));
     }
 
+    // Breaks when a target that no longer evaluates is treated as not centrally managed.
+    [TestMethod]
+    public async Task AddPackageReference_Unevaluable_Target_Uses_The_Authored_Policy()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("Directory.Packages.props", Props(CpmOn)),
+            ("App/App.csproj", Project()));
+        Task<RefactoringPreviewDto> AddAsync() => ProjectMutationService.PreviewAddPackageReferenceAsync(
+            fixture.Id, new AddPackageReferenceDto("App", "Some.Package", "1.0.0"), CancellationToken.None);
+        // The first call caches the items evaluation; the broken import then fails only the policy read.
+        await AddAsync();
+        fixture.Write("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"missing.props\" /></Project>");
+
+        await ApplyAsync(await AddAsync());
+
+        Assert.IsNull(fixture.Elements("App/App.csproj", "PackageReference").Single().Attribute("Version"));
+    }
+
+    // Breaks when add_central picks one of several props trees.
+    [TestMethod]
+    public async Task AddCentralVersion_Split_Props_Trees_Are_Refused()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("src/Directory.Packages.props", Props(CpmOn)),
+            ("src/App/App.csproj", Project()),
+            ("tests/Directory.Packages.props", Props(CpmOn)),
+            ("tests/Specs/Specs.csproj", Project()));
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => AddCentralAsync(fixture, "Some.Package"));
+
+        StringAssert.Contains(refusal.Message, "different files");
+    }
+
+    // Breaks when migration removes an entry whose consumers it could not search for.
+    [TestMethod]
+    public async Task MigratePackage_Keeps_The_Old_Entry_When_Consumer_Reach_Is_Unknown()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("Directory.Build.props", Props("<PropertyGroup><DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory)eng/X.props</DirectoryPackagesPropsPath></PropertyGroup>")),
+            ("eng/X.props", Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
+            ("App/App.csproj", Project(references: "Old.Package")));
+
+        var preview = await MigrateAsync(fixture);
+        await ApplyCompositeAsync(preview);
+
+        CollectionAssert.AreEquivalent(
+            new[] { "Old.Package", "New.Package" },
+            fixture.Elements("eng/X.props", "PackageVersion").Select(element => (string)element.Attribute("Include")!).ToArray());
+        StringAssert.Contains(Warnings(preview), "were searched only under");
+    }
+
     private static Task<RefactoringPreviewDto> RemoveAsync(CpmTree fixture, string packageId) =>
         ProjectMutationService.PreviewRemoveCentralPackageVersionAsync(
             fixture.Id, new RemoveCentralPackageVersionDto(packageId), CancellationToken.None);
