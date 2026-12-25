@@ -53,6 +53,11 @@ public sealed class TypeMoveService : ITypeMoveService
                     "Choose a different targetFilePath and preview again.");
         }
 
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(newSolution.GetChanges(solution)))
+        {
+            return WorkspaceWritePath.RefusedPreview();
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,

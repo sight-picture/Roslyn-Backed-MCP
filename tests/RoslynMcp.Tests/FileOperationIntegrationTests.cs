@@ -292,18 +292,19 @@ public sealed class FileOperationIntegrationTests : IsolatedWorkspaceTestBase
     }
 
 
+    // A new file must end in .cs, so the non-.cs device forms are checked as a folder name and as a stem.
     [TestMethod]
-    [DataRow("CON.cs")]
-    [DataRow("COM1.txt")]
-    [DataRow("NUL.cs")]
-    [DataRow("PRN")]
-    [DataRow("CONIN$.txt")]
-    public async Task Supported_Windows_Device_Name_Forms_Remain_Valid_File_Paths(string fileName)
+    [DataRow("CON.cs", "CON.cs")]
+    [DataRow("COM1.txt", "COM1.txt.cs")]
+    [DataRow("NUL.cs", "NUL.cs")]
+    [DataRow("PRN", "PRN.cs")]
+    [DataRow("CONIN$.txt", "CONIN$.txt.cs")]
+    public async Task Supported_Windows_Device_Name_Forms_Remain_Valid_File_Paths(string folderName, string fileName)
     {
         if (!OperatingSystem.IsWindows()) Assert.Inconclusive("This regression covers Windows path normalization.");
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         foreach (var path in new[] { workspace.GetPath("SampleLib", fileName),
-            workspace.GetPath("SampleLib", fileName, "Child.cs") })
+            workspace.GetPath("SampleLib", folderName, "Child.cs") })
         {
             var preview = await FileOperationService.PreviewCreateFileAsync(workspace.WorkspaceId,
                 new CreateFileDto("SampleLib", path, "public class DeviceName {}"), CancellationToken.None);

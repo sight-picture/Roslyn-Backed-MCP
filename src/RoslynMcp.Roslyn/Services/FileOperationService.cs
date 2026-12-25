@@ -47,6 +47,10 @@ public sealed class FileOperationService : IFileOperationService
         var folders = GetFolders(project.FilePath, fullPath);
         var document = project.AddDocument(Path.GetFileName(fullPath), SourceText.From(normalizedContent), folders, fullPath);
         var newSolution = document.Project.Solution;
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(newSolution.GetChanges(solution)))
+        {
+            return WorkspaceWritePath.RefusedPreview();
+        }
 
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Create file '{Path.GetFileName(fullPath)}' in project '{project.Name}'";
@@ -168,6 +172,10 @@ public sealed class FileOperationService : IFileOperationService
         var newSolution = createdDocument.Project.Solution
             .WithDocumentSourceCodeKind(createdDocument.Id, sourceDocument.SourceCodeKind)
             .RemoveDocument(sourceDocument.Id);
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(newSolution.GetChanges(solution)))
+        {
+            return WorkspaceWritePath.RefusedPreview();
+        }
 
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Move file '{Path.GetFileName(sourcePath)}' to '{destinationPath}'";

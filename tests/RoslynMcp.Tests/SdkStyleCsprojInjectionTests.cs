@@ -1,5 +1,6 @@
 using System.Text;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Helpers;
@@ -95,6 +96,33 @@ public sealed class SdkStyleCsprojInjectionTests : TestBase
         Assert.IsFalse(ProjectMetadataParser.IsSdkStyleWithDefaultCompileItems(
             Path.Combine(Path.GetTempPath(), $"does_not_exist_{Guid.NewGuid():N}.csproj"),
             NullLogger.Instance));
+    }
+
+    /// <summary>A target on another volume or share has no relative form; splitting it moved it under the project.</summary>
+    [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
+    public void ComputeDocumentFolders_TargetOnAnotherShare_CombinesBackToTheTarget()
+    {
+        const string Project = @"C:\repo\App\App.csproj";
+        const string Target = @"\\server\share\lib\New.cs";
+
+        var folders = ProjectMetadataParser.ComputeDocumentFolders(Project, Target);
+
+        Assert.AreEqual(Target, Path.GetFullPath(Path.Combine([@"C:\repo\App", .. folders, "New.cs"])));
+    }
+
+    /// <summary>A file path that only spells the written path differently is not a divergence.</summary>
+    [TestMethod]
+    public void AddsDocumentWrittenElsewhere_UnnormalizedFilePathOfTheWrittenFile_IsFalse()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "write-path");
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject(ProjectInfo.Create(ProjectId.CreateNewId(), VersionStamp.Default,
+            "App", "App", LanguageNames.CSharp, filePath: Path.Combine(directory, "App.csproj")));
+        var added = project.AddDocument("New.cs", "// new\n",
+            filePath: directory.Replace('\\', '/') + "/Missing/../New.cs");
+
+        Assert.IsFalse(WorkspaceWritePath.AddsDocumentWrittenElsewhere(added.Project.Solution.GetChanges(project.Solution)));
     }
 
     [TestMethod]

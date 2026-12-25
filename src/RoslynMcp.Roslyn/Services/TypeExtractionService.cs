@@ -232,6 +232,11 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     "Choose a different newTypeName or newFilePath and preview again.");
         }
 
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(newSolution.GetChanges(solution)))
+        {
+            return WorkspaceWritePath.RefusedPreview();
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
