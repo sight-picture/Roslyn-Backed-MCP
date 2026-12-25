@@ -17,8 +17,11 @@ internal enum SharedExpressionUseSiteKind
     /// </summary>
     StorageRequired,
 
+    /// <summary>The expression declares a variable that code outside it uses.</summary>
+    DeclarationUsedOutside,
+
     /// <summary>
-    /// The expression writes, or may write, a local or parameter it declares nowhere, or such a variable can change
+    /// The expression writes, or may write, a variable declared outside it, or such a variable can change
     /// between the point a helper would receive it by value and the point the expression reads it.
     /// </summary>
     WritesCapturedVariable,
@@ -46,6 +49,7 @@ internal static class SharedExpressionUseSite
         if (IsInExpressionTree(expression, model, ct)) return SharedExpressionUseSiteKind.ExpressionTree;
         if (RequiresStorage(expression, model, ct) || !IsValueOrCopied(expression, model, ct))
             return SharedExpressionUseSiteKind.StorageRequired;
+        if (DeclaresVariableUsedOutside(expression, model, ct)) return SharedExpressionUseSiteKind.DeclarationUsedOutside;
         if (WritesCapturedVariable(expression, model, ct)) return SharedExpressionUseSiteKind.WritesCapturedVariable;
         return RequiresConstant(expression, model, ct) ? SharedExpressionUseSiteKind.ConstantRequired : SharedExpressionUseSiteKind.Eligible;
     }
@@ -207,23 +211,92 @@ internal static class SharedExpressionUseSite
         model.GetSymbolInfo(operation, ct).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator };
 
     /// <summary>
-    /// Whether <paramref name="expression"/> writes a local or parameter declared outside it, or could see such a
+    /// Every reference through which <paramref name="expression"/> reads a local, parameter or range variable declared
+    /// outside it, in syntax order: what a helper has to receive. A <c>nameof</c> operand reads nothing.
+    /// </summary>
+    internal static IEnumerable<(IdentifierNameSyntax Name, ISymbol Symbol)> CapturedUses(
+        ExpressionSyntax expression, SemanticModel model, CancellationToken ct) =>
+        OuterVariableUses(expression, model, ct)
+            .Where(use => EnclosingNameOf(use.Name, expression, model, ct) is null);
+
+    /// <summary>
+    /// <paramref name="expression"/> with each <c>nameof</c> over an outer variable outside
+    /// <paramref name="captures"/> replaced by its constant: a helper has no such variable to name.
+    /// </summary>
+    internal static ExpressionSyntax FoldUncapturedNameOf(
+        ExpressionSyntax expression, SemanticModel model, IEnumerable<ISymbol> captures, CancellationToken ct)
+    {
+        var received = captures.ToHashSet(SymbolEqualityComparer.Default);
+        var folded = OuterVariableUses(expression, model, ct)
+            .Where(use => !received.Contains(use.Symbol))
+            .Select(use => EnclosingNameOf(use.Name, expression, model, ct))
+            .OfType<InvocationExpressionSyntax>()
+            .ToHashSet();
+
+        return folded.Count == 0
+            ? expression
+            : expression.ReplaceNodes(folded, (original, _) => SyntaxFactory.LiteralExpression(
+                SyntaxKind.StringLiteralExpression,
+                SyntaxFactory.Literal((string)model.GetConstantValue(original, ct).Value!)));
+    }
+
+    /// <summary>References in <paramref name="expression"/> to variables declared outside it, evaluated or not.</summary>
+    internal static IEnumerable<(IdentifierNameSyntax Name, ISymbol Symbol)> OuterVariableUses(
+        ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        foreach (var name in expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            // `M(value: 1)` names a parameter of the called method, which is no variable here.
+            if (name.Parent is NameColonSyntax) continue;
+            if (model.GetSymbolInfo(name, ct).Symbol is { } symbol
+                && symbol is ILocalSymbol or IParameterSymbol { IsThis: false } or IRangeVariableSymbol
+                && !IsDeclaredWithin(symbol, expression))
+            {
+                yield return (name, symbol);
+            }
+        }
+    }
+
+    private static InvocationExpressionSyntax? EnclosingNameOf(
+        SyntaxNode name, ExpressionSyntax expression, SemanticModel model, CancellationToken ct) =>
+        name.Ancestors().TakeWhile(node => node != expression.Parent)
+            .OfType<InvocationExpressionSyntax>()
+            .FirstOrDefault(invocation => model.GetOperation(invocation, ct) is INameOfOperation);
+
+    private static bool IsDeclaredWithin(ISymbol symbol, ExpressionSyntax expression) =>
+        symbol.DeclaringSyntaxReferences.Any(declaration =>
+            declaration.SyntaxTree == expression.SyntaxTree && expression.Span.Contains(declaration.Span));
+
+    // Only a designation (`out var`, a pattern, a deconstruction) declares a variable that outlives its expression.
+    private static bool DeclaresVariableUsedOutside(
+        ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        var declared = expression.DescendantNodes().OfType<SingleVariableDesignationSyntax>()
+            .Select(designation => designation.Identifier.ValueText)
+            .ToHashSet(StringComparer.Ordinal);
+        if (declared.Count == 0) return false;
+
+        return expression.Ancestors().OfType<MemberDeclarationSyntax>().FirstOrDefault() is { } member
+            && member.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                declared.Contains(name.Identifier.ValueText)
+                && !expression.Span.Contains(name.Span)
+                && model.GetSymbolInfo(name, ct).Symbol is ILocalSymbol local
+                && IsDeclaredWithin(local, expression));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> writes a variable declared outside it, or could see such a
     /// variable differ from the copy a helper receives. Data flow misses writes through type-parameter values and some
     /// member paths, so <see cref="ExtractMethodSafety.Mutation"/> is asked too.
     /// </summary>
     private static bool WritesCapturedVariable(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
-        var captured = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-            .Select(name => (Name: name, Symbol: model.GetSymbolInfo(name, ct).Symbol))
-            .Where(use => use.Symbol is ILocalSymbol or IParameterSymbol { IsThis: false }
-                && !use.Symbol.DeclaringSyntaxReferences.Any(declaration =>
-                    declaration.SyntaxTree == expression.SyntaxTree && expression.Span.Contains(declaration.Span)))
-            .ToList();
+        var captured = CapturedUses(expression, model, ct).ToList();
         if (captured.Count == 0) return false;
 
         var analysis = model.AnalyzeDataFlow(expression);
         if (analysis is not { Succeeded: true }
-            || captured.Any(use => analysis.WrittenInside.Contains(use.Symbol!, SymbolEqualityComparer.Default)
+            || captured.Any(use => analysis.WrittenInside.Contains(use.Symbol, SymbolEqualityComparer.Default)
                 || ExtractMethodSafety.Mutation(use.Name, model, ct).Writes))
         {
             return true;
@@ -236,14 +309,14 @@ internal static class SharedExpressionUseSite
         // A closure inside the expression would keep the helper's copy after the call returns, so neither the copy nor
         // the original may ever change.
         if (captured.Any(use => IsInsideClosure(use.Name, expression)
-                && (Shared(use.Symbol!) || !ExtractMethodSafety.IsNeverWritten(model, member, use.Symbol!, ct))))
+                && (Shared(use.Symbol) || !ExtractMethodSafety.IsNeverWritten(model, member, use.Symbol, ct))))
         {
             return true;
         }
 
         // The helper receives each value before the expression runs. Unless nothing can run or write during it, a
         // shared variable can change between that copy and the read.
-        return !IsInert(model.GetOperation(expression, ct)) && captured.Any(use => Shared(use.Symbol!));
+        return !IsInert(model.GetOperation(expression, ct)) && captured.Any(use => Shared(use.Symbol));
     }
 
     private static bool IsInsideClosure(SyntaxNode name, ExpressionSyntax occurrence) =>

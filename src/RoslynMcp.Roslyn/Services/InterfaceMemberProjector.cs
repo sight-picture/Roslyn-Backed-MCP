@@ -312,15 +312,13 @@ internal sealed class InterfaceMemberProjector
                 constraints.Add(SyntaxFactory.AllowsConstraintClause(SyntaxFactory.SingletonSeparatedList<AllowsConstraintSyntax>(SyntaxFactory.RefStructConstraint())));
             if (constraints.Count > 0)
             {
-                clauses.Add(SyntaxFactory.TypeParameterConstraintClause(SyntaxFactory.IdentifierName(EscapedIdentifier(parameter.Name)))
+                clauses.Add(SyntaxFactory.TypeParameterConstraintClause(SyntaxFactory.IdentifierName(IdentifierValidation.EscapeVariableName(parameter.Name)))
                     .WithConstraints(SyntaxFactory.SeparatedList(constraints)));
             }
         }
 
         return SyntaxFactory.List(clauses);
     }
-
-    private static string EscapedIdentifier(string name) => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
     private static EventFieldDeclarationSyntax EventField(SyntaxList<AttributeListSyntax> attributes, TypeSyntax type, SyntaxToken identifier) =>
         SyntaxFactory.EventFieldDeclaration(
@@ -657,7 +655,7 @@ internal sealed class InterfaceMemberProjector
                     return SyntaxFactory.MemberAccessExpression(
                         SyntaxKind.SimpleMemberAccessExpression,
                         SyntaxFactory.ParseName(member.ContainingType.ToDisplayString(_containingTypeFormat)),
-                        SyntaxFactory.IdentifierName(EscapedIdentifier(member.Name))).WithTriviaFrom(node);
+                        SyntaxFactory.IdentifierName(IdentifierValidation.EscapeVariableName(member.Name))).WithTriviaFrom(node);
                 default:
                     if (model!.GetAliasInfo(node) is { } emittedAlias) return SpellAlias(node, emittedAlias);
                     if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol unaliased) references.UnqualifiedTypes.Add(unaliased);
