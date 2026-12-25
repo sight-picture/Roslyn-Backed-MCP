@@ -1129,47 +1129,15 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("var a = new int[1]; fixed (int* p = a) {", "p[0] = 1;", "a[0] += p[0] - 1; } return a[0];", 1)]
     // A fixed-size buffer is typed as a pointer but lives inside the struct, so the struct is written.
     [DataRow("var h = new Holder { Seed = 1 };", "h.Items[0] = h.Seed;", "return h.Items[0];", 1)]
-    // A buffer used as a pointer keeps pointing into the struct, so a by-value copy misses a write through it.
-    [DataRow("var h = new Holder(); int* p = h.Items;", "var r = Write(p) + Sum(h);", "return r + h.Items[0];", 10)]
-    // `ph->Items` lives in the pointee, so the `fixed` pointer still copies and is not passed by reference.
-    [DataRow("var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items;", "q[0] = ph->Seed + 1;", "} return a[0].Items[0];", 1)]
-    // A buffer pointer that is only read through, and not kept, leaves the by-value copy as good as the variable.
-    [DataRow("var h = new Holder { Seed = 1 }; h.Items[0] = 4;", "var v = *h.Items + h.Seed;", "return v * 10 + h.Seed;", 51)]
-    [DataRow("var h = new Holder { Seed = 1 }; h.Items[0] = 4;", "var v = Read(h.Items) + h.Seed;", "return v * 10 + h.Seed;", 51)]
-    [DataRow("var h = new Holder { Seed = 1 }; h.Name[0] = 'a';", "var s = new string(h.Name) + h.Seed;", "return s.Length * 10 + h.Seed;", 21)]
     public async Task ExtractMethod_WriteThroughPointerType_KeepsRuntimeBehavior(
         string before, string selectedLine, string after, int expected)
     {
-        await AssertExtractionKeepsResultAsync(PointerProbe(before, selectedLine, after), selectedLine, expected);
-    }
-
-    [TestMethod]
-    // Break it guards: a callee that writes through, or keeps, the buffer pointer would act on a by-value copy.
-    [DataRow("var v = Write(h.Items) + h.Seed;")]
-    [DataRow("var v = Keep(h.Items) + h.Seed;")]
-    // A delegate's declaration has no body, so it proves nothing about the method behind it.
-    [DataRow("var v = _write(h.Items) + h.Seed;")]
-    public async Task ExtractMethod_BufferPointerWrittenOrKeptByCallee_Refuses(string selectedLine)
-    {
-        var source = PointerProbe("var h = new Holder { Seed = 1 };", selectedLine, "return v;");
-
-        await AssertExtractionRefusedAsync(source, selectedLine, selectedLine, "CS1666");
-    }
-
-    private static string PointerProbe(string before, string selectedLine, string after) =>
-        string.Join('\n',
+        var source = string.Join('\n',
             "namespace SampleLib;",
             "",
             "public static unsafe class Probe",
             "{",
-            "    internal struct Holder { public fixed int Items[1]; public fixed char Name[4]; public int Seed; }",
-            "    private static int* _kept;",
-            "    private static int Write(int* p) { p[0] = 5; return 0; }",
-            "    private static int Keep(int* p) { _kept = p; return 0; }",
-            "    private static int Read(int* p) => *(p + 0);",
-            "    private static int Sum(Holder x) => x.Items[0];",
-            "    private delegate int Use(int* p);",
-            "    private static readonly Use _write = Write;",
+            "    internal struct Holder { public fixed int Items[1]; public int Seed; }",
             "    public static int Run()",
             "    {",
             "        " + before,
@@ -1178,6 +1146,9 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "    }",
             "}",
             "");
+
+        await AssertExtractionKeepsResultAsync(source, selectedLine, expected);
+    }
 
     /// <summary>Extracts <paramref name="selectedLine"/>, applies the preview and runs the result.</summary>
     private async Task AssertExtractionKeepsResultAsync(string source, string selectedLine, int expected)

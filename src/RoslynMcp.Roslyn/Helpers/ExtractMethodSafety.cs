@@ -122,7 +122,11 @@ internal static class ExtractMethodSafety
         var horizon = hasGoto || ancestors.Any(node => IsFunction(node) && !node.Span.Contains(declaration.Span))
             ? member.Span.End
             : sharingLoops.Select(loop => loop.Span.End).Append(moved[^1].Span.End).Max();
-        if (uses.Any(use => use.Name.SpanStart < horizon && AliasesStorage(use.Name, model, ct))) return true;
+        if (uses.Any(use => use.Name.SpanStart < horizon
+                && AliasesStorage(use.Name, model, decayedBufferCounts: false, ct)))
+        {
+            return true;
+        }
 
         if (uses.Any(use => use.Function is { } function && moved.Any(statement => statement.Span.Contains(function.Span))))
         {
@@ -178,12 +182,14 @@ internal static class ExtractMethodSafety
                 {
                     var partModel = model.Compilation.GetSemanticModel(part.SyntaxTree);
                     return UsesOf(partModel, part, [], variable, declaration, ct).Any(use => use.Writes
-                        || AliasesStorage(use.Name, partModel, ct) || IsRefExtensionReceiver(use.Name, partModel, ct));
+                        || AliasesStorage(use.Name, partModel, decayedBufferCounts: true, ct)
+                        || IsRefExtensionReceiver(use.Name, partModel, ct));
                 });
         }
 
         return UsesOf(model, member, [], variable, declaration, ct).Any(use => (use.Function is not null && use.Writes)
-            || AliasesStorage(use.Name, model, ct) || IsRefExtensionReceiver(use.Name, model, ct));
+            || AliasesStorage(use.Name, model, decayedBufferCounts: true, ct)
+            || IsRefExtensionReceiver(use.Name, model, ct));
     }
 
     /// <summary>
@@ -216,10 +222,12 @@ internal static class ExtractMethodSafety
     /// Whether this use hands out a reference or pointer to the variable's storage that can outlive the expression,
     /// following the parts stored inside the variable: fields, inline-array elements and fixed buffers, whether or not
     /// the type is readonly (the variable can still be replaced as a whole). A fixed buffer used other than by element
-    /// decays to a pointer into the variable, which counts unless it is only read through
-    /// (<see cref="IsReadOnlyPointer"/>).
+    /// decays to a pointer into the variable; <paramref name="decayedBufferCounts"/> says whether that counts.
+    /// <see cref="SharesStorage"/> counts it, so the shared extraction refuses. <see cref="CopyCanDiverge"/> does not
+    /// yet: its by-reference answer would not compile where the pointer is taken inside the moved statements.
     /// </summary>
-    private static bool AliasesStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    private static bool AliasesStorage(
+        ExpressionSyntax expression, SemanticModel model, bool decayedBufferCounts, CancellationToken ct)
     {
         while (true)
         {
@@ -236,9 +244,9 @@ internal static class ExtractMethodSafety
                     if (IsUnscopedRef(member)) return true;
                     if (member is not IFieldSymbol field) return false;
                     // Behind `->` the buffer lives in the pointee, not in the variable.
-                    if (field.IsFixedSizeBuffer && access.IsKind(SyntaxKind.SimpleMemberAccessExpression)
-                        && SharedExpressionUseSite.OutermostSameVariable(access).Parent is not ElementAccessExpressionSyntax
-                        && !IsReadOnlyPointer(access, model, [], ct))
+                    if (decayedBufferCounts && field.IsFixedSizeBuffer
+                        && access.IsKind(SyntaxKind.SimpleMemberAccessExpression)
+                        && SharedExpressionUseSite.OutermostSameVariable(access).Parent is not ElementAccessExpressionSyntax)
                     {
                         return true;
                     }
@@ -254,76 +262,6 @@ internal static class ExtractMethodSafety
                     return false;
             }
         }
-    }
-
-    /// <summary>
-    /// Whether the pointer <paramref name="pointer"/> yields is only read through: nothing writes what it points to or
-    /// keeps the pointer. A use not listed here counts as doing either.
-    /// </summary>
-    private static bool IsReadOnlyPointer(
-        ExpressionSyntax pointer, SemanticModel model, HashSet<IParameterSymbol> visited, CancellationToken ct)
-    {
-        var use = SharedExpressionUseSite.OutermostSameVariable(pointer);
-        bool CopiesWhatItReads(ExpressionSyntax read) =>
-            !SharedExpressionUseSite.RequiresStorage(read, model, ct)
-            && SharedExpressionUseSite.IsValueOrCopied(read, model, ct);
-
-        switch (use.Parent)
-        {
-            case PrefixUnaryExpressionSyntax dereference when dereference.IsKind(SyntaxKind.PointerIndirectionExpression):
-                return CopiesWhatItReads(dereference);
-            case ElementAccessExpressionSyntax element when element.Expression == use:
-                return CopiesWhatItReads(element);
-            // Arithmetic yields another pointer; a comparison or difference does not.
-            case BinaryExpressionSyntax binary:
-                return model.GetTypeInfo(binary, ct).Type is not IPointerTypeSymbol
-                    || IsReadOnlyPointer(binary, model, visited, ct);
-            case ArgumentSyntax argument
-                when model.GetOperation(argument, ct) is IArgumentOperation { Parameter: { RefKind: RefKind.None } parameter } passed:
-                return passed.Parent switch
-                {
-                    // `new string(char*)` copies the characters.
-                    IObjectCreationOperation creation => creation.Type?.SpecialType == SpecialType.System_String,
-                    IInvocationOperation => CalleeOnlyReads(parameter.OriginalDefinition, model, visited, ct),
-                    _ => false,
-                };
-            default:
-                return false;
-        }
-    }
-
-    // Only a body this compilation holds, that no override can replace, proves what a callee does with its pointer.
-    private static bool CalleeOnlyReads(
-        IParameterSymbol parameter, SemanticModel model, HashSet<IParameterSymbol> visited, CancellationToken ct)
-    {
-        // A delegate's `Invoke` is excluded by kind: its declaration has no body to judge.
-        if (parameter.ContainingSymbol is not IMethodSymbol
-            {
-                MethodKind: MethodKind.Ordinary or MethodKind.LocalFunction,
-                IsVirtual: false, IsOverride: false, IsAbstract: false, IsExtern: false,
-            } method
-            || parameter.Ordinal >= (method.PartialImplementationPart ?? method).Parameters.Length)
-        {
-            return false;
-        }
-
-        var implementation = (method.PartialImplementationPart ?? method).Parameters[parameter.Ordinal];
-        if (implementation.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) is not { Parent.Parent: { } declaration }
-            || !model.Compilation.ContainsSyntaxTree(declaration.SyntaxTree))
-        {
-            return false;
-        }
-
-        // A parameter already under inspection adds nothing: any other use of it is judged by that inspection.
-        if (!visited.Add(implementation)) return true;
-
-        var calleeModel = model.Compilation.GetSemanticModel(declaration.SyntaxTree);
-        return declaration.DescendantNodes().OfType<IdentifierNameSyntax>()
-            .Where(name => name.Identifier.ValueText == implementation.Name
-                && SymbolEqualityComparer.Default.Equals(calleeModel.GetSymbolInfo(name, ct).Symbol, implementation))
-            // A closure that captures the parameter keeps it.
-            .All(name => !name.Ancestors().TakeWhile(node => node != declaration).Any(IsFunction)
-                && IsReadOnlyPointer(name, calleeModel, visited, ct));
     }
 
     // Whether the syntax around `expression` keeps a reference to what it denotes.

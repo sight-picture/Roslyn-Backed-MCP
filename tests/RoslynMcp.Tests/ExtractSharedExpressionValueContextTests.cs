@@ -162,6 +162,30 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
         });
     }
 
+    // `ph->Items` lives in the pointee, so it does not make the pointer `ph` itself shared.
+    [TestMethod]
+    public async Task BufferReachedThroughPointer_LeavesThePointerPrivate()
+    {
+        const string expression = "Read(ph) + 1";
+        const string source = """
+            public static unsafe class Arrow
+            {
+                internal struct Holder { public fixed int Items[1]; }
+                static int Read(Holder* h) => h->Items[0];
+                public static int A() { var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items; return Read(ph) + 1; } }
+                public static int B() { var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items; return Read(ph) + 1; } }
+                public static int Run() => A() * 100 + B();
+            }
+            """;
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var json = await PreviewAsync(workspaceId, path, source, expression, 0);
+            using var preview = JsonDocument.Parse(json);
+            var token = preview.RootElement.GetProperty("previewToken").GetString()!;
+            Assert.AreEqual(101, await RunAsync(PreviewStore.Retrieve(token)!.Value.ModifiedSolution, "Arrow"));
+        });
+    }
+
     // Private captures around effects, closures over never-written variables, and positions that copy a variable.
     [TestMethod]
     [DataRow("int n = 1; return {0};", "Pair(n, Bump())")]
