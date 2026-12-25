@@ -172,10 +172,7 @@ public sealed class MsBuildEvaluationService : IMsBuildEvaluationService
     private EvaluatedProject GetOrLoadProject(string workspaceId, RoslynProject roslynProj)
     {
         var version = _workspace.GetCurrentVersion(workspaceId);
-        var context = _workspace.GetProjectEvaluationContext(workspaceId, roslynProj.Id)
-            ?? MsBuildProjectContext.FromWorkspaceAndProject(
-                MsBuildMetadataHelper.GetWorkspaceGlobalProperties(roslynProj.Solution.Workspace),
-                roslynProj);
+        var context = CentralPackagePolicy.ResolveContext(_workspace, workspaceId, roslynProj);
         var contextKey = BuildContextKey(context.EffectiveGlobalProperties);
         var key = new EvaluationCacheKey(version, roslynProj.FilePath!, contextKey);
 

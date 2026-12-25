@@ -26,6 +26,12 @@ internal static class SolutionDiffHelper
     public const int DefaultMaxTotalChars = 64 * 1024;
 
     /// <summary>
+    /// <see cref="RenderReview"/> omission budget that keeps every file: a file past the review
+    /// budget is shown cut, never dropped.
+    /// </summary>
+    internal const int NoOmission = int.MaxValue;
+
+    /// <summary>
     /// Returns one <see cref="FileChangeDto"/> per changed physical path (or per DocumentId
     /// when no path is mapped) between
     /// <paramref name="oldSolution"/> and <paramref name="newSolution"/>,
@@ -111,32 +117,35 @@ internal static class SolutionDiffHelper
             if (distinctEdits.Length > 1)
                 throw new PublicInvalidOperationException($"Linked C# documents at '{Path.GetFileName(group.First().FilePath)}' have divergent preview diffs.");
             var candidate = group.First();
+            // Keep no-op edits out of solution previews (including an added empty document).
+            if (candidate.Before == candidate.After) continue;
             files.Add((candidate.FilePath, candidate.Before, candidate.After));
         }
 
-        return RenderReview(files);
+        return RenderReview(files, DefaultMaxTotalChars);
     }
 
     /// <summary>
-    /// Renders the review of a set of file edits within <see cref="DefaultMaxTotalChars"/>. Files are
-    /// first selected at the per-file cap of <see cref="DiffGenerator.DefaultMaxDiffChars"/>; a cut
-    /// file that was selected is then shown up to the total budget when that fits beside the others,
-    /// so a longer rendering never omits a file. A file still cut keeps its entry, flagged
-    /// <see cref="FileChangeDto.IsTruncated"/>; omitted files are named by a sentinel entry.
+    /// Renders the review of a set of file edits. Files are first rendered at the per-file cap of
+    /// <see cref="DiffGenerator.DefaultMaxDiffChars"/>, and a file that would take the total past
+    /// <paramref name="omissionBudget"/> is omitted and named by a sentinel entry. A cut file is then
+    /// shown up to <see cref="DefaultMaxTotalChars"/> when that fits beside the others, so a longer
+    /// rendering never omits a file and never enlarges a review already past that budget. A file
+    /// still cut keeps its entry, flagged <see cref="FileChangeDto.IsTruncated"/>. Identical edits are
+    /// listed once; a file with equal texts keeps an entry with an empty diff.
     /// </summary>
     internal static IReadOnlyList<FileChangeDto> RenderReview(
-        IReadOnlyList<(string FilePath, string Before, string After)> files)
+        IReadOnlyList<(string FilePath, string Before, string After)> files, int omissionBudget)
     {
         var changes = new List<FileChangeDto>();
         var cut = new List<(int Index, string Before, string After)>();
         var totalChars = 0;
         var truncatedFiles = new List<string>();
-        foreach (var (filePath, before, after) in files)
+        // Linked owners can report one physical edit once per DocumentId.
+        foreach (var (filePath, before, after) in files.Distinct())
         {
             var (diff, isTruncated) = DiffGenerator.RenderUnifiedDiff(before, after, filePath);
-            // Keep empty diffs out of solution previews (including a no-op formatter pass).
-            if (string.IsNullOrEmpty(diff)) continue;
-            if (totalChars + diff.Length > DefaultMaxTotalChars)
+            if (totalChars + diff.Length > omissionBudget)
             {
                 truncatedFiles.Add(filePath);
                 continue;
@@ -170,7 +179,7 @@ internal static class SolutionDiffHelper
             }
             changes.Add(new FileChangeDto(
                 TruncatedSentinelFilePath,
-                $"# FLAG-6A: solution diff exceeded {DefaultMaxTotalChars} characters total. " +
+                $"# FLAG-6A: solution diff exceeded {omissionBudget} characters total. " +
                 $"{changes.Count} file diff(s) returned, {truncatedFiles.Count} omitted. " +
                 $"Omitted file(s): {fileList}. " +
                 "Re-run with narrower scope or read the listed files directly with the Read tool."));

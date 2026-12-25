@@ -696,7 +696,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
     private ProjectMutationService CreateProjectMutation(IWorkspaceManager manager, out ProjectMutationPreviewStore previews)
     {
         previews = new ProjectMutationPreviewStore();
-        return new(manager, previews, Services.MsBuildEvaluationService, NullLogger<ProjectMutationService>.Instance,
+        return new(manager, previews, Services.MsBuildEvaluationService, Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<ProjectMutationService>.Instance,
             Services.ChangeTracker, Services.UndoService);
     }
 

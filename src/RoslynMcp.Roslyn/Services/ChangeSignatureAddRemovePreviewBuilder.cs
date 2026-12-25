@@ -764,7 +764,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         if (!positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
         // Drop verification-only annotations and unchanged document versions from the public preview.
         var accumulator = solution;
-        var changes = new List<FileChangeDto>();
+        var fileEdits = new List<(string FilePath, string Before, string After)>();
         foreach (var id in changedDocuments)
         {
             var original = solution.GetDocument(id);
@@ -775,9 +775,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             accumulator = original is null
                 ? accumulator.AddDocument(id, updated.Name, newText, updated.Folders, updated.FilePath)
                 : accumulator.WithDocumentText(id, newText);
-            var path = updated.FilePath ?? updated.Name;
-            changes.Add(new FileChangeDto(path, DiffGenerator.GenerateUnifiedDiff(oldText.ToString(), newText.ToString(), path)));
+            fileEdits.Add((updated.FilePath ?? updated.Name, oldText.ToString(), newText.ToString()));
         }
+        var changes = SolutionDiffHelper.RenderReview(fileEdits, SolutionDiffHelper.NoOmission).ToList();
         var updates = callCounts.Select(pair => new CallsiteUpdateDto(
                 solution.GetDocument(pair.Key)?.FilePath ?? solution.GetDocument(pair.Key)!.Name, pair.Value))
             .OrderBy(u => u.FilePath, StringComparer.Ordinal).ToList();

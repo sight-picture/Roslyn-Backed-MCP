@@ -976,8 +976,8 @@ public sealed class ExtractMethodService : IExtractMethodService
                 exampleExpression, exampleModel, exampleFreeVars.Select(variable => variable.Symbol), ct));
         var ownerExpression = SyntaxFactory.ParseExpression(qualifiedOwner);
 
-        // Rewrite hits grouped by document and insert the helper (phase 3), emitting per-file change records.
-        var (accumulator, fileChanges) = await RewriteHitsAndFormatDocumentsAsync(
+        // Rewrite hits grouped by document and insert the helper (phase 3), collecting per-document edits.
+        var (accumulator, fileEdits) = await RewriteHitsAndFormatDocumentsAsync(
             solution, hits, exampleDocument, exampleType,
             helperName, helperMethod, ownerExpression, ct)
             .ConfigureAwait(false);
@@ -991,14 +991,15 @@ public sealed class ExtractMethodService : IExtractMethodService
             .ConfigureAwait(false);
         if (refusal is not null) throw new PublicInvalidOperationException(refusal);
 
+        var changes = SolutionDiffHelper.RenderReview(fileEdits, SolutionDiffHelper.NoOmission);
         var description =
-            $"Extract shared expression into helper '{helperName}' and rewrite {hits.Count} site(s) across {fileChanges.Count} file(s)";
+            $"Extract shared expression into helper '{helperName}' and rewrite {hits.Count} site(s) across {changes.Count} file(s)";
         var token = _previewStore.Store(
-            workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
+            workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description, changes);
 
         _logger.LogDebug("Extract shared expression preview: {Description}", description);
 
-        return new RefactoringPreviewDto(token, description, fileChanges, null);
+        return new RefactoringPreviewDto(token, description, changes, null);
     }
 
     /// <summary>
@@ -1170,12 +1171,12 @@ public sealed class ExtractMethodService : IExtractMethodService
     /// helper invocation, insert the helper declaration into the example's type, and route the resulting root through
     /// <see cref="Formatter.FormatAsync(Document, SyntaxAnnotation, Microsoft.CodeAnalysis.Options.OptionSet?, CancellationToken)"/>
     /// so editorconfig-driven indentation/spacing is applied. Returns the mutated solution and the
-    /// per-file <see cref="FileChangeDto"/> list the caller will hand back to the preview store.
+    /// per-document before/after texts the caller renders for review.
     /// The example document is always processed, even with no rewritten hit of its own (its example
     /// occurrence can be left unchanged, for instance inside an expression tree), so the helper
     /// declaration is inserted by this one pipeline.
     /// </summary>
-    private static async Task<(Solution Accumulator, List<FileChangeDto> FileChanges)>
+    private static async Task<(Solution Accumulator, List<(string FilePath, string Before, string After)> FileEdits)>
         RewriteHitsAndFormatDocumentsAsync(
             Solution solution,
             IReadOnlyList<ExpressionHit> hits,
@@ -1187,7 +1188,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             CancellationToken ct)
     {
         var accumulator = solution;
-        var fileChanges = new List<FileChangeDto>();
+        var fileEdits = new List<(string FilePath, string Before, string After)>();
 
         var documents = hits.GroupBy(h => h.Document.Id).ToDictionary(group => group.Key, group => group.ToList());
         var documentOrder = documents.Keys.ToList();
@@ -1242,13 +1243,10 @@ public sealed class ExtractMethodService : IExtractMethodService
             var newText = formattedRoot.ToFullString();
             accumulator = accumulator.WithDocumentSyntaxRoot(doc.Id, formattedRoot);
 
-            var docPath = doc.FilePath ?? doc.Name;
-            fileChanges.Add(new FileChangeDto(
-                FilePath: docPath,
-                UnifiedDiff: DiffGenerator.GenerateUnifiedDiff(oldText, newText, docPath)));
+            fileEdits.Add((doc.FilePath ?? doc.Name, oldText, newText));
         }
 
-        return (accumulator, fileChanges);
+        return (accumulator, fileEdits);
     }
 
     private static SyntaxToken ParseAccessibility(string helperAccessibility)
