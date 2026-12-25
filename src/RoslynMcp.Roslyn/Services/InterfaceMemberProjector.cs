@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -52,15 +51,17 @@ internal sealed class InterfaceMemberProjector
     private readonly Compilation _compilation;
     private readonly SyntaxGenerator _generator;
     private readonly InterfaceNullableProjection _nullable;
-    private readonly List<ITypeSymbol> _referencedTypes = [];
-    private readonly HashSet<string> _referencedUsingAliases = new(StringComparer.Ordinal);
-    private readonly HashSet<ITypeSymbol> _referencedUnqualifiedTypes = new(SymbolEqualityComparer.Default);
     private readonly bool _receiverIsSourceAssembly;
     private readonly bool _receiverAllowsUnsafe;
+    private readonly Compilation _receivingCompilation;
+    private readonly IReadOnlyDictionary<string, string> _receivingGlobalAliases;
 
     private InterfaceMemberProjector(
-        Compilation compilation, SyntaxGenerator generator, InterfaceNullableProjection nullable, bool receiverIsSourceAssembly, bool receiverAllowsUnsafe)
+        Compilation compilation, SyntaxGenerator generator, InterfaceNullableProjection nullable, bool receiverIsSourceAssembly,
+        bool receiverAllowsUnsafe, Compilation receivingCompilation, IReadOnlyDictionary<string, string> receivingGlobalAliases)
     {
+        _receivingCompilation = receivingCompilation;
+        _receivingGlobalAliases = receivingGlobalAliases;
         _compilation = compilation;
         _generator = generator;
         _nullable = nullable;
@@ -81,9 +82,12 @@ internal sealed class InterfaceMemberProjector
             ?? throw InvalidOperationErrors.Internal("Semantic model for the interface source document is unavailable.");
         var options = receivingProject.CompilationOptions as CSharpCompilationOptions
             ?? throw InvalidOperationErrors.Internal("The receiving project must have C# compilation options.");
+        var receiving = await receivingProject.GetCompilationAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The receiving project compilation is unavailable.");
         return new InterfaceMemberProjector(
             model.Compilation, SyntaxGenerator.GetGenerator(sourceDocument), nullable,
-            receivingProject.Id == sourceDocument.Project.Id, options.AllowUnsafe);
+            receivingProject.Id == sourceDocument.Project.Id, options.AllowUnsafe,
+            receiving, UsingDirectiveSynthesizer.GetGlobalAliases(receiving, ct));
     }
 
     /// <summary>The members of a type that an extracted interface can carry.</summary>
@@ -92,21 +96,42 @@ internal sealed class InterfaceMemberProjector
         member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol;
 
     /// <summary>
-    /// Projects <paramref name="member"/> and records every type the declaration now refers to so
-    /// <see cref="RequiredNamespaces"/> can name the namespaces the interface file must import.
+    /// Projects the whole member set of one interface. The result carries the declarations together with every type,
+    /// alias and unqualified type they spell, so the interface file's imports cannot be read before a member is projected.
     /// </summary>
-    internal MemberDeclarationSyntax Project(ISymbol member)
+    internal InterfaceProjection Project(IReadOnlyList<ISymbol> members)
     {
-        var source = DeclaringSyntax(member);
-        var model = source is not null && _compilation.ContainsSyntaxTree(source.SyntaxTree)
-            ? _compilation.GetSemanticModel(source.SyntaxTree)
-            : null;
-        source ??= _generator.Declaration(member) as MemberDeclarationSyntax
-            ?? throw InvalidOperationErrors.Internal("Interface member symbol has no projectable declaration.");
+        var references = new References(_receivingGlobalAliases, [_compilation, _receivingCompilation]);
+        var projectedNames = members.Select(member => member.Name).ToHashSet(StringComparer.Ordinal);
+        var declarations = members.Select(member => ProjectMember(member, projectedNames, references)).ToArray();
+        return new InterfaceProjection(_compilation, declarations, references);
+    }
 
-        var qualifier = new ScopeQualifier(model, _generator, _referencedTypes, _referencedUsingAliases,
-            _referencedUnqualifiedTypes, _receiverIsSourceAssembly);
-        var declaration = Strip(source, member, model, qualifier);
+    private MemberDeclarationSyntax ProjectMember(ISymbol member, IReadOnlySet<string> projectedNames, References references)
+    {
+        Part PartOf(MemberDeclarationSyntax syntax)
+        {
+            var model = _compilation.ContainsSyntaxTree(syntax.SyntaxTree) ? _compilation.GetSemanticModel(syntax.SyntaxTree) : null;
+            if (model is not null) references.Declarations.Add(syntax);
+            return new Part(syntax, model, new ScopeQualifier(model, _generator, references, projectedNames, _receiverIsSourceAssembly));
+        }
+
+        var source = DeclaringSyntax(member)
+            ?? _generator.Declaration(member) as MemberDeclarationSyntax
+            ?? throw InvalidOperationErrors.Internal("Interface member symbol has no projectable declaration.");
+        ISymbol? implementation = member switch
+        {
+            IMethodSymbol method => method.PartialImplementationPart,
+            IPropertySymbol property => property.PartialImplementationPart,
+            IEventSymbol evt => evt.PartialImplementationPart,
+            _ => null,
+        };
+        var sources = new MemberSources(
+            PartOf(source),
+            implementation is not null && DeclaringSyntax(implementation) is { } implementationSource ? PartOf(implementationSource) : null,
+            references);
+
+        var declaration = Strip(member, sources);
         if (declaration.DescendantNodes().Any(n => n is PointerTypeSyntax or FunctionPointerTypeSyntax))
         {
             // CS0227: a pointer signature compiles only where unsafe code is allowed. Refuse here, before any caller
@@ -122,51 +147,8 @@ internal sealed class InterfaceMemberProjector
         }
 
         declaration = declaration.ReplaceTokens(declaration.DescendantTokens(), (token, _) => token.WithoutTrivia());
-        RecordReferencedTypes(member);
+        references.Types.AddRange(InterfaceNullableProjection.TypeRoles(declaration, member).Select(role => role.Type));
         return _nullable.Capture(declaration, member);
-    }
-
-    /// <summary>
-    /// The namespaces of every type the projected members refer to, excluding the interface's own
-    /// namespace (a self-referential using would be invalid).
-    /// </summary>
-    internal IReadOnlyCollection<string> RequiredNamespaces(string? ownNamespace)
-    {
-        var namespaces = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var type in _referencedTypes) TypeNamespaceWalker.Collect(namespaces, type, ownNamespace);
-        // A namespace reachable only through an extern alias cannot be imported as a plain
-        // `using Namespace;` in the receiving project. Keep imports needed by a global reference.
-        var aliasOnly = new HashSet<string>(StringComparer.Ordinal);
-        var globallyAvailable = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var type in ReferencedTypes)
-        {
-            if (type.ContainingNamespace is not { IsGlobalNamespace: false } typeNamespace) continue;
-            var name = typeNamespace.ToDisplayString();
-            (HasGlobalReference(type) ? globallyAvailable : aliasOnly).Add(name);
-        }
-
-        aliasOnly.ExceptWith(globallyAvailable);
-        namespaces.ExceptWith(aliasOnly);
-        namespaces.Remove(ownNamespace ?? string.Empty);
-        return namespaces;
-    }
-
-    internal IReadOnlyCollection<ITypeSymbol> ReferencedTypes => _referencedTypes
-        .SelectMany(TypeNamespaceWalker.Enumerate)
-        .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
-        .ToArray();
-
-    internal IReadOnlyCollection<string> ReferencedUsingAliases => _referencedUsingAliases;
-
-    internal IReadOnlyCollection<ITypeSymbol> ReferencedUnqualifiedTypes => _referencedUnqualifiedTypes;
-
-    private bool HasGlobalReference(ITypeSymbol type)
-    {
-        if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _compilation.Assembly)) return true;
-        var references = _compilation.References.Where(reference =>
-            SymbolEqualityComparer.Default.Equals(_compilation.GetAssemblyOrModuleSymbol(reference), type.ContainingAssembly));
-        return !references.Any() || references.Any(reference => reference.Properties.Aliases.IsDefaultOrEmpty
-            || reference.Properties.Aliases.Contains("global"));
     }
 
     private static MemberDeclarationSyntax? DeclaringSyntax(ISymbol member)
@@ -185,23 +167,24 @@ internal sealed class InterfaceMemberProjector
         return null;
     }
 
-    private MemberDeclarationSyntax Strip(MemberDeclarationSyntax source, ISymbol member, SemanticModel? model, ScopeQualifier qualifier)
+    private static MemberDeclarationSyntax Strip(ISymbol member, MemberSources sources)
     {
-        T Qualified<T>(T node) where T : SyntaxNode => (T)qualifier.Visit(node)!;
-        SyntaxList<AttributeListSyntax> Attributes(SyntaxList<AttributeListSyntax> lists) => ContractAttributes(lists, model, qualifier);
+        T Qualified<T>(T node) where T : SyntaxNode => (T)sources.Definition.Qualifier.Visit(node)!;
+        var attributes = sources.ContractAttributes(part => part.AttributeLists);
 
-        switch (source, member)
+        switch (sources.Definition.Syntax, member)
         {
             case (MethodDeclarationSyntax method, IMethodSymbol methodSymbol):
                 var parameters = Qualified(method.ParameterList);
+                sources.References.Types.AddRange(methodSymbol.TypeParameters.SelectMany(parameter => parameter.ConstraintTypes));
                 return SyntaxFactory.MethodDeclaration(
-                    Attributes(method.AttributeLists),
+                    attributes,
                     default,
                     Qualified(method.ReturnType),
                     explicitInterfaceSpecifier: null,
                     method.Identifier,
-                    TypeParameters(method.TypeParameterList, model, qualifier),
-                    parameters.WithParameters(ContractParameters(method.ParameterList.Parameters, parameters.Parameters, model, qualifier)),
+                    TypeParameters(method.TypeParameterList, sources),
+                    parameters.WithParameters(ContractParameters(parameters.Parameters, sources)),
                     methodSymbol.IsOverride
                         ? InheritedConstraints(methodSymbol)
                         : SyntaxFactory.List(method.ConstraintClauses.Select(clause => Qualified(clause))),
@@ -210,32 +193,32 @@ internal sealed class InterfaceMemberProjector
                     SyntaxFactory.Token(SyntaxKind.SemicolonToken));
             case (PropertyDeclarationSyntax property, IPropertySymbol symbol):
                 return SyntaxFactory.PropertyDeclaration(
-                    Attributes(property.AttributeLists),
+                    attributes,
                     default,
                     Qualified(property.Type),
                     explicitInterfaceSpecifier: null,
                     property.Identifier,
-                    Accessors(symbol, property.AccessorList, model, qualifier),
+                    Accessors(symbol, sources),
                     expressionBody: null,
                     initializer: null,
                     default);
             case (IndexerDeclarationSyntax indexer, IPropertySymbol symbol):
                 var bracketed = Qualified(indexer.ParameterList);
                 return SyntaxFactory.IndexerDeclaration(
-                    Attributes(indexer.AttributeLists),
+                    attributes,
                     default,
                     Qualified(indexer.Type),
                     explicitInterfaceSpecifier: null,
                     indexer.ThisKeyword,
-                    bracketed.WithParameters(ContractParameters(indexer.ParameterList.Parameters, bracketed.Parameters, model, qualifier)),
-                    Accessors(symbol, indexer.AccessorList, model, qualifier),
+                    bracketed.WithParameters(ContractParameters(bracketed.Parameters, sources)),
+                    Accessors(symbol, sources),
                     expressionBody: null,
                     default);
             case (EventDeclarationSyntax evt, IEventSymbol):
-                return EventField(Attributes(evt.AttributeLists), Qualified(evt.Type), evt.Identifier);
+                return EventField(attributes, Qualified(evt.Type), evt.Identifier);
             case (EventFieldDeclarationSyntax field, IEventSymbol symbol):
                 var declarator = field.Declaration.Variables.Single(v => v.Identifier.ValueText == symbol.Name);
-                return EventField(Attributes(field.AttributeLists), Qualified(field.Declaration.Type), declarator.Identifier);
+                return EventField(attributes, Qualified(field.Declaration.Type), declarator.Identifier);
             default:
                 throw InvalidOperationErrors.Internal("Interface member declaration does not match its symbol kind.");
         }
@@ -287,15 +270,16 @@ internal sealed class InterfaceMemberProjector
             SyntaxFactory.Token(SyntaxKind.SemicolonToken));
 
     /// <summary>Public accessors only; <c>init</c> stays <c>init</c>; accessor attributes are filtered like any other.</summary>
-    private AccessorListSyntax Accessors(IPropertySymbol property, AccessorListSyntax? sourceAccessors, SemanticModel? model, ScopeQualifier qualifier)
+    private static AccessorListSyntax Accessors(IPropertySymbol property, MemberSources sources)
     {
         var accessors = new List<AccessorDeclarationSyntax>();
         void Add(IMethodSymbol? method, SyntaxKind kind)
         {
             if (method is not { DeclaredAccessibility: Accessibility.Public }) return;
-            var attributes = sourceAccessors?.Accessors.FirstOrDefault(a => a.IsKind(kind))?.AttributeLists ?? default;
+            var attributes = sources.ContractAttributes(part => (part as BasePropertyDeclarationSyntax)?.AccessorList?.Accessors
+                .FirstOrDefault(accessor => accessor.IsKind(kind))?.AttributeLists ?? default);
             accessors.Add(SyntaxFactory.AccessorDeclaration(kind)
-                .WithAttributeLists(ContractAttributes(attributes, model, qualifier))
+                .WithAttributeLists(attributes)
                 .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)));
         }
 
@@ -305,92 +289,147 @@ internal sealed class InterfaceMemberProjector
     }
 
     /// <summary>
-    /// <paramref name="source"/> is the declaration's own parameter list, whose attributes the semantic model can
-    /// bind; <paramref name="rewritten"/> is the same list after <see cref="ScopeQualifier"/> (same shape, but nodes
-    /// the model no longer knows), and supplies the parameter text that is emitted. Attribute lists are never taken
-    /// from the rewritten parameter: <see cref="ContractAttributes"/> filters and qualifies them from
-    /// <paramref name="source"/>.
+    /// <paramref name="rewritten"/> is the declaration's parameter list after <see cref="ScopeQualifier"/> and supplies the
+    /// parameter text that is emitted. Attribute lists are never taken from it (the semantic model no longer knows its
+    /// nodes): they are filtered and qualified from the declaring parts.
     /// </summary>
     private static SeparatedSyntaxList<ParameterSyntax> ContractParameters(
-        SeparatedSyntaxList<ParameterSyntax> source, SeparatedSyntaxList<ParameterSyntax> rewritten, SemanticModel? model, ScopeQualifier qualifier) =>
-        SyntaxFactory.SeparatedList(rewritten.Select((p, i) => p.WithAttributeLists(ContractAttributes(source[i].AttributeLists, model, qualifier))));
+        SeparatedSyntaxList<ParameterSyntax> rewritten, MemberSources sources) =>
+        SyntaxFactory.SeparatedList(rewritten.Select((parameter, i) => parameter.WithAttributeLists(sources.ContractAttributes(part => part switch
+        {
+            BaseMethodDeclarationSyntax method => method.ParameterList.Parameters[i].AttributeLists,
+            IndexerDeclarationSyntax indexer => indexer.ParameterList.Parameters[i].AttributeLists,
+            _ => default,
+        }))));
 
     /// <summary>Method type parameters: their attribute lists take the same contract filter and qualifier as every other list.</summary>
-    private static TypeParameterListSyntax? TypeParameters(TypeParameterListSyntax? source, SemanticModel? model, ScopeQualifier qualifier) =>
-        source?.WithParameters(SyntaxFactory.SeparatedList(
-            source.Parameters.Select(parameter => parameter.WithAttributeLists(ContractAttributes(parameter.AttributeLists, model, qualifier)))));
-
-    /// <summary>
-    /// The one place every attribute list (member, accessor, parameter, type parameter) is filtered and qualified:
-    /// only contract attributes are kept, decided on the original attribute (bound by the model), and each kept
-    /// attribute is emitted through <paramref name="qualifier"/>, which qualifies or inlines the names its arguments
-    /// use and records the types it spells. A dropped attribute is never visited, so it records nothing. Without a
-    /// semantic model (generator-built declarations) the attribute classes cannot be identified, so none are kept.
-    /// </summary>
-    private static SyntaxList<AttributeListSyntax> ContractAttributes(
-        SyntaxList<AttributeListSyntax> lists, SemanticModel? model, ScopeQualifier qualifier)
-    {
-        if (model is null) return default;
-        var kept = new List<AttributeListSyntax>();
-        foreach (var list in lists)
-        {
-            // `field:` targets address a backing field the interface member does not have.
-            if (list.Target?.Identifier.IsKind(SyntaxKind.FieldKeyword) == true) continue;
-            var attributes = list.Attributes
-                .Where(attribute => IsContractAttribute(model.GetSymbolInfo(attribute).Symbol?.ContainingType))
-                .Select(attribute => (AttributeSyntax)qualifier.Visit(attribute)!)
-                .ToList();
-            if (attributes.Count > 0) kept.Add(list.WithAttributes(SyntaxFactory.SeparatedList(attributes)));
-        }
-
-        return SyntaxFactory.List(kept);
-    }
+    private static TypeParameterListSyntax? TypeParameters(TypeParameterListSyntax? source, MemberSources sources) =>
+        source?.WithParameters(SyntaxFactory.SeparatedList(source.Parameters.Select((parameter, i) => parameter.WithAttributeLists(
+            sources.ContractAttributes(part => (part as MethodDeclarationSyntax)?.TypeParameterList?.Parameters[i].AttributeLists ?? default)))));
 
     private static bool IsContractAttribute(INamedTypeSymbol? attributeClass) =>
         attributeClass is not null && _contractAttributes.Contains(attributeClass.ToDisplayString());
 
-    private void RecordReferencedTypes(ISymbol member)
+    /// <summary>What the emitted declarations spell, recorded where each piece is emitted.</summary>
+    internal sealed class References
     {
-        void Attributes(ImmutableArray<AttributeData> attributes)
+        /// <summary>Every name the interface file has taken. A null directive is one the receiving project declares globally.</summary>
+        private readonly Dictionary<string, (string Target, ISymbol? Symbol, UsingDirectiveSyntax? Directive)> _aliases =
+            new(StringComparer.Ordinal);
+        private readonly IReadOnlyList<Compilation> _compilations;
+
+        internal References(IReadOnlyDictionary<string, string> receivingGlobalAliases, IReadOnlyList<Compilation> compilations)
         {
-            foreach (var attribute in attributes)
-            {
-                if (IsContractAttribute(attribute.AttributeClass)) _referencedTypes.Add(attribute.AttributeClass!);
-            }
+            foreach (var (name, target) in receivingGlobalAliases) _aliases.Add(name, (target, null, null));
+            ReceivingAliasNames = receivingGlobalAliases.Keys.ToArray();
+            _compilations = compilations;
         }
 
-        void Parameters(IEnumerable<IParameterSymbol> parameters)
-        {
-            foreach (var parameter in parameters)
-            {
-                _referencedTypes.Add(parameter.Type);
-                Attributes(parameter.GetAttributes());
-            }
-        }
+        /// <summary>The names the receiving project already declares as global aliases.</summary>
+        internal IReadOnlyCollection<string> ReceivingAliasNames { get; }
 
-        Attributes(member.GetAttributes());
-        switch (member)
+        /// <summary>The source declarations (every contributing part) whose syntax is emitted.</summary>
+        internal List<MemberDeclarationSyntax> Declarations { get; } = [];
+        internal List<ITypeSymbol> Types { get; } = [];
+        internal IReadOnlyCollection<UsingDirectiveSyntax> UsingAliases =>
+            _aliases.Values.Select(alias => alias.Directive).OfType<UsingDirectiveSyntax>().ToArray();
+        internal HashSet<ITypeSymbol> UnqualifiedTypes { get; } = new(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// The name the interface file spells <paramref name="alias"/> by. An alias belongs to one file, and two parts, or a
+        /// part and the receiving project, may bind one name to different targets; each further target takes a name that no
+        /// alias, type or namespace has. An extern alias has no using directive and keeps its name.
+        /// </summary>
+        internal string Spelling(IAliasSymbol alias)
         {
-            case IMethodSymbol method:
-                _referencedTypes.Add(method.ReturnType);
-                Attributes(method.GetReturnTypeAttributes());
-                foreach (var typeParameter in method.TypeParameters) Attributes(typeParameter.GetAttributes());
-                Parameters(method.Parameters);
-                foreach (var constraint in method.TypeParameters.SelectMany(t => t.ConstraintTypes)) _referencedTypes.Add(constraint);
-                break;
-            case IPropertySymbol property:
-                _referencedTypes.Add(property.Type);
-                Parameters(property.Parameters);
-                foreach (var accessor in new[] { property.GetMethod, property.SetMethod })
+            if (DirectiveOf(alias) is null) return alias.Name;
+            var target = UsingDirectiveSynthesizer.AliasTargetIdentity(alias.Target);
+            var name = alias.Name;
+            for (var suffix = 2; ; suffix++)
+            {
+                if (_aliases.TryGetValue(name, out var taken))
                 {
-                    if (accessor is { DeclaredAccessibility: Accessibility.Public }) Attributes(accessor.GetAttributes());
+                    if (taken.Target == target && (taken.Symbol is null || SymbolEqualityComparer.Default.Equals(taken.Symbol, alias.Target)))
+                        return name;
+                }
+                else if (name == alias.Name || !_compilations.Any(compilation => Declares(compilation.GlobalNamespace, name)))
+                {
+                    return name;
                 }
 
-                break;
-            case IEventSymbol evt:
-                _referencedTypes.Add(evt.Type);
-                break;
+                name = $"{alias.Name}_{suffix}";
+            }
         }
+
+        /// <summary>
+        /// <see cref="Spelling"/>, and keeps the using directive the compiler resolved <paramref name="alias"/> to, for the
+        /// file that wrote the name, unless the receiving project already declares it.
+        /// </summary>
+        internal string RecordAlias(IAliasSymbol alias)
+        {
+            var name = Spelling(alias);
+            if (DirectiveOf(alias) is not { } directive || _aliases.ContainsKey(name)) return name;
+            var lifted = UsingDirectiveSynthesizer.WithoutGlobalKeyword(directive);
+            _aliases.Add(name, (UsingDirectiveSynthesizer.AliasTargetIdentity(alias.Target), alias.Target, name == alias.Name
+                ? lifted
+                : lifted.WithAlias(lifted.Alias!.WithName(SyntaxFactory.IdentifierName(name)))));
+            return name;
+        }
+
+        private static UsingDirectiveSyntax? DirectiveOf(IAliasSymbol alias) =>
+            alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as UsingDirectiveSyntax;
+
+        private static bool Declares(INamespaceSymbol scope, string name) =>
+            scope.GetMembers(name).Any() || scope.GetNamespaceMembers().Any(child => Declares(child, name));
+    }
+
+    /// <summary>One declaring part of a member, with the model and qualifier that understand its syntax tree.</summary>
+    private sealed record Part(MemberDeclarationSyntax Syntax, SemanticModel? Model, ScopeQualifier Qualifier);
+
+    /// <summary>
+    /// A member's definition and, for a partial member, its implementing part. The signature comes from the definition;
+    /// contract attributes written on either part apply to callers, except caller-info attributes, which the compiler
+    /// ignores on an implementing part.
+    /// </summary>
+    private sealed record MemberSources(Part Definition, Part? Implementation, References References)
+    {
+        /// <summary>
+        /// The one place every attribute list (member, accessor, parameter, type parameter) is filtered and qualified:
+        /// only contract attributes are kept, decided on the original attribute (bound by the model), and each kept
+        /// attribute is emitted through its part's qualifier, which qualifies or inlines the names its arguments use and
+        /// records the types it spells. A dropped attribute is never visited, so it records nothing. Without a semantic
+        /// model (generator-built declarations) the attribute classes cannot be identified, so none are kept.
+        /// </summary>
+        public SyntaxList<AttributeListSyntax> ContractAttributes(Func<MemberDeclarationSyntax, SyntaxList<AttributeListSyntax>> select)
+        {
+            var kept = new List<AttributeListSyntax>();
+            Keep(Definition, implementing: false);
+            if (Implementation is not null) Keep(Implementation, implementing: true);
+            return SyntaxFactory.List(kept);
+
+            void Keep(Part part, bool implementing)
+            {
+                if (part.Model is null) return;
+                foreach (var list in select(part.Syntax))
+                {
+                    // `field:` targets address a backing field the interface member does not have.
+                    if (list.Target?.Identifier.IsKind(SyntaxKind.FieldKeyword) == true) continue;
+                    var attributes = new List<AttributeSyntax>();
+                    foreach (var attribute in list.Attributes)
+                    {
+                        var attributeClass = part.Model.GetSymbolInfo(attribute).Symbol?.ContainingType;
+                        if (!IsContractAttribute(attributeClass) || implementing && IsCallerInfo(attributeClass!)) continue;
+                        References.Types.Add(attributeClass!);
+                        attributes.Add((AttributeSyntax)part.Qualifier.Visit(attribute)!);
+                    }
+
+                    if (attributes.Count > 0) kept.Add(list.WithAttributes(SyntaxFactory.SeparatedList(attributes)));
+                }
+            }
+        }
+
+        private static bool IsCallerInfo(INamedTypeSymbol attributeClass) =>
+            attributeClass.ToDisplayString().StartsWith("System.Runtime.CompilerServices.Caller", StringComparison.Ordinal);
     }
 
     // MinimallyQualifiedFormat is NameOnly: it would print a nested type as `Inner<U>` and lose its containing type.
@@ -407,9 +446,8 @@ internal sealed class InterfaceMemberProjector
     /// the source assembly or a non-public member: the receiving project is usually another assembly) is
     /// written as its value instead: a compile-time constant is the same contract either way.
     /// </summary>
-    private sealed class ScopeQualifier(SemanticModel? model, SyntaxGenerator generator, List<ITypeSymbol> referencedTypes,
-        ISet<string> referencedUsingAliases, ISet<ITypeSymbol> referencedUnqualifiedTypes,
-        bool receiverIsSourceAssembly) : CSharpSyntaxRewriter
+    private sealed class ScopeQualifier(SemanticModel? model, SyntaxGenerator generator, References references,
+        IReadOnlySet<string> projectedNames, bool receiverIsSourceAssembly) : CSharpSyntaxRewriter
     {
         /// <summary>Public all the way up, and declared outside the source assembly unless the interface lands in it.</summary>
         private bool IsNameableFromInterface(ISymbol symbol)
@@ -423,18 +461,40 @@ internal sealed class InterfaceMemberProjector
             return true;
         }
 
-        private bool NamesUnnameableSymbol(ExpressionSyntax expression)
-        {
-            foreach (var name in expression.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+        private bool NamesUnnameableSymbol(ExpressionSyntax expression) =>
+            expression.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().Any(name =>
             {
-                var symbol = model!.GetSymbolInfo(name).Symbol;
-                // An instance field only appears under `nameof`, and an interface has no fields to name.
-                if (symbol is IFieldSymbol { IsStatic: false }) return true;
-                if (symbol is IFieldSymbol or INamedTypeSymbol && !IsNameableFromInterface(symbol)) return true;
-            }
+                // A method group under `nameof` binds to no single symbol, only to candidates.
+                // `nameof` of an alias the interface file renames would change its string.
+                if (IsNameOfOperand(name) && model!.GetAliasInfo(name) is { } alias && references.Spelling(alias) != alias.Name) return true;
+                var info = model!.GetSymbolInfo(name);
+                return (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is { } symbol && !ResolvesFromInterface(name, symbol);
+            });
 
-            return false;
-        }
+        /// <summary>Whether <paramref name="name"/> still means <paramref name="symbol"/> once written in the interface.</summary>
+        private bool ResolvesFromInterface(SimpleNameSyntax name, ISymbol symbol) => symbol switch
+        {
+            // An instance field only appears under `nameof`, and an interface has no fields to name.
+            IFieldSymbol { IsStatic: false } => false,
+            IFieldSymbol or INamedTypeSymbol => IsNameableFromInterface(symbol),
+            IPropertySymbol or IMethodSymbol or IEventSymbol when IsQualified(name) => IsNameableFromInterface(symbol),
+            // Unqualified, an instance member resolves only when the interface itself declares it.
+            IPropertySymbol or IMethodSymbol or IEventSymbol when !symbol.IsStatic => projectedNames.Contains(symbol.Name),
+            // `Qualify` writes a static property as `Type.Member`; it has no rewrite for a method or an event.
+            IPropertySymbol => IsNameableFromInterface(symbol),
+            IMethodSymbol or IEventSymbol => false,
+            _ => true,
+        };
+
+        private static bool IsNameOfOperand(SimpleNameSyntax name) =>
+            name.Parent is ArgumentSyntax
+            {
+                Parent.Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } },
+            };
+
+        private static bool IsQualified(SimpleNameSyntax name) =>
+            name.Parent is QualifiedNameSyntax qualified && qualified.Right == name ||
+            name.Parent is MemberAccessExpressionSyntax access && access.Name == name;
 
         private ExpressionSyntax? InlineUnnameableConstant(ExpressionSyntax expression)
         {
@@ -445,7 +505,7 @@ internal sealed class InterfaceMemberProjector
             var literal = (ExpressionSyntax)generator.LiteralExpression(constant.Value);
             if (model.GetTypeInfo(expression).Type is not { TypeKind: TypeKind.Enum } enumType) return literal.WithTriviaFrom(expression);
 
-            referencedTypes.Add(enumType);
+            references.Types.Add(enumType);
             // `(E)-1` parses as a subtraction, so a negative value needs its own parentheses.
             if (literal.ToString().StartsWith('-')) literal = SyntaxFactory.ParenthesizedExpression(literal);
             return SyntaxFactory.CastExpression(SyntaxFactory.ParseTypeName(enumType.ToDisplayString(_containingTypeFormat)), literal)
@@ -462,7 +522,7 @@ internal sealed class InterfaceMemberProjector
         }
 
         /// <summary>
-        /// Attribute lists are filtered and qualified attribute by attribute by <see cref="InterfaceMemberProjector.ContractAttributes"/>;
+        /// Attribute lists are filtered and qualified attribute by attribute by <see cref="MemberSources.ContractAttributes"/>;
         /// walking them here (as part of a parameter) would visit attributes the interface drops.
         /// </summary>
         public override SyntaxNode? VisitAttributeList(AttributeListSyntax node) => node;
@@ -473,7 +533,7 @@ internal sealed class InterfaceMemberProjector
 
         /// <summary>
         /// A default value or an attribute argument. Only attributes the interface keeps ever reach this rewriter
-        /// (<see cref="InterfaceMemberProjector.ContractAttributes"/> filters first), so a dropped attribute's names are never visited.
+        /// (<see cref="MemberSources.ContractAttributes"/> filters first), so a dropped attribute's names are never visited.
         /// </summary>
         private static bool InDefaultOrAttributeArgument(SyntaxNode node) =>
             node.Ancestors().Any(ancestor => ancestor is EqualsValueClauseSyntax or AttributeArgumentSyntax);
@@ -490,23 +550,25 @@ internal sealed class InterfaceMemberProjector
             switch (model!.GetSymbolInfo(node).Symbol)
             {
                 case ITypeSymbol type:
-                    referencedTypes.Add(type);
+                    references.Types.Add(type);
                     break;
                 case ISymbol { ContainingType: not null } member when member is IFieldSymbol or IPropertySymbol or IMethodSymbol:
-                    referencedTypes.Add(member.ContainingType);
+                    references.Types.Add(member.ContainingType);
                     break;
             }
         }
 
         private SyntaxNode? Qualify(SimpleNameSyntax node)
         {
-            if (node.Parent is QualifiedNameSyntax qualified && qualified.Right == node ||
-                node.Parent is MemberAccessExpressionSyntax access && access.Name == node)
+            if (IsQualified(node))
             {
                 RecordQualifiedName(node);
                 return null;
             }
 
+            // The `N` of `N::Type` is itself a use of the alias.
+            if (node.Parent is AliasQualifiedNameSyntax aliasQualified && aliasQualified.Alias == node)
+                return model!.GetAliasInfo(node) is { } qualifier ? SpellAlias(node, qualifier) : null;
             if (node.Parent is AliasQualifiedNameSyntax or NameColonSyntax or NameEqualsSyntax or MemberBindingExpressionSyntax) return null;
 
             switch (model!.GetSymbolInfo(node).Symbol)
@@ -514,29 +576,36 @@ internal sealed class InterfaceMemberProjector
                 case INamedTypeSymbol { ContainingType: not null } nested:
                     if (HasAliasQualifiedStaticImport(node, nested.ContainingType))
                     {
-                        referencedUnqualifiedTypes.Add(nested);
+                        references.UnqualifiedTypes.Add(nested);
                         return null;
                     }
-                    referencedTypes.Add(nested);
+                    references.Types.Add(nested);
                     return SyntaxFactory.ParseTypeName(nested.ToDisplayString(_containingTypeFormat)).WithTriviaFrom(node);
                 case INamedTypeSymbol type when InDefaultOrAttributeArgument(node):
                     // A default such as `Limits.Cap` keeps its type name, so the interface file must import the type's namespace.
-                    referencedTypes.Add(type);
-                    if (model!.GetAliasInfo(node) is { } typeAlias) referencedUsingAliases.Add(typeAlias.Name);
-                    else referencedUnqualifiedTypes.Add(type);
+                    references.Types.Add(type);
+                    if (model!.GetAliasInfo(node) is { } typeAlias) return SpellAlias(node, typeAlias);
+                    references.UnqualifiedTypes.Add(type);
                     return null;
                 case IFieldSymbol { ContainingType: not null, IsStatic: true } or IPropertySymbol { ContainingType: not null, IsStatic: true }:
                     var member = model.GetSymbolInfo(node).Symbol!;
-                    referencedTypes.Add(member.ContainingType);
+                    references.Types.Add(member.ContainingType);
                     return SyntaxFactory.MemberAccessExpression(
                         SyntaxKind.SimpleMemberAccessExpression,
                         SyntaxFactory.ParseName(member.ContainingType.ToDisplayString(_containingTypeFormat)),
                         SyntaxFactory.IdentifierName(EscapedIdentifier(member.Name))).WithTriviaFrom(node);
                 default:
-                    if (model!.GetAliasInfo(node) is { } emittedAlias) referencedUsingAliases.Add(emittedAlias.Name);
-                    else if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type) referencedUnqualifiedTypes.Add(type);
+                    if (model!.GetAliasInfo(node) is { } emittedAlias) return SpellAlias(node, emittedAlias);
+                    if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol unaliased) references.UnqualifiedTypes.Add(unaliased);
                     return null;
             }
+        }
+
+        /// <summary>The replacement for an alias use the interface file has to rename; <c>null</c> keeps the written name.</summary>
+        private SyntaxNode? SpellAlias(SimpleNameSyntax node, IAliasSymbol alias)
+        {
+            var name = references.RecordAlias(alias);
+            return name == alias.Name ? null : SyntaxFactory.IdentifierName(name).WithTriviaFrom(node);
         }
 
         private bool HasAliasQualifiedStaticImport(SimpleNameSyntax node, INamedTypeSymbol containingType)
@@ -550,5 +619,51 @@ internal sealed class InterfaceMemberProjector
                     && name.DescendantNodesAndSelf().OfType<AliasQualifiedNameSyntax>().Any()
                     && SymbolEqualityComparer.Default.Equals(model!.GetSymbolInfo(name).Symbol, containingType));
         }
+    }
+}
+
+/// <summary>One interface's projected members and what their declarations spell.</summary>
+internal sealed class InterfaceProjection(
+    Compilation compilation, IReadOnlyList<MemberDeclarationSyntax> members, InterfaceMemberProjector.References references)
+{
+    internal IReadOnlyList<MemberDeclarationSyntax> Members { get; } = members;
+
+    internal IReadOnlyCollection<ITypeSymbol> ReferencedTypes { get; } = references.Types
+        .SelectMany(TypeNamespaceWalker.Enumerate)
+        .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+        .ToArray();
+
+    internal IReadOnlyCollection<UsingDirectiveSyntax> ReferencedUsingAliases { get; } = references.UsingAliases;
+
+    internal IReadOnlyCollection<string> ReceivingAliasNames { get; } = references.ReceivingAliasNames;
+
+    /// <summary>The declarations whose files supply the usings and extern aliases the emitted syntax relies on.</summary>
+    internal IReadOnlyCollection<MemberDeclarationSyntax> SourceDeclarations { get; } = references.Declarations;
+
+    internal IReadOnlyCollection<ITypeSymbol> ReferencedUnqualifiedTypes { get; } = references.UnqualifiedTypes.ToArray();
+
+    /// <summary>
+    /// The namespaces of every type the projected members refer to, excluding the interface's own
+    /// namespace (a self-referential using would be invalid).
+    /// </summary>
+    internal IReadOnlyCollection<string> RequiredNamespaces(string? ownNamespace)
+    {
+        var namespaces = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in ReferencedTypes) TypeNamespaceWalker.Collect(namespaces, type, ownNamespace);
+        // A namespace reachable only through an extern alias cannot be imported as a plain
+        // `using Namespace;` in the receiving project. Keep imports needed by a global reference.
+        var aliasOnly = new HashSet<string>(StringComparer.Ordinal);
+        var globallyAvailable = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in ReferencedTypes)
+        {
+            if (type.ContainingNamespace is not { IsGlobalNamespace: false } typeNamespace) continue;
+            var name = typeNamespace.ToDisplayString();
+            (UsingDirectiveSynthesizer.HasGlobalReference(compilation, type) ? globallyAvailable : aliasOnly).Add(name);
+        }
+
+        aliasOnly.ExceptWith(globallyAvailable);
+        namespaces.ExceptWith(aliasOnly);
+        namespaces.Remove(ownNamespace ?? string.Empty);
+        return namespaces;
     }
 }

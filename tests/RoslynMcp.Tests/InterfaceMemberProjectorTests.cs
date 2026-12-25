@@ -38,6 +38,7 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
             public class BaseNested { }
             public const int Max = 3;
             public virtual void Over<T>(T value) where T : class, IComparable<T> { }
+            public virtual void Unconstrained<T>(T? value) { }
         }
         """;
 
@@ -105,6 +106,7 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
             public string? Maybe(List<string?> items, string[]? array) => null;
 
             public override void Over<T>(T value) { }
+            public override void Unconstrained<T>(T? value) where T : default { }
             private const int Hidden = 7;
             internal const Color Tint = Color.Green;
             public void HiddenDefault(int h = Hidden, Color tint = Tint) { }
@@ -118,7 +120,7 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
     [
         "Collect", "Convert", "Defaults", "HiddenDefault", "Over", "ExpressionBodied", "GetSet", "Generic", "InitOnly", "Log", "Manual", "Maybe",
         "Metadata", "Modify", "MultiA", "MultiB", "Part", "QualifiedHidden", "RefGeneric", "RefReadonlyGeneric", "Pointer", "PointerProperty", "PrivateGet", "PrivateSet", "RefProperty", "RefReadonlyReturn",
-        "RefReturn", "Raised", "Scoped", "Substituted", "TryGet", "UseBase", "Values", "class", "delegate", "namespace",
+        "RefReturn", "Raised", "Scoped", "Substituted", "TryGet", "Unconstrained", "UseBase", "Values", "class", "delegate", "namespace",
         "this[]", "this[]",
     ];
 
@@ -361,6 +363,332 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         await AssertCompilesAsync(pending);
     }
 
+    private const string NameofSource = """
+        namespace Contracts;
+
+        // Namespace-scoped, so the interface file does not carry it.
+        using static Contracts.NameofStatics;
+
+        public static class NameofStatics { public static void Imported() { } }
+
+        public class NameofHost
+        {
+            public int Kept => 1;
+            public int Excluded => 2;
+            public void ExcludedMethod() { }
+            private int Secret => 3;
+            private void SecretMethod() { }
+            public static int Shared => 4;
+            public static void Helper() { }
+            public static event System.Action? Fired { add { } remove { } }
+            public void Use(string value = nameof(__NAME__)) { }
+        }
+        """;
+
+    // A `nameof` that does not resolve from the interface is written as its value; one that does stays symbolic.
+    [TestMethod]
+    [DataRow("standalone", "Excluded", false)]
+    [DataRow("standalone", "ExcludedMethod", false)]
+    [DataRow("standalone", "Helper", false)]
+    [DataRow("standalone", "Fired", false)]
+    [DataRow("standalone", "Imported", false)]
+    [DataRow("standalone", "Kept", true)]
+    [DataRow("cross-project", "Secret", false)]
+    [DataRow("cross-project", "SecretMethod", false)]
+    [DataRow("cross-project", "Shared", false)]
+    [DataRow("cross-project", "Helper", false)]
+    [DataRow("cross-project", "Kept", true)]
+    public async Task Nameof_Stays_Symbolic_Only_When_It_Resolves_From_The_Interface(string route, string name, bool symbolic)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, NameofSource.Replace("__NAME__", name, StringComparison.Ordinal));
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = route == "standalone"
+            ? await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "NameofHost", "INameofHost", ["Use", "Kept"], false, CancellationToken.None)
+            : await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "NameofHost", "INameofHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == (route == "standalone" ? "SampleLib" : "Contracts"));
+        var text = (await project.Documents.Single(d => d.Name == "INameofHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        StringAssert.Contains(text, symbolic ? $"string value = nameof({name})" : $"string value = \"{name}\"");
+    }
+
+    private const string PartialAttributeSource = """
+        using System.Diagnostics.CodeAnalysis;
+        using System.Runtime.CompilerServices;
+
+        namespace Contracts;
+
+        public partial class PartialHost
+        {
+            private string _text = "";
+
+            public partial bool TryGet(out string? value);
+            public partial bool TryGet([NotNullWhen(true)] out string? value) { value = null; return false; }
+
+            public partial string? Find(string key);
+            [return: NotNull]
+            public partial string? Find(string key) => key;
+
+            public partial string Text { get; set; }
+            [AllowNull]
+            public partial string Text { get => _text; set => _text = value ?? ""; }
+
+            public partial string? Label { get; }
+            public partial string? Label { [return: NotNull] get => _text; }
+
+            public partial int this[string? key] { get; }
+            public partial int this[[DisallowNull] string? key] { get => 0; }
+
+            public partial void Log(string caller = "");
+            public partial void Log([CallerMemberName] string caller) { }
+        }
+        """;
+
+    // Flow attributes written on a partial member's implementing part are part of the contract; caller-info
+    // attributes there have no effect on callers, so the interface must not give them one.
+    [TestMethod]
+    [DataRow("standalone")]
+    [DataRow("cross-project")]
+    public async Task Implementing_Part_Contract_Attributes_Are_Projected_Except_Caller_Info(string route)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, PartialAttributeSource);
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = route == "standalone"
+            ? await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "PartialHost", "IPartialHost", null, false, CancellationToken.None)
+            : await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "PartialHost", "IPartialHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == (route == "standalone" ? "SampleLib" : "Contracts"));
+        var text = (await project.Documents.Single(d => d.Name == "IPartialHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IPartialHost")!;
+
+        static string[] Names(IEnumerable<AttributeData> attributes) => attributes.Select(a => a.AttributeClass!.Name).ToArray();
+        IMethodSymbol Method(string name) => contract.GetMembers(name).OfType<IMethodSymbol>().Single();
+        IPropertySymbol Property(string name) => contract.GetMembers(name).OfType<IPropertySymbol>().Single();
+        var indexer = contract.GetMembers().OfType<IPropertySymbol>().Single(p => p.IsIndexer);
+        CollectionAssert.Contains(Names(Method("TryGet").Parameters[0].GetAttributes()), "NotNullWhenAttribute", text);
+        CollectionAssert.Contains(Names(Method("Find").GetReturnTypeAttributes()), "NotNullAttribute", text);
+        CollectionAssert.Contains(Names(Property("Text").GetAttributes()), "AllowNullAttribute", text);
+        CollectionAssert.Contains(Names(Property("Label").GetMethod!.GetReturnTypeAttributes()), "NotNullAttribute", text);
+        CollectionAssert.Contains(Names(indexer.Parameters[0].GetAttributes()), "DisallowNullAttribute", text);
+        Assert.AreEqual(0, Method("Log").Parameters[0].GetAttributes().Length, text);
+    }
+
+    [TestMethod]
+    public async Task An_Attribute_The_Interface_Does_Not_Carry_Imports_No_Namespace()
+    {
+        // A positional record property is generator-built, so its attribute is not emitted; neither is its using.
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath,
+            "namespace Contracts;\n\npublic record Positional([property: System.Diagnostics.CodeAnalysis.MaybeNull] string Name);\n");
+        await workspace.LoadAsync();
+
+        var preview = await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "Positional", "IPositional", null, false, CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var text = (await pending.Projects.Single(p => p.Name == "SampleLib").Documents.Single(d => d.Name == "IPositional.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        Assert.IsFalse(text.Contains("System.Diagnostics.CodeAnalysis", StringComparison.Ordinal), text);
+    }
+
+    private const string AliasDefinitionSource = """
+        using M = System.Text.StringBuilder;
+
+        namespace Contracts;
+
+        public partial class AliasHost
+        {
+            public M Build() => new();
+            public partial string? Find(string key);
+        }
+        """;
+
+    // Binds `M` to another type than the definition file does, and every other alias form only here.
+    private const string AliasOtherPartSource = """
+        extern alias ext;
+        using ext::MatrixShared;
+        using M = System.Text.Encoding;
+        using MN = System.Diagnostics.CodeAnalysis.MaybeNullAttribute;
+        using Number = System.Int32;
+
+        namespace Contracts
+        {
+            using Io = System.IO;
+
+            public partial class AliasHost
+            {
+                [return: MN]
+                public partial string? Find(string key) => null;
+                public M Encode() => M.UTF8;
+                public void Name(string value = nameof(M)) { }
+                public void Read(Io::Stream stream, int max = Number.MaxValue) { }
+                public ext::MatrixShared.MarkerAttribute? Qualified() => null;
+                public MarkerAttribute? Imported() => null;
+            }
+        }
+        """;
+
+    // Each part of a partial type binds names through its own file, so the interface file takes each file's aliases.
+    // With "global,ext" the plain using already binds what `using ext::...` imports, so only one of the two is emitted.
+    [TestMethod]
+    [DataRow("standalone", "ext")]
+    [DataRow("cross-project", "ext")]
+    [DataRow("standalone", "global,ext")]
+    [DataRow("cross-project", "global,ext")]
+    public async Task Aliases_Of_Every_Contributing_Partial_File_Bind_In_The_Interface(string route, string referenceAliases)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        foreach (var name in new[] { "SampleLib", "Contracts" })
+        {
+            var projectPath = workspace.GetPath(name, name + ".csproj");
+            var xml = XDocument.Load(projectPath);
+            xml.Descendants("ProjectReference").Single().Add(new XElement("Aliases", referenceAliases));
+            if (name == "SampleLib")
+                xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "AliasHost.Other.cs"))));
+            xml.Save(projectPath);
+        }
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, AliasDefinitionSource);
+        const string Decoy = "public class M_2 { }";
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "AliasHost.Other.cs"),
+            route == "standalone" ? AliasOtherPartSource + "\nnamespace Contracts { " + Decoy + " }\n" : AliasOtherPartSource);
+        if (route != "standalone")
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Decoy.cs"), "namespace Contracts;\n" + Decoy + "\n");
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = route == "standalone"
+            ? await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "AliasHost", "IAliasHost", null, false, CancellationToken.None)
+            : await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+                workspace.WorkspaceId, sourcePath, "AliasHost", "IAliasHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == (route == "standalone" ? "SampleLib" : "Contracts"));
+        var text = (await project.Documents.Single(d => d.Name == "IAliasHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IAliasHost")!;
+        IMethodSymbol Method(string name) => contract.GetMembers(name).OfType<IMethodSymbol>().Single();
+
+        Assert.AreEqual("System.Text.StringBuilder", Method("Build").ReturnType.ToDisplayString(), text);
+        Assert.AreEqual("System.Text.Encoding", Method("Encode").ReturnType.ToDisplayString(), text);
+        // `nameof` of a renamed alias keeps the string the source compiled to.
+        Assert.AreEqual("M", Method("Name").Parameters[0].ExplicitDefaultValue, text);
+        Assert.AreEqual("MaybeNullAttribute", Method("Find").GetReturnTypeAttributes().Single().AttributeClass!.Name, text);
+        Assert.AreEqual("System.IO.Stream", Method("Read").Parameters[0].Type.ToDisplayString(), text);
+        Assert.AreEqual(int.MaxValue, Method("Read").Parameters[1].ExplicitDefaultValue, text);
+        Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Qualified").ReturnType.ToDisplayString(), text);
+        Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Imported").ReturnType.ToDisplayString(), text);
+    }
+
+    // An alias the destination already declares globally is not repeated (CS1537); any other is emitted for the new
+    // file alone, renamed when the destination gives the name another target. The interface file adds no global using.
+    [TestMethod]
+    [DataRow("file", "global", "System.Text.StringBuilder", null)]
+    [DataRow("root", "global", "System.Text.StringBuilder", null)]
+    [DataRow("root", "local", "System.Text.StringBuilder", null)]
+    [DataRow("file", "global", null, "Txt")]
+    [DataRow("root", "global", null, "Txt")]
+    [DataRow("file", "global", "System.Uri", "Txt_2")]
+    [DataRow("root", "global", "System.Uri", "Txt_2")]
+    [DataRow("root", "local", "System.Uri", "Txt_2")]
+    public async Task A_Source_Alias_Meets_The_Destinations_Global_Aliases(
+        string declaredIn, string scope, string? destinationTarget, string? emittedName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var directive = (scope == "global" ? "global " : "") + "using Txt = System.Text.StringBuilder;\n";
+        if (declaredIn == "file")
+        {
+            var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+            var xml = XDocument.Load(projectPath);
+            xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "Aliases.cs"))));
+            xml.Save(projectPath);
+            await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Aliases.cs"), directive);
+        }
+        if (destinationTarget is not null)
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Aliases.cs"), $"global using Txt = {destinationTarget};\n");
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, (declaredIn == "root" ? directive : "") +
+            "namespace Contracts;\n\npublic class GlobalHost\n{\n    public Txt Build() => new();\n}\n");
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "GlobalHost", "IGlobalHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == "Contracts");
+        var text = (await project.Documents.Single(d => d.Name == "IGlobalHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IGlobalHost")!;
+        Assert.AreEqual("System.Text.StringBuilder",
+            contract.GetMembers("Build").OfType<IMethodSymbol>().Single().ReturnType.ToDisplayString(), text);
+        Assert.IsFalse(text.Contains("global using", StringComparison.Ordinal), text);
+        if (emittedName is null) Assert.IsFalse(text.Contains("using Txt", StringComparison.Ordinal), text);
+        else StringAssert.Contains(text, $"using {emittedName} = System.Text.StringBuilder;");
+    }
+
+    // Two bindings of one alias name that differ only in reference nullability are different targets.
+    [TestMethod]
+    [DataRow("other-part")]
+    [DataRow("destination-global")]
+    public async Task Alias_Targets_Differing_Only_In_Nullability_Keep_Their_Own_Binding(string other)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var xml = XDocument.Load(projectPath);
+        xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "Other.cs"))));
+        xml.Save(projectPath);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, "#nullable enable\nusing L = System.Collections.Generic.List<string?>;\n\n" +
+            "namespace Contracts;\n\npublic partial class NullHost\n{\n    public L Maybe() => new();\n}\n");
+        var otherPart = other == "other-part";
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Other.cs"), otherPart
+            ? "#nullable enable\nusing L = System.Collections.Generic.List<string>;\n\n" +
+                "namespace Contracts;\n\npublic partial class NullHost\n{\n    public L Never() => new();\n}\n"
+            : "");
+        if (!otherPart)
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Aliases.cs"),
+                "#nullable enable\nglobal using L = System.Collections.Generic.List<string>;\n");
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "NullHost", "INullHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == "Contracts");
+        var text = (await project.Documents.Single(d => d.Name == "INullHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.INullHost")!;
+        string Returns(string name) => contract.GetMembers(name).OfType<IMethodSymbol>().Single().ReturnType.ToDisplayString();
+
+        Assert.AreEqual("System.Collections.Generic.List<string?>", Returns("Maybe"), text);
+        if (otherPart) Assert.AreEqual("System.Collections.Generic.List<string>", Returns("Never"), text);
+    }
+
     private const string DroppedHostSource = """
         using MatrixShared;
 
@@ -386,14 +714,14 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         var type = (await document.GetSemanticModelAsync())!.Compilation.GetTypeByMetadataName("Contracts.DroppedHost")!;
 
         var projector = await InterfaceMemberProjector.CreateAsync(document, new InterfaceNullableProjection(), document.Project, CancellationToken.None);
-        var projected = type.GetMembers().Where(InterfaceMemberProjector.IsProjectable).Select(projector.Project).ToArray();
+        var projection = projector.Project(type.GetMembers().Where(InterfaceMemberProjector.IsProjectable).ToArray());
 
-        var declaration = projected.Single().ToFullString();
+        var declaration = projection.Members.Single().ToFullString();
         Assert.IsFalse(declaration.Contains("Marker", StringComparison.Ordinal), declaration);
-        Assert.IsFalse(projector.ReferencedTypes.Any(t => t.Name is "Ids" or "MarkerAttribute"), string.Join(",", projector.ReferencedTypes.Select(t => t.Name)));
-        Assert.IsFalse(projector.ReferencedUnqualifiedTypes.Any(t => t.Name is "Ids" or "MarkerAttribute"),
-            string.Join(",", projector.ReferencedUnqualifiedTypes.Select(t => t.Name)));
-        Assert.AreEqual(0, projector.ReferencedUsingAliases.Count);
+        Assert.IsFalse(projection.ReferencedTypes.Any(t => t.Name is "Ids" or "MarkerAttribute"), string.Join(",", projection.ReferencedTypes.Select(t => t.Name)));
+        Assert.IsFalse(projection.ReferencedUnqualifiedTypes.Any(t => t.Name is "Ids" or "MarkerAttribute"),
+            string.Join(",", projection.ReferencedUnqualifiedTypes.Select(t => t.Name)));
+        Assert.AreEqual(0, projection.ReferencedUsingAliases.Count);
     }
 
     private static void PrepareFixture(IsolatedWorkspaceScope workspace)

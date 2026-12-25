@@ -21,7 +21,11 @@ internal sealed class InterfaceNullableProjection
 
     internal void SetSourceDocument(DocumentId id) => _sourceDocumentId = id;
 
-    internal MemberDeclarationSyntax Capture(MemberDeclarationSyntax declaration, ISymbol symbol)
+    /// <summary>
+    /// The one pairing of an emitted member's type syntax with the source type it spells: nullable context and the
+    /// interface file's imports are both read from it.
+    /// </summary>
+    internal static IReadOnlyList<(TypeSyntax Syntax, ITypeSymbol Type)> TypeRoles(MemberDeclarationSyntax declaration, ISymbol symbol)
     {
         var roles = new List<(TypeSyntax Syntax, ITypeSymbol Type)>();
         void Parameters(SeparatedSyntaxList<ParameterSyntax> syntax, ImmutableArray<IParameterSymbol> parameters)
@@ -51,8 +55,13 @@ internal sealed class InterfaceNullableProjection
             default:
                 throw InvalidOperationErrors.Internal("Generated interface declaration does not match its source roles.");
         }
+        return roles;
+    }
+
+    internal MemberDeclarationSyntax Capture(MemberDeclarationSyntax declaration, ISymbol symbol)
+    {
         var tokens = new Dictionary<SyntaxToken, List<SyntaxAnnotation>>();
-        foreach (var role in roles)
+        foreach (var role in TypeRoles(declaration, symbol))
         {
             Walk(role.Syntax, role.Type, false, (token, type) =>
             {
