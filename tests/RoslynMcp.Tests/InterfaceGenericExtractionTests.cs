@@ -317,6 +317,31 @@ public sealed class InterfaceGenericExtractionTests : InterfaceRouteTestBase
     }
 
     [TestMethod]
+    public async Task Touching_Slots_Of_A_Mixed_Context_Member_Each_Keep_Their_Directive()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        // An oblivious return type whose inner and outer `>` touch, beside an annotated parameter.
+        const string source = """
+            namespace SampleLib;
+
+            public class Service
+            {
+            #nullable disable
+                public System.Collections.Generic.List<System.Collections.Generic.List<string>> Get(
+            #nullable enable
+                    string name) => new();
+            }
+            """;
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "Service.cs", source, "Consumer.cs", PlainConsumer);
+
+        var pending = await PreviewAsync(workspace, "cross-project", sourcePath, "Service");
+
+        var method = (await InterfaceAsync(pending, "IService")).GetMembers("Get").OfType<IMethodSymbol>().Single();
+        Assert.AreEqual(NullableAnnotation.None, method.ReturnType.NullableAnnotation);
+        Assert.AreEqual(NullableAnnotation.NotAnnotated, method.Parameters.Single().NullableAnnotation);
+    }
+
+    [TestMethod]
     [DataRow("standalone")]
     [DataRow("cross-project")]
     public async Task A_Constraint_Only_Extern_Alias_Is_Declared(string route)
