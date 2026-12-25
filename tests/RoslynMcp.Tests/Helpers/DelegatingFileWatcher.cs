@@ -24,10 +24,11 @@ internal abstract class DelegatingFileWatcher(IFileWatcherService? inner = null)
 
     public virtual void Watch(string workspaceId, string workspacePath) => inner?.Watch(workspaceId, workspacePath);
 
-    public void CaptureBaseline(string workspaceId)
+    public long CaptureBaseline(string workspaceId, CancellationToken ct)
     {
-        inner?.CaptureBaseline(workspaceId);
+        var generation = inner?.CaptureBaseline(workspaceId, ct) ?? 0;
         OnBaselineCaptured(workspaceId);
+        return generation;
     }
 
     public virtual void Unwatch(string workspaceId) => inner?.Unwatch(workspaceId);
@@ -41,9 +42,9 @@ internal abstract class DelegatingFileWatcher(IFileWatcherService? inner = null)
 
     public void MarkStale(string workspaceId, string reason) => inner?.MarkStale(workspaceId, reason);
 
-    public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc)
+    public bool ClearStaleIfLoadInputsUnchanged(string workspaceId, long generation)
     {
-        var cleared = inner?.ClearStaleIfNoExternalEditSince(workspaceId, sinceUtc) ?? false;
+        var cleared = inner?.ClearStaleIfLoadInputsUnchanged(workspaceId, generation) ?? false;
         OnStaleCleared(workspaceId, cleared);
         return cleared;
     }

@@ -729,64 +729,51 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     }
 
     /// <summary>
-    /// The write the reload was invoked to absorb finished BEFORE the load started, but the OS delivers
-    /// a second event for it (truncate + write, or the echo of the server's own apply) while the load
-    /// runs. That event carries the older write time, so the load already covers it and the reload
-    /// must leave the workspace fresh (the documented workspace_reload recovery path).
+    /// The write the reload was invoked to absorb finished BEFORE the reload started, but the OS
+    /// delivers a second event for it (truncate + write, or the echo of the server's own apply) while
+    /// the load runs. The file still matches the reload's capture, so the workspace ends fresh (the
+    /// documented workspace_reload recovery path).
     /// </summary>
     [TestMethod]
     public async Task ReloadAsync_DuplicateEventForPreLoadWriteDuringLoad_IsCleared()
     {
-        using var watcher = new ScriptedWatcher();
-        var loader = new MidLoadHookLoader();
-        using var manager = CreateManager(watcher, cap: 1, loader: loader);
-        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
-        var changed = CreateOutOfRootFile(DateTime.UtcNow.AddSeconds(-30));
-        try
+        await RunWithInertWatcherAsync(async (manager, watcher, loader, project, source) =>
         {
-            watcher.RecordFileChange(id, changed, contentEvent: true);
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+            watcher.RecordFileChange(id, source);
             Assert.IsTrue(watcher.IsStale(id), "Precondition: the first event made the workspace stale.");
 
-            loader.OnLoaded = () => watcher.RecordFileChange(id, changed, contentEvent: true);
+            loader.OnLoaded = () => watcher.RecordFileChange(id, source);
             var status = await manager.ReloadAsync(id, CancellationToken.None);
 
             Assert.AreEqual(1, loader.HookRuns);
             Assert.IsFalse(watcher.IsStale(id), "A duplicate event for a write that preceded the load must not keep the workspace stale.");
             Assert.IsFalse(status.IsStale);
             Assert.IsNull(watcher.GetStaleReason(id));
-        }
-        finally
-        {
-            File.Delete(changed);
-        }
+        });
     }
 
-    /// <summary>A write made after the load began (write time at or after the captured start) survives.</summary>
+    /// <summary>A write made after the reload's capture survives, even one that only moves the write time.</summary>
     [TestMethod]
     public async Task ReloadAsync_FileWrittenDuringLoad_StaysStale()
     {
-        using var watcher = new ScriptedWatcher();
-        var loader = new MidLoadHookLoader();
-        using var manager = CreateManager(watcher, cap: 1, loader: loader);
-        var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
-        var changed = CreateOutOfRootFile(DateTime.UtcNow.AddSeconds(-30));
-        try
+        await RunWithInertWatcherAsync(async (manager, watcher, loader, project, source) =>
         {
+            File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddSeconds(-30));
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
             loader.OnLoaded = () =>
             {
-                File.SetLastWriteTimeUtc(changed, DateTime.UtcNow);
-                watcher.RecordFileChange(id, changed, contentEvent: true);
+                File.SetLastWriteTimeUtc(source, DateTime.UtcNow);
+                watcher.RecordFileChange(id, source);
             };
+
             var status = await manager.ReloadAsync(id, CancellationToken.None);
 
             Assert.IsTrue(watcher.IsStale(id), "A write made while the load was reading disk must survive the clear.");
             Assert.IsTrue(status.IsStale);
             Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
-        }
-        finally
-        {
-            File.Delete(changed);
-        }
+        });
     }
 
     /// <summary>
@@ -880,14 +867,6 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
         Assert.IsTrue(manager.GetStatus(id).IsStale);
     }
 
-    private static string CreateOutOfRootFile(DateTime lastWriteUtc)
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"rmcp-reload-{Guid.NewGuid():N}.cs");
-        File.WriteAllText(path, "// probe");
-        File.SetLastWriteTimeUtc(path, lastWriteUtc);
-        return path;
-    }
-
     /// <summary>
     /// A mid-load mark attributed to the server's own write (Apply / Restore) is covered by the load
     /// (the bytes were on disk before it started), so the post-load clear still wipes it.
@@ -912,7 +891,7 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     }
 
     /// <summary>
-    /// The load-start instant is captured BEFORE the load: an ExternalEdit that was already pending when
+    /// The capture is taken BEFORE the load: an ExternalEdit that was already pending when
     /// the reload began is covered by that reload and is cleared (otherwise every explicit reload of an
     /// externally-edited workspace would stay stale forever).
     /// </summary>
@@ -991,31 +970,126 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     }
 
     /// <summary>
-    /// The reload's load-start instant is taken after the baseline capture: a mark made while the
-    /// capture waits for an overflow comparison is covered by the load, a mark made during the load
-    /// is not.
+    /// A mark that names no file cannot be compared with the capture, so one recorded after it keeps
+    /// the workspace stale even when the load has not read anything yet.
     /// </summary>
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ReloadAsync_TakesLoadStartAfterBaselineCapture(bool markDuringLoad)
+    public async Task ReloadAsync_PathlessMarkAfterCapture_StaysStale()
     {
         using var watcher = new ScriptedWatcher();
-        var loader = new MidLoadHookLoader();
-        using var manager = CreateManager(watcher, cap: 1, loader: loader);
+        using var manager = CreateManager(watcher, cap: 1);
         var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
-        Action mark = () =>
-        {
-            watcher.MarkStale(id, StaleReasons.ExternalEdit);
-            var markedAt = DateTime.UtcNow;
-            while (DateTime.UtcNow <= markedAt) Thread.SpinWait(100);
-        };
-        if (markDuringLoad) loader.OnLoaded = mark;
-        else watcher.AfterCaptureBaseline = _ => mark();
+        watcher.AfterCaptureBaseline = _ => watcher.MarkStale(id, StaleReasons.ExternalEdit);
 
         var status = await manager.ReloadAsync(id, CancellationToken.None);
 
-        Assert.AreEqual(markDuringLoad, status.IsStale);
+        Assert.IsTrue(status.IsStale);
+    }
+
+    [TestMethod]
+    public async Task ReloadAsync_ContentChangedWithPreservedWriteTimeDuringLoad_StaysStale()
+    {
+        await RunWithInertWatcherAsync(async (manager, watcher, loader, project, source) =>
+        {
+            var written = DateTime.UtcNow.AddHours(-1);
+            File.SetLastWriteTimeUtc(source, written);
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            loader.OnLoaded = () =>
+            {
+                File.WriteAllText(source, "public class Entry { public const int Value = 2; }");
+                File.SetLastWriteTimeUtc(source, written);
+                watcher.RecordFileChange(id, source);
+            };
+
+            var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale, "The load may have read the old content.");
+            Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
+        });
+    }
+
+    /// <summary>
+    /// The content and the write time end as they were before the load, so only the change time
+    /// shows that the load may have read the transient content.
+    /// </summary>
+    [TestMethod]
+    public async Task ReloadAsync_ProjectFileRoundTripWithRestoredWriteTimeDuringLoad_StaysStale()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            Assert.Inconclusive("The change time of this platform is not verified.");
+
+        await RunWithInertWatcherAsync(async (manager, watcher, loader, project, _) =>
+        {
+            var written = DateTime.UtcNow.AddHours(-1);
+            File.SetLastWriteTimeUtc(project, written);
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            var original = File.ReadAllBytes(project);
+            loader.OnLoaded = () =>
+            {
+                File.AppendAllText(project, "<!-- transient -->");
+                File.WriteAllBytes(project, original);
+                File.SetLastWriteTimeUtc(project, written);
+                watcher.RecordFileChange(id, project);
+            };
+
+            var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale);
+            Assert.AreEqual(StaleReasons.ExternalEdit, status.StaleReason);
+        });
+    }
+
+    [TestMethod]
+    public async Task ReloadAsync_FileCreatedAndDeletedDuringLoad_StaysStale()
+    {
+        await RunWithInertWatcherAsync(async (manager, watcher, loader, project, source) =>
+        {
+            var id = (await manager.LoadAsync(project, CancellationToken.None)).WorkspaceId;
+            var transient = Path.Combine(Path.GetDirectoryName(source)!, "Transient.cs");
+            loader.OnLoaded = () =>
+            {
+                File.WriteAllText(transient, "public class Transient { }");
+                File.Delete(transient);
+                watcher.RecordFileChange(id, transient);
+            };
+
+            var status = await manager.ReloadAsync(id, CancellationToken.None);
+
+            Assert.AreEqual(1, loader.HookRuns);
+            Assert.IsTrue(status.IsStale);
+        });
+    }
+
+    /// <summary>
+    /// A small project in its own root whose OS watchers listen to an unrelated empty directory, so
+    /// only the events a test records reach the service.
+    /// </summary>
+    private static async Task RunWithInertWatcherAsync(
+        Func<WorkspaceManager, FileWatcherService, MidLoadHookLoader, string, string, Task> body)
+    {
+        var root = Path.Combine(TestTempRoot.Current, "load-inert-" + Guid.NewGuid().ToString("N"));
+        var quiet = root + "-quiet";
+        var project = Path.Combine(root, "Entry.csproj");
+        var source = Path.Combine(root, "Entry.cs");
+        try
+        {
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(quiet);
+            File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>");
+            File.WriteAllText(source, "public class Entry { public const int Value = 1; }");
+            using var watcher = new FileWatcherService(
+                NullLogger<FileWatcherService>.Instance, _ => new FileSystemWatcher(quiet));
+            var loader = new MidLoadHookLoader();
+            using var manager = CreateManager(watcher, cap: 1, loader: loader);
+            await body(manager, watcher, loader, project, source);
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+            TestFixtureFileSystem.DeleteDirectoryIfExists(quiet);
+        }
     }
 
     private static async Task RunWithSmallProjectAsync(
@@ -1235,7 +1309,7 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
             return base.IsStale(workspaceId);
         }
 
-        public void RecordFileChange(string workspaceId, string path, bool contentEvent) =>
-            _inner.RecordFileChange(workspaceId, path, contentEvent);
+        public void RecordFileChange(string workspaceId, string path) =>
+            _inner.RecordFileChange(workspaceId, path);
     }
 }

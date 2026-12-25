@@ -874,70 +874,72 @@ public sealed class FileWatcherClearStaleAwaiterTests
 
 /// <summary>
 /// Direct (no real OS file events) unit coverage of
-/// <see cref="IFileWatcherService.ClearStaleIfNoExternalEditSince"/>
+/// <see cref="IFileWatcherService.ClearStaleIfLoadInputsUnchanged"/>
 /// (<c>reload-clearstale-swallows-midreload-watcher-event</c>): a reload must not wipe an
-/// ExternalEdit observed at or after the instant it started loading, but must clear one that
-/// finished earlier. File events are replayed through <c>RecordFileChange</c> with files whose
-/// last-write time the test controls.
+/// ExternalEdit on a file that no longer matches what it recorded before loading, but must clear one
+/// that does. File events are replayed through <c>RecordFileChange</c>.
 /// </summary>
 [TestClass]
 public sealed class FileWatcherExternalEditSinceTests
 {
-    private const string WorkspaceId = "ws-since";
+    private const string WorkspaceId = "ws-inputs";
 
+    // The probe lives in the watched root, but the OS watchers listen to an unrelated directory, so
+    // only the recorded events reach the service.
     private static void WithWatchedWorkspace(Action<FileWatcherService, string> body)
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"rmcp-fw-since-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"rmcp-fw-inputs-{Guid.NewGuid():N}");
+        var quiet = tempDir + "-quiet";
         Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(quiet);
         try
         {
-            using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance);
+            using var watcher = new FileWatcherService(
+                NullLogger<FileWatcherService>.Instance, _ => new FileSystemWatcher(quiet));
             watcher.Watch(WorkspaceId, Path.Combine(tempDir, "Sentinel.slnx"));
-            // The probe file lives outside the watched root so the real OS watcher never sees it.
-            var probe = Path.Combine(Path.GetTempPath(), $"rmcp-fw-probe-{Guid.NewGuid():N}.cs");
+            var probe = Path.Combine(tempDir, "Probe.cs");
             File.WriteAllText(probe, "// probe");
-            try
-            {
-                body(watcher, probe);
-            }
-            finally
-            {
-                File.Delete(probe);
-            }
+            body(watcher, probe);
         }
         finally
         {
             Directory.Delete(tempDir, recursive: true);
+            Directory.Delete(quiet, recursive: true);
         }
     }
 
+    private static long Capture(FileWatcherService watcher) =>
+        watcher.CaptureBaseline(WorkspaceId, CancellationToken.None);
+
     [TestMethod]
-    public void ContentEventWrittenBeforeSince_Clears()
+    public void UnchangedSinceCapture_Clears()
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            var written = DateTime.UtcNow.AddMinutes(-5);
-            File.SetLastWriteTimeUtc(probe, written);
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: true);
+            var generation = Capture(watcher);
+            watcher.RecordFileChange(WorkspaceId, probe);
 
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, written.AddSeconds(1)));
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
             Assert.IsFalse(watcher.IsStale(WorkspaceId));
             Assert.IsNull(watcher.GetStaleReason(WorkspaceId));
         });
     }
 
     [TestMethod]
-    public void ContentEventWrittenAtOrAfterSince_KeepsFlagReasonAndSignal()
+    [DataRow("content")]
+    [DataRow("write-time")]
+    public void ChangedAfterCapture_KeepsFlagReasonAndSignal(string change)
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            var written = DateTime.UtcNow.AddMinutes(-5);
-            File.SetLastWriteTimeUtc(probe, written);
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: true);
+            var generation = Capture(watcher);
+            if (change == "content")
+                File.WriteAllText(probe, "// changed");
+            else
+                File.SetLastWriteTimeUtc(probe, DateTime.UtcNow.AddHours(-1));
+            watcher.RecordFileChange(WorkspaceId, probe);
 
-            // Ties survive (coarse filesystem timestamps), as does anything newer.
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, written));
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, written.AddSeconds(-1)));
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
 
             Assert.IsTrue(watcher.IsStale(WorkspaceId));
             Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(WorkspaceId));
@@ -947,31 +949,15 @@ public sealed class FileWatcherExternalEditSinceTests
     }
 
     [TestMethod]
-    public void OlderDuplicateEvent_DoesNotLowerTheNewestObservedEdit()
-    {
-        WithWatchedWorkspace((watcher, probe) =>
-        {
-            var newer = DateTime.UtcNow.AddMinutes(-1);
-            File.SetLastWriteTimeUtc(probe, newer);
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: true);
-            File.SetLastWriteTimeUtc(probe, DateTime.UtcNow.AddHours(-1));
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: true);
-
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, newer.AddSeconds(-1)));
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, newer.AddSeconds(1)));
-        });
-    }
-
-    [TestMethod]
     public void SkippedClearThenSettledClear_RearmsSignalForNewWaiters()
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            var since = DateTime.UtcNow.AddSeconds(-1);
+            var generation = Capture(watcher);
             watcher.MarkStale(WorkspaceId, StaleReasons.ExternalEdit);
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, since));
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
 
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, DateTime.UtcNow.AddMinutes(1)));
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, Capture(watcher)));
             Assert.IsFalse(watcher.IsStale(WorkspaceId));
 
             var parked = watcher.WaitForStaleAsync(WorkspaceId, CancellationToken.None);
@@ -982,16 +968,19 @@ public sealed class FileWatcherExternalEditSinceTests
     }
 
     [TestMethod]
-    public void ClearResetsNewestObservedEdit_SoItDoesNotLeakIntoTheNextWindow()
+    public void ClearResetsMarks_SoTheyDoNotLeakIntoTheNextWindow()
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            watcher.MarkStale(WorkspaceId, StaleReasons.ExternalEdit);
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, DateTime.UtcNow.AddMinutes(1)));
+            var generation = Capture(watcher);
+            watcher.RecordFileChange(WorkspaceId, probe);
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
 
+            File.WriteAllText(probe, "// changed");
             watcher.MarkStale(WorkspaceId, StaleReasons.Apply);
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, DateTime.UtcNow.AddMinutes(-1)),
-                "An Apply-only window must clear even against a far-past start: no external edit remains recorded.");
+
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation),
+                "An Apply-only window must clear: no external edit remains recorded.");
         });
     }
 
@@ -1002,39 +991,68 @@ public sealed class FileWatcherExternalEditSinceTests
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            var since = DateTime.UtcNow.AddSeconds(-1);
+            var generation = Capture(watcher);
             watcher.MarkStale(WorkspaceId, reason);
 
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, since));
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
             Assert.IsFalse(watcher.IsStale(WorkspaceId));
             Assert.IsNull(watcher.GetStaleReason(WorkspaceId));
         });
     }
 
     [TestMethod]
-    public void DeleteOrRenameEvent_IsTimedByArrivalNotByTheFilesOldWriteTime()
+    [DataRow("delete")]
+    [DataRow("rename")]
+    public void RemovedAfterCapture_KeepsStale(string removal)
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
-            File.SetLastWriteTimeUtc(probe, DateTime.UtcNow.AddDays(-1));
-            var since = DateTime.UtcNow.AddSeconds(-1);
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: false);
+            var generation = Capture(watcher);
+            if (removal == "delete")
+                File.Delete(probe);
+            else
+                File.Move(probe, probe + ".renamed");
+            watcher.RecordFileChange(WorkspaceId, probe);
 
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, since),
-                "A rename keeps the old write time, so a delete/rename arriving after the load began must survive.");
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
         });
     }
 
     [TestMethod]
-    public void ContentEventForMissingFile_IsTimedByArrival()
+    public void RemovedBeforeCapture_LateEventClears()
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
             File.Delete(probe);
-            var since = DateTime.UtcNow.AddSeconds(-1);
-            watcher.RecordFileChange(WorkspaceId, probe, contentEvent: true);
+            var generation = Capture(watcher);
+            watcher.RecordFileChange(WorkspaceId, probe);
 
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(WorkspaceId, since));
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
+        });
+    }
+
+    [TestMethod]
+    public void MarkedFileWithoutCapture_KeepsStale()
+    {
+        WithWatchedWorkspace((watcher, probe) =>
+        {
+            watcher.RecordFileChange(WorkspaceId, probe);
+
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, 0));
+        });
+    }
+
+    [TestMethod]
+    public void ClearWithSupersededCapture_KeepsStale()
+    {
+        WithWatchedWorkspace((watcher, probe) =>
+        {
+            var superseded = Capture(watcher);
+            var latest = Capture(watcher);
+            watcher.RecordFileChange(WorkspaceId, probe);
+
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, superseded));
+            Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, latest));
         });
     }
 
@@ -1043,6 +1061,7 @@ public sealed class FileWatcherExternalEditSinceTests
     {
         using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance);
 
-        Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince("missing", DateTime.UtcNow));
+        Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(
+            "missing", watcher.CaptureBaseline("missing", CancellationToken.None)));
     }
 }
