@@ -488,7 +488,15 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             var documentRetained = new List<ChangeSignatureRetainedBindings.Entry>();
             string RetainedIdentity(IMethodSymbol m) => TargetIdentity(m, declarationKeys, getSymbolIdentity);
             if (declarations.TryGetValue(document.Id, out var ownDeclarations))
-                foreach (var (node, annotation) in ownDeclarations) AddAnnotation(annotations, node, annotation);
+                foreach (var (node, annotation) in ownDeclarations)
+                {
+                    AddAnnotation(annotations, node, annotation);
+                    // Tagged like arguments: verification skips whatever lived inside one the edit removed.
+                    var parameters = node is BaseMethodDeclarationSyntax ordinary
+                        ? ordinary.ParameterList : ((TypeDeclarationSyntax)node).ParameterList!;
+                    foreach (var parameter in parameters.Parameters)
+                        AddAnnotation(annotations, parameter, new SyntaxAnnotation(ArgumentTag));
+                }
             if (constructionOwners.TryGetValue(document.Id, out var ownConstructionOwners))
             {
                 foreach (var (node, plan) in ownConstructionOwners) AddAnnotation(annotations, node, plan.Annotation);

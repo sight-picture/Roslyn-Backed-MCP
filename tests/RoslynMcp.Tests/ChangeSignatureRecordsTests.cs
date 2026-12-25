@@ -199,8 +199,12 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
         "add", "Length", "Length/Count")]
     [DataRow("public record Target(int Count) { public int this[int i] { get => i; set { } } }|public static class Reader { public static Target Read() => new Target(3) { [^1] = 3 }; }",
         "add", "Length", "Length/Count")]
-    [DataRow("public record Target(long Id, int K);|public record Derived(int Id) : Target(Id, 0);", "remove", "Id",
+    [DataRow("public record Target(string Id, int K);|public record Derived(string Id, int K) : Target(Id, K);", "remove", "Id",
         "'Derived.Id'")]
+    [DataRow("public record Target(string Id, int K);|public record Derived(string Id, int K) : Target(Id, K) { protected Derived(Derived other) : base(other) { } }",
+        "remove", "Id", "'Derived.Id'")]
+    [DataRow("public record Target(string Id, int K) { public Target(string Id, bool f) : this(\"const\", 0) { } }|public record Derived(string Id) : Target(Id, true);",
+        "remove", "Id", "'Derived.Id'")]
     [DataRow("public record Target(int Id, int K);|public record Middle(int Label) : Target(Label, 0); public record Derived(int Id) : Middle(0);",
         "remove", "Id", "'Derived.Id'")]
     [DataRow("public record Target(int A) { public int N() => Outer.Count; } }|",
@@ -224,31 +228,30 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
             Assert.IsFalse(message.Contains("removes or replaces", StringComparison.Ordinal), message);
     }
 
-    /// <summary>
-    /// Guards against refusing a removal that changes no value: a derived record that forwards its own
-    /// parameter unchanged, and a dynamic read of a property the record declares itself.
-    /// </summary>
+    /// <summary>Guards against refusing a dynamic read of a property the record declares itself.</summary>
     [TestMethod]
-    [DataRow("public record Target(string Id, int K);\npublic record Derived(string Id, int K) : Target(Id, K);",
-        "new Derived(\"x\", 1)", "x")]
-    [DataRow("public record Target(string Id, int K);\npublic record Middle(string Label, int K) : Target(Label, K);\n"
-        + "public record Derived(string Id, int K) : Middle(Id, K);", "new Derived(\"x\", 1)", "x")]
-    [DataRow("public record Target(string Id, int K);\npublic interface IHas { string Id { get; } }\n"
-        + "public record Derived(string Id, int K) : Target(K: K, Id: Id), IHas;", "(IHas)new Derived(\"x\", 1)", "x")]
-    [DataRow("public record Target(string Id, int K) { public string Id { get; } = \"own\"; }",
-        "(dynamic)new Target(\"x\", 1)", "own")]
-    public async Task ChangeSignaturePreview_RecordRemoveKeepingValues_Succeeds(
-        string declarations, string instance, string expected)
+    public async Task ChangeSignaturePreview_RecordRemoveKeepingDeclaredProperty_AllowsDynamicRead()
     {
-        var dynamicRead = instance.StartsWith("(dynamic)", StringComparison.Ordinal);
-        var read = instance.StartsWith("(IHas)", StringComparison.Ordinal) ? "return (" + instance + ").Id;"
-            : dynamicRead ? "return (" + instance + ").Id;"
-            : "object value = " + instance + "; return (string)value.GetType().GetProperty(\"Id\")!.GetValue(value)!;";
-        var source = "namespace SampleLib;\n" + declarations
-            + "\npublic static class SignatureProof { public static string Run() { " + read + " } }";
+        const string source = "namespace SampleLib;\npublic record Target(string Id, int K) { public string Id { get; } = \"own\"; }\n"
+            + "public static class SignatureProof { public static string Run() { return ((dynamic)new Target(\"x\", 1)).Id; } }";
 
         await AssertSignatureProofAsync(source, new ChangeSignatureRequest("remove", Name: "Id"),
-            2, Column(source, 2, "Target"), expected, expectedCalls: null);
+            2, Column(source, 2, "Target"), "own", expectedCalls: null);
+    }
+
+    /// <summary>Guards removing a parameter whose attributes leave with it: their bindings are not retained calls.</summary>
+    [TestMethod]
+    [DataRow("public record Target([property: System.ComponentModel.Description(\"d\")] int Removed, int Keep);",
+        "new Target(1, 2).Keep")]
+    [DataRow("public static class Target { public static int M([System.ComponentModel.Description(\"d\")] int Removed, int Keep) => Keep; }",
+        "Target.M(1, 2)")]
+    public async Task ChangeSignaturePreview_RemoveAttributedParameter_Succeeds(string declaration, string call)
+    {
+        var source = "namespace SampleLib;\n" + declaration
+            + "\npublic static class SignatureProof { public static int Run() => " + call + "; }";
+
+        await AssertSignatureProofAsync(source, new ChangeSignatureRequest("remove", Name: "Removed"),
+            2, Column(source, 2, "Removed"), "2", 1);
     }
 
     /// <summary>Guards the generated zero constructor against adding a nullability warning of its own.</summary>

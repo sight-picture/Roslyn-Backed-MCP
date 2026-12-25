@@ -26,7 +26,7 @@ The preview is refused, not repaired, when the edit would break or redirect a us
 
 - a positional property read (including `with` and property patterns);
 - `Deconstruct` in a deconstruction or positional pattern;
-- a derived record that would stop synthesizing its own positional property, or start synthesizing one that holds a different value. It is accepted when the derived parameter of the same name is forwarded unchanged and unconverted through every base call to the removed parameter;
+- a derived record that would start or stop synthesizing its own positional property. This holds even when the derived record forwards the same value: moving the property changes `ToString` and serialization order, drops the base property's attributes, and interacts with hand-written copy and equality members;
 - an interface member, in the record or a derived one, that another member would implement;
 - a `Length`/`Count` property that an index or list pattern would pick up;
 - a dynamic access to the name of a removed synthesized property or to `Deconstruct`. The receiver's runtime type is unknown, so an unrelated dynamic access of that name is refused too.
