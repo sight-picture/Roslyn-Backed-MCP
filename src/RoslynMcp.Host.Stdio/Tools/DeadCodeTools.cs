@@ -51,12 +51,13 @@ public static class DeadCodeTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by remove_dead_code_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "remove_dead_code_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "remove_dead_code_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

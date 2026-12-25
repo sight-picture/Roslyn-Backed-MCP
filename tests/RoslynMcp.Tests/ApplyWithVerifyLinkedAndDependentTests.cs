@@ -32,7 +32,7 @@ public sealed class ApplyWithVerifyLinkedAndDependentTests
 
         var token = StoreSharedFileBreakingPreview(services, loaded.WorkspaceId, fixture.SharedFilePath);
         var outcome = await services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
-            token, rollbackOnError: true, CancellationToken.None);
+            token, rollbackOnError: true, force: false, CancellationToken.None);
 
         var rolledBack = outcome as ApplyVerifyOutcome.RolledBack;
         Assert.IsNotNull(rolledBack,
@@ -54,7 +54,7 @@ public sealed class ApplyWithVerifyLinkedAndDependentTests
 
         var token = StoreSharedFileBreakingPreview(services, loaded.WorkspaceId, fixture.SharedFilePath);
         var outcome = await services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
-            token, rollbackOnError: false, CancellationToken.None);
+            token, rollbackOnError: false, force: false, CancellationToken.None);
 
         var withErrors = outcome as ApplyVerifyOutcome.AppliedWithErrors;
         Assert.IsNotNull(withErrors,
@@ -89,7 +89,7 @@ public sealed class ApplyWithVerifyLinkedAndDependentTests
             loaded.WorkspaceId, modified, workspaceVersion: 1, description: "break dependent");
 
         var outcome = await services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
-            token, rollbackOnError: true, CancellationToken.None);
+            token, rollbackOnError: true, force: false, CancellationToken.None);
 
         var rolledBack = outcome as ApplyVerifyOutcome.RolledBack;
         Assert.IsNotNull(rolledBack,

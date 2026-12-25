@@ -95,7 +95,7 @@ public sealed class ScaffoldingIntegrationTests : OwnedRefactoringTestBase
             Services.RefactoringService,
             Services.PreviewStore,
             preview.PreviewToken,
-            CancellationToken.None);
+            force: false, CancellationToken.None);
 
         StringAssert.Contains(json, "\"success\": true", "Same-family redemption must still apply cleanly.");
         Assert.IsTrue(File.Exists(targetFilePath), "Binding the route must not break the happy path.");
@@ -131,9 +131,9 @@ public sealed class ScaffoldingIntegrationTests : OwnedRefactoringTestBase
         var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => route switch
         {
             "scaffold_type_apply" => ScaffoldingTools.ApplyScaffoldType(
-                Services.WorkspaceExecutionGate, Services.RefactoringService, Services.PreviewStore, renamePreview.PreviewToken, CancellationToken.None),
+                Services.WorkspaceExecutionGate, Services.RefactoringService, Services.PreviewStore, renamePreview.PreviewToken, force: false, CancellationToken.None),
             _ => ScaffoldingTools.ApplyScaffoldTest(
-                Services.WorkspaceExecutionGate, Services.RefactoringService, Services.PreviewStore, renamePreview.PreviewToken, CancellationToken.None),
+                Services.WorkspaceExecutionGate, Services.RefactoringService, Services.PreviewStore, renamePreview.PreviewToken, force: false, CancellationToken.None),
         });
 
         StringAssert.Contains(ex.Message, "rename_apply",
@@ -1397,7 +1397,7 @@ public class PlaywrightFlowTests
             Services.RefactoringService,
             Services.PreviewStore,
             preview.PreviewToken,
-            CancellationToken.None);
+            force: false, CancellationToken.None);
 
         StringAssert.Contains(json, "\"success\": true");
         Assert.IsTrue(File.Exists(dogPath),

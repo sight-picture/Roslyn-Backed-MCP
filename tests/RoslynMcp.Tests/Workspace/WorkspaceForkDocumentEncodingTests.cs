@@ -68,7 +68,7 @@ public sealed class WorkspaceForkDocumentEncodingTests : IsolatedWorkspaceTestBa
         await using var service = new WorkspaceForkApplyService(WorkspaceManager, WorkspaceExecutionGate, store,
             validation, TestRunnerService, new DotnetCommandRunner(), Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
 
-        var result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, null, CancellationToken.None);
+        var result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None);
         try
         {
             Assert.IsTrue(result.Success, "The real fork restore, load and validation must succeed.");

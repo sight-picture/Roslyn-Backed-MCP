@@ -39,10 +39,10 @@ public sealed class ForkRetainedSourceDeletionTests
         Exception? primaryFailure = null;
         try
         {
-            a = fixture.Service.ApplyAsync(sourceA.WorkspaceId, tokenA, "keep", false, null, "a", fixture.Token);
+            a = fixture.Service.ApplyAsync(sourceA.WorkspaceId, tokenA, "keep", false, null, "a", force: false, fixture.Token);
             await fixture.Gate.Entered.Task.WaitAsync(fixture.Token);
             Assert.IsTrue(WorkspaceForkApplyService.HasForkApplyLock(fixture.Pool), "A must own the actual canonical pool before B registers.");
-            b = fixture.Service.ApplyAsync(sourceB.WorkspaceId, authority.PreviewToken, "keep", false, null, "b", fixture.Token);
+            b = fixture.Service.ApplyAsync(sourceB.WorkspaceId, authority.PreviewToken, "keep", false, null, "b", force: false, fixture.Token);
             await fixture.Authorized.Task.WaitAsync(fixture.Token);
             Assert.IsFalse(b.IsCompleted, "Actual B must wait for A's pool after registering source retention.");
             fixture.Gate.Release.TrySetResult();
@@ -82,12 +82,12 @@ public sealed class ForkRetainedSourceDeletionTests
         Exception? primaryFailure = null;
         try
         {
-            a = first.ApplyAsync(source.WorkspaceId, fixture.Preview(source.WorkspaceId), "drop-always", false, null, "a", fixture.Token);
+            a = first.ApplyAsync(source.WorkspaceId, fixture.Preview(source.WorkspaceId), "drop-always", false, null, "a", force: false, fixture.Token);
             var forkId = await paused.Entered.Task.WaitAsync(fixture.Token);
             var authority = fixture.Capture(forkId);
             fixture.ObserveId = forkId;
             Assert.IsTrue(WorkspaceForkApplyService.HasForkApplyLock(fixture.Pool));
-            b = fixture.Service.ApplyAsync(forkId, authority.PreviewToken, "keep", false, null, "b", fixture.Token);
+            b = fixture.Service.ApplyAsync(forkId, authority.PreviewToken, "keep", false, null, "b", force: false, fixture.Token);
             await fixture.Authorized.Task.WaitAsync(fixture.Token);
             Assert.IsFalse(b.IsCompleted);
             paused.Release.TrySetResult();
@@ -156,7 +156,7 @@ public sealed class ForkRetainedSourceDeletionTests
             {
                 Assert.IsNotNull(reservation);
                 var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => fixture.Service.ApplyAsync(
-                    loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "loser", fixture.Token));
+                    loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "loser", force: false, fixture.Token));
                 StringAssert.Contains(refusal.Message, "source");
                 Assert.IsFalse(fixture.Authorized.Task.IsCompleted, "Deletion admission must refuse before source callback/authorization/copy.");
                 authority.AssertPreserved(fixture);
@@ -166,7 +166,7 @@ public sealed class ForkRetainedSourceDeletionTests
             File.Delete(victim.Project);
             Assert.IsTrue(Directory.Exists(Path.GetDirectoryName(victim.Project)));
             var missingFile = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => fixture.Service.ApplyAsync(
-                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "missing-file", fixture.Token));
+                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "missing-file", force: false, fixture.Token));
             StringAssert.Contains(missingFile.Message, "source backing file");
             StringAssert.Contains(missingFile.Message, "Reopen the source");
             AssertLogicalAuthority();
@@ -176,7 +176,7 @@ public sealed class ForkRetainedSourceDeletionTests
             WorkspaceForkApplyService.DeleteDirectoryIfExists(victim.Root, fixture.Token);
             Assert.IsFalse(Directory.Exists(victim.Root));
             var missingRoot = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => fixture.Service.ApplyAsync(
-                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "missing-root", fixture.Token));
+                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "missing-root", force: false, fixture.Token));
             StringAssert.Contains(missingRoot.Message, "source backing file");
             StringAssert.Contains(missingRoot.Message, "Reopen the source");
             AssertLogicalAuthority();
@@ -187,7 +187,7 @@ public sealed class ForkRetainedSourceDeletionTests
             Assert.IsFalse(fixture.Manager.ContainsWorkspace(loaded.WorkspaceId));
             Assert.IsNull(FullEntry(fixture.Store, authority.PreviewToken), "Actual watcher retirement invalidates the source preview.");
             var retired = await Assert.ThrowsExactlyAsync<WorkspaceNotFoundException>(() => fixture.Service.ApplyAsync(
-                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "retired", fixture.Token));
+                loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "retired", force: false, fixture.Token));
             Assert.AreEqual(loaded.WorkspaceId, retired.WorkspaceId);
             StringAssert.Contains(retired.Message, "workspace_load");
             AssertNoEffects();
@@ -250,11 +250,11 @@ public sealed class ForkRetainedSourceDeletionTests
         try
         {
             fixture.ObserveId = first.WorkspaceId;
-            firstApply = fixture.Service.ApplyAsync(first.WorkspaceId, firstAuthority.PreviewToken, "keep", false, null, "first", firstCancellation.Token);
+            firstApply = fixture.Service.ApplyAsync(first.WorkspaceId, firstAuthority.PreviewToken, "keep", false, null, "first", force: false, firstCancellation.Token);
             await fixture.Authorized.Task.WaitAsync(fixture.Token);
             fixture.Authorized = new(TaskCreationOptions.RunContinuationsAsynchronously);
             fixture.ObserveId = second.WorkspaceId;
-            secondApply = fixture.Service.ApplyAsync(second.WorkspaceId, secondAuthority.PreviewToken, "keep", false, null, "second", secondCancellation.Token);
+            secondApply = fixture.Service.ApplyAsync(second.WorkspaceId, secondAuthority.PreviewToken, "keep", false, null, "second", force: false, secondCancellation.Token);
             await fixture.Authorized.Task.WaitAsync(fixture.Token);
             Assert.IsNull(fixture.Manager.TryReserveForkStorageDeletion(victim.Root));
             firstCancellation.Cancel();
@@ -298,14 +298,14 @@ public sealed class ForkRetainedSourceDeletionTests
         Exception? primaryFailure = null;
         try
         {
-            firstApply = fixture.Service.ApplyAsync(loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "first", fixture.Token);
+            firstApply = fixture.Service.ApplyAsync(loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "first", force: false, fixture.Token);
             await fixture.Gate.Entered.Task.WaitAsync(fixture.Token);
             Assert.IsFalse(firstApply.IsCompleted);
             Assert.IsTrue(WorkspaceForkApplyService.HasForkApplyLock(fixture.Pool),
                 "The actual writer checkpoint follows original source-identity capture and pool acquisition.");
             Directory.Move(alias, heldSource);
             WorkspaceForkGraphReplayTests.CreateLink(alias, replacement.Root);
-            secondApply = fixture.Service.ApplyAsync(loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "second", fixture.Token);
+            secondApply = fixture.Service.ApplyAsync(loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "second", force: false, fixture.Token);
             Assert.IsTrue(secondApply.IsCompleted, "A second registration must immediately refuse a different physical source, without replacing the original retention.");
             await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => secondApply);
             secondApply = null; // Its expected refusal is observed above.

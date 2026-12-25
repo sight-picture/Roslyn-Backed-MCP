@@ -25,9 +25,10 @@ public interface IApplyUndoWorkflowService
     /// could not be compiled is never reported as applied; with <paramref name="rollbackOnError"/>
     /// an uncompilable baseline refuses the apply and an uncompilable result reverts it. A caller
     /// cancellation observed after a successful apply triggers a bounded best-effort revert on a
-    /// fresh token before the <see cref="OperationCanceledException"/> is surfaced.
+    /// fresh token before the <see cref="OperationCanceledException"/> is surfaced. A truncated
+    /// preview is refused unless <paramref name="force"/> is <see langword="true"/>.
     /// </summary>
-    Task<ApplyVerifyOutcome> ApplyWithVerifyAsync(string previewToken, bool rollbackOnError, CancellationToken ct);
+    Task<ApplyVerifyOutcome> ApplyWithVerifyAsync(string previewToken, bool rollbackOnError, bool force, CancellationToken ct);
 
     /// <summary>
     /// Reverts the apply identified by <paramref name="sequenceNumber"/>, surfacing the underlying
@@ -168,7 +169,7 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
     }
 
     /// <inheritdoc/>
-    public async Task<ApplyVerifyOutcome> ApplyWithVerifyAsync(string previewToken, bool rollbackOnError, CancellationToken ct)
+    public async Task<ApplyVerifyOutcome> ApplyWithVerifyAsync(string previewToken, bool rollbackOnError, bool force, CancellationToken ct)
     {
         var workspaceId = _previewStore.PeekWorkspaceId(previewToken)
             ?? throw new PreviewTokenStaleException(
@@ -186,7 +187,7 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
             return new ApplyVerifyOutcome.ApplyFailed($"{unverified} Nothing was applied.");
         }
 
-        var applyResult = await _refactoringService.ApplyRefactoringAsync(previewToken, "apply_with_verify", ct).ConfigureAwait(false);
+        var applyResult = await _refactoringService.ApplyRefactoringAsync(previewToken, "apply_with_verify", force, ct).ConfigureAwait(false);
         if (!applyResult.Success)
         {
             return new ApplyVerifyOutcome.ApplyFailed(applyResult.Error);

@@ -81,7 +81,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
             Exception? refusal = null;
             try
             {
-                result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "native-content", timeout.Token);
+                result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "native-content", force: false, timeout.Token);
                 TestContext.WriteLine("PUBLIC_RESULT=" + System.Text.Json.JsonSerializer.Serialize(result));
             }
             catch (InvalidOperationException ex) when (ex is IPublicMessageException)
@@ -208,7 +208,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
             Exception? refusal = null;
             try
             {
-                await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, CancellationToken.None);
+                await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, force: false, CancellationToken.None);
             }
             catch (InvalidOperationException ex)
             {
@@ -257,7 +257,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
         Exception? refusal = null;
         try
         {
-            await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, CancellationToken.None);
+            await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, force: false, CancellationToken.None);
         }
         catch (InvalidOperationException ex) { refusal = ex; }
         Assert.AreEqual(0, runner.Calls, "An evaluated compiler input in source reached the runner.");
@@ -311,7 +311,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
         WorkspaceForkApplyResultDto? fork = null;
         try
         {
-            fork = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, null, CancellationToken.None);
+            fork = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None);
             Assert.IsTrue(fork.Success);
             Assert.IsNotNull(fork.ForkWorkspaceId);
             Assert.AreEqual(1, runner.Calls);
@@ -361,7 +361,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
         Exception? refusal = null;
         try
         {
-            await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, CancellationToken.None);
+            await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, force: false, CancellationToken.None);
         }
         catch (InvalidOperationException ex) { refusal = ex; }
         Assert.AreEqual(0, runner.Calls, "The copied graph must not restore an original external source project.");
@@ -399,7 +399,7 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
                 null!, null!, runner, Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
             try
             {
-                await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, CancellationToken.None);
+                await service.ApplyAsync(source.WorkspaceId, token, "drop-always", true, null, null, force: false, CancellationToken.None);
             }
             catch (InvalidOperationException) { }
             Assert.AreEqual(0, runner.Calls, "A link before parent traversal must be resolved before containment.");

@@ -44,12 +44,13 @@ public static class InterfaceExtractionTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by extract_interface_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "extract_interface_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "extract_interface_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

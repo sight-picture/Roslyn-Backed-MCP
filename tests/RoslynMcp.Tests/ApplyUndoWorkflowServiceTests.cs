@@ -67,7 +67,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var undo = new FakeUndo();
         var service = Create(compile, undo, refactoring);
 
-        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, CancellationToken.None);
+        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, force: false, CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.ApplyFailed>(outcome);
         var failed = (ApplyVerifyOutcome.ApplyFailed)outcome;
@@ -103,6 +103,7 @@ public sealed class ApplyUndoWorkflowServiceTests
             new FakePreviewStore("ws"),
             previewToken: "tok",
             rollbackOnError: rollbackOnError,
+            force: false,
             CancellationToken.None);
 
         using var document = JsonDocument.Parse(json);
@@ -123,7 +124,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var refactoring = new FakeRefactoring { Result = new ApplyResultDto(true, new[] { "A.cs", "B.cs" }, null) };
         var service = Create(compile, undo, refactoring);
 
-        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, CancellationToken.None);
+        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, force: false, CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         var applied = (ApplyVerifyOutcome.Applied)outcome;
@@ -142,7 +143,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var refactoring = new FakeRefactoring { Result = new ApplyResultDto(true, new[] { "A.cs" }, null) };
         var service = Create(compile, undo, refactoring);
 
-        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: false, CancellationToken.None);
+        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: false, force: false, CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.AppliedWithErrors>(outcome);
         var withErrors = (ApplyVerifyOutcome.AppliedWithErrors)outcome;
@@ -162,7 +163,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var refactoring = new FakeRefactoring { Result = new ApplyResultDto(true, new[] { "A.cs" }, null) };
         var service = Create(compile, undo, refactoring);
 
-        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, CancellationToken.None);
+        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, force: false, CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.RolledBack>(outcome);
         var rolledBack = (ApplyVerifyOutcome.RolledBack)outcome;
@@ -180,7 +181,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var refactoring = new FakeRefactoring { Result = new ApplyResultDto(true, new[] { "A.cs" }, null) };
         var service = Create(compile, undo, refactoring);
 
-        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, CancellationToken.None);
+        var outcome = await service.ApplyWithVerifyAsync("tok", rollbackOnError: true, force: false, CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.RolledBack>(outcome);
         var rolledBack = (ApplyVerifyOutcome.RolledBack)outcome;
@@ -300,6 +301,7 @@ public sealed class ApplyUndoWorkflowServiceTests
             store,
             previewToken: "tok-any-producer",
             rollbackOnError: true,
+            force: false,
             CancellationToken.None);
 
         StringAssert.Contains(json, "\"applied\"",
@@ -344,7 +346,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         }
 
         public Task<ApplyResultDto> ApplyRefactoringAsync(string previewToken, string toolName, bool force, CancellationToken ct)
-            => Task.FromResult(Result);
+            => ApplyRefactoringAsync(previewToken, toolName, ct);
 
         public Task<RefactoringPreviewDto> PreviewRenameAsync(string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
             => throw new NotImplementedException();
