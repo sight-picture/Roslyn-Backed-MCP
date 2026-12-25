@@ -1,9 +1,11 @@
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Tests;
 
@@ -49,6 +51,63 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
         return envelope.RootElement.GetProperty("message").GetString()!;
     }
 
+    // A cut project-file review must be refused at apply unless the caller passes force.
+    [TestMethod]
+    [DataRow(40_000, false)]
+    [DataRow(80_000, true)]
+    public async Task Truncated_Project_Preview_Applies_Only_With_Force(int valueLength, bool truncated)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        await workspace.LoadAsync(CancellationToken.None);
+        var projectFilePath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var original = await File.ReadAllTextAsync(projectFilePath, CancellationToken.None);
+        var value = new string('A', valueLength);
+
+        var previews = new ProjectMutationPreviewStore();
+        var service = new ProjectMutationService(Services.WorkspaceManager, previews, Services.MsBuildEvaluationService,
+            NullLogger<ProjectMutationService>.Instance);
+        Task<JsonElement> Apply(string token, bool force) => ApplyThroughToolAsync(service, previews, token, force);
+
+        var preview = await service.PreviewSetProjectPropertyAsync(
+            workspace.WorkspaceId,
+            new SetProjectPropertyDto("SampleLib", "DefineConstants", value),
+            CancellationToken.None);
+        Assert.AreEqual(truncated, preview.Changes.Single().UnifiedDiff.Contains("@@ truncated @@", StringComparison.Ordinal));
+
+        var first = await Apply(preview.PreviewToken, force: false);
+
+        Assert.AreEqual(!truncated, first.GetProperty("success").GetBoolean(), first.GetRawText());
+        if (truncated)
+        {
+            StringAssert.Contains(first.GetProperty("error").GetString(), "force: true");
+            Assert.AreEqual(original, await File.ReadAllTextAsync(projectFilePath, CancellationToken.None),
+                "A refused apply must not write.");
+            var forced = await Apply(preview.PreviewToken, force: true);
+            Assert.IsTrue(forced.GetProperty("success").GetBoolean(), forced.GetRawText());
+        }
+
+        StringAssert.Contains(await File.ReadAllTextAsync(projectFilePath, CancellationToken.None), value);
+        var unknown = await service.ApplyProjectMutationAsync("unknown-token", force: true, CancellationToken.None);
+        Assert.IsFalse(unknown.Success, "force must not apply an unknown token.");
+        var forceParameter = typeof(ProjectMutationTools).GetMethod(nameof(ProjectMutationTools.ApplyProjectMutation))!
+            .GetParameters().Single(parameter => parameter.Name == "force");
+        Assert.AreEqual(false, forceParameter.DefaultValue, "apply_project_mutation must refuse by default.");
+    }
+
+    private async Task<JsonElement> ApplyThroughToolAsync(
+        ProjectMutationService service, ProjectMutationPreviewStore previews, string previewToken, bool force)
+    {
+        var json = await ProjectMutationTools.ApplyProjectMutation(
+            Services.WorkspaceExecutionGate,
+            service,
+            previews,
+            previewToken,
+            force,
+            CancellationToken.None);
+        using var response = JsonDocument.Parse(json);
+        return response.RootElement.Clone();
+    }
+
     [TestMethod]
     public async Task Add_Package_Reference_Preview_And_Apply_Updates_Isolated_Project_File()
     {
@@ -63,7 +122,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
         Assert.IsTrue(preview.Changes.Any(change => string.Equals(change.FilePath, projectFilePath, StringComparison.OrdinalIgnoreCase)));
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -103,7 +162,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
         var diffLines = preview.Changes.Single().UnifiedDiff.Split('\n');
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var written = await File.ReadAllTextAsync(projectFilePath, CancellationToken.None);
@@ -131,7 +190,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectContents = await File.ReadAllTextAsync(projectFilePath, CancellationToken.None);
@@ -152,7 +211,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
         Assert.IsTrue(preview.Changes.Any(change => string.Equals(change.FilePath, projectFilePath, StringComparison.OrdinalIgnoreCase)));
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -197,7 +256,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new SetProjectPropertyDto("SampleLib", "LangVersion", "preview"),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -343,7 +402,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddTargetFrameworkDto("SampleLib", "net8.0"),
             CancellationToken.None);
 
-        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, CancellationToken.None);
+        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(addResult.Success, addResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -354,7 +413,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new RemoveTargetFrameworkDto("SampleLib", "net8.0"),
             CancellationToken.None);
 
-        var removeResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(removePreview.PreviewToken, CancellationToken.None);
+        var removeResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(removePreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(removeResult.Success, removeResult.Error);
 
         projectXml = XDocument.Load(projectFilePath);
@@ -396,7 +455,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddTargetFrameworkDto("SampleLib", "net8.0"),
             CancellationToken.None).ConfigureAwait(false);
 
-        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, CancellationToken.None).ConfigureAwait(false);
+        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, force: false, CancellationToken.None).ConfigureAwait(false);
         Assert.IsTrue(addResult.Success, addResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -418,7 +477,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new SetConditionalPropertyDto("SampleLib", "LangVersion", "preview", condition),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -447,21 +506,21 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             workspace.WorkspaceId,
             new SetConditionalPropertyDto("SampleLib", "DefineConstants", "RELEASE;FEATURE_X", condition),
             CancellationToken.None);
-        var defineConstantsApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(defineConstantsPreview.PreviewToken, CancellationToken.None);
+        var defineConstantsApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(defineConstantsPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(defineConstantsApply.Success, defineConstantsApply.Error);
 
         var optimizePreview = await Services.ProjectMutationService.PreviewSetConditionalPropertyAsync(
             workspace.WorkspaceId,
             new SetConditionalPropertyDto("SampleLib", "Optimize", "true", condition),
             CancellationToken.None);
-        var optimizeApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(optimizePreview.PreviewToken, CancellationToken.None);
+        var optimizeApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(optimizePreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(optimizeApply.Success, optimizeApply.Error);
 
         var noWarnPreview = await Services.ProjectMutationService.PreviewSetConditionalPropertyAsync(
             workspace.WorkspaceId,
             new SetConditionalPropertyDto("SampleLib", "NoWarn", "CS1591;CS0168", condition),
             CancellationToken.None);
-        var noWarnApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(noWarnPreview.PreviewToken, CancellationToken.None);
+        var noWarnApply = await Services.ProjectMutationService.ApplyProjectMutationAsync(noWarnPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(noWarnApply.Success, noWarnApply.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -486,7 +545,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddCentralPackageVersionDto("Humanizer.Core", "2.14.1"),
             CancellationToken.None);
 
-        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, CancellationToken.None);
+        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(addResult.Success, addResult.Error);
 
         var propsXml = XDocument.Load(packagesPropsPath);
@@ -501,7 +560,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
         Assert.IsNull(removePreview.Warnings, "Removing a central version nothing references must not warn.");
 
-        var removeResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(removePreview.PreviewToken, CancellationToken.None);
+        var removeResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(removePreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(removeResult.Success, removeResult.Error);
 
         propsXml = XDocument.Load(packagesPropsPath);
@@ -520,7 +579,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             workspace.WorkspaceId,
             new AddCentralPackageVersionDto("Humanizer.Core", "2.14.1"),
             CancellationToken.None);
-        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, CancellationToken.None);
+        var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(addPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(addResult.Success, addResult.Error);
 
         const string referencingProject =
@@ -561,7 +620,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
         CollectionAssert.Contains(preview.Warnings?.ToArray() ?? [], "Central package management is enabled. Add 'Humanizer.Core' to Directory.Packages.props before building or applying a central package version preview.");
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var projectXml = XDocument.Load(projectFilePath);
@@ -589,7 +648,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
         var addResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(
-            addPreview.PreviewToken, CancellationToken.None);
+            addPreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(addResult.Success, addResult.Error);
 
         var removePreview = await Services.ProjectMutationService.PreviewRemovePackageReferenceAsync(
@@ -597,7 +656,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new RemovePackageReferenceDto("SampleLib", "Humanizer.Core"),
             CancellationToken.None);
         var removeResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(
-            removePreview.PreviewToken, CancellationToken.None);
+            removePreview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(removeResult.Success, removeResult.Error);
 
         var roundTrippedContent = await File.ReadAllTextAsync(projectFilePath, CancellationToken.None);
@@ -677,7 +736,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         // Sanity: post-apply content differs from pre-apply.
@@ -728,7 +787,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var postApplyBytes = await File.ReadAllBytesAsync(projectFilePath, CancellationToken.None);
@@ -785,7 +844,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             new AddPackageReferenceDto("SampleLib", "Humanizer.Core", "2.14.1"),
             CancellationToken.None);
 
-        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, CancellationToken.None);
+        var applyResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
         Assert.IsTrue(applyResult.Success, applyResult.Error);
 
         var afterBytes = await File.ReadAllBytesAsync(projectFilePath, CancellationToken.None);

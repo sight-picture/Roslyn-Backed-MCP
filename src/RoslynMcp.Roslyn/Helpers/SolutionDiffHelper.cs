@@ -11,19 +11,17 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal static class SolutionDiffHelper
 {
     /// <summary>
-    /// Item #4 — sentinel FilePath used on a synthetic FileChangeDto to signal the per-solution
-    /// 64 KB cap kicked in. Callers that pipe this list into PreviewStore use the presence of
-    /// this sentinel to tag the stored preview as truncated, and the apply path then refuses
-    /// to proceed without an explicit <c>force</c> flag (the audit's "preview truncated while
-    /// apply still mutates disk" concern).
+    /// Item #4 — sentinel FilePath used on a synthetic FileChangeDto to name the files omitted by
+    /// the per-solution 64 KB cap. PreviewStore tags a preview as truncated when this sentinel or a
+    /// <see cref="FileChangeDto.IsTruncated"/> entry is present, and the apply path then refuses
+    /// to proceed without an explicit <c>force</c> flag.
     /// </summary>
     public const string TruncatedSentinelFilePath = "<truncated>";
 
     /// <summary>
     /// FLAG-6A: Maximum total characters across all generated FileChangeDtos. When exceeded,
-    /// the remaining file diffs are returned as truncation markers and a summary file change
-    /// is appended noting how many files were omitted. Protects MCP clients from runaway
-    /// preview output budgets.
+    /// the remaining file diffs are omitted and a summary file change is appended naming them.
+    /// Protects MCP clients from runaway preview output budgets.
     /// </summary>
     public const int DefaultMaxTotalChars = 64 * 1024;
 
@@ -105,9 +103,7 @@ internal static class SolutionDiffHelper
 
         // A linked physical file may have several DocumentIds. Reconcile its diffs before charging the
         // output budget, or duplicate views can manufacture a truncated preview and a force-only apply.
-        var changes = new List<FileChangeDto>();
-        var totalChars = 0;
-        var truncatedFiles = new List<string>();
+        var files = new List<(string FilePath, string Before, string After)>();
         foreach (var group in candidates.GroupBy(candidate => candidate.Identity, FileSystemPath.Comparer))
         {
             var distinctEdits = group.Select(candidate => (candidate.Before, candidate.After))
@@ -115,17 +111,51 @@ internal static class SolutionDiffHelper
             if (distinctEdits.Length > 1)
                 throw new PublicInvalidOperationException($"Linked C# documents at '{Path.GetFileName(group.First().FilePath)}' have divergent preview diffs.");
             var candidate = group.First();
-            var diff = DiffGenerator.GenerateUnifiedDiff(candidate.Before, candidate.After, candidate.FilePath);
+            files.Add((candidate.FilePath, candidate.Before, candidate.After));
+        }
+
+        return RenderReview(files);
+    }
+
+    /// <summary>
+    /// Renders the review of a set of file edits within <see cref="DefaultMaxTotalChars"/>. Files are
+    /// first selected at the per-file cap of <see cref="DiffGenerator.DefaultMaxDiffChars"/>; a cut
+    /// file that was selected is then shown up to the total budget when that fits beside the others,
+    /// so a longer rendering never omits a file. A file still cut keeps its entry, flagged
+    /// <see cref="FileChangeDto.IsTruncated"/>; omitted files are named by a sentinel entry.
+    /// </summary>
+    internal static IReadOnlyList<FileChangeDto> RenderReview(
+        IReadOnlyList<(string FilePath, string Before, string After)> files)
+    {
+        var changes = new List<FileChangeDto>();
+        var cut = new List<(int Index, string Before, string After)>();
+        var totalChars = 0;
+        var truncatedFiles = new List<string>();
+        foreach (var (filePath, before, after) in files)
+        {
+            var (diff, isTruncated) = DiffGenerator.RenderUnifiedDiff(before, after, filePath);
             // Keep empty diffs out of solution previews (including a no-op formatter pass).
             if (string.IsNullOrEmpty(diff)) continue;
-            var change = new FileChangeDto(candidate.FilePath, diff);
-            if (totalChars + change.UnifiedDiff.Length > DefaultMaxTotalChars)
+            if (totalChars + diff.Length > DefaultMaxTotalChars)
             {
-                truncatedFiles.Add(change.FilePath);
+                truncatedFiles.Add(filePath);
                 continue;
             }
-            changes.Add(change);
-            totalChars += change.UnifiedDiff.Length;
+            if (isTruncated)
+                cut.Add((changes.Count, before, after));
+            changes.Add(new FileChangeDto(filePath, diff) { IsTruncated = isTruncated });
+            totalChars += diff.Length;
+        }
+
+        foreach (var (index, before, after) in cut)
+        {
+            var shown = changes[index];
+            var (diff, isTruncated) = DiffGenerator.RenderUnifiedDiff(before, after, shown.FilePath, DefaultMaxTotalChars);
+            // A cut rendering is its cap plus marker lines; charge the cap so one large file fits.
+            var upgradedTotal = totalChars - shown.UnifiedDiff.Length + Math.Min(diff.Length, DefaultMaxTotalChars);
+            if (upgradedTotal > DefaultMaxTotalChars) continue;
+            changes[index] = new FileChangeDto(shown.FilePath, diff) { IsTruncated = isTruncated };
+            totalChars = upgradedTotal;
         }
 
         if (truncatedFiles.Count > 0)

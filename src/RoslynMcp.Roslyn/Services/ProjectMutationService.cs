@@ -533,7 +533,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         }, $"Remove central package version '{request.PackageId}'", ct, warnings).ConfigureAwait(false);
     }
 
-    public async Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, CancellationToken ct)
+    public async Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, bool force, CancellationToken ct)
     {
         var entry = _previewStore.Retrieve(previewToken);
         if (entry is null)
@@ -541,7 +541,13 @@ public sealed class ProjectMutationService : IProjectMutationService
             return new ApplyResultDto(false, [], "Preview token is invalid, expired, or stale because the workspace changed since the preview was generated. Please create a new preview.");
         }
 
-        var (workspaceId, projectFilePath, updatedContent, _, _) = entry.Value;
+        var (workspaceId, projectFilePath, updatedContent, _, _, diffTruncated) = entry.Value;
+        // Refused before the project file is read or written; the token stays redeemable with force.
+        if (diffTruncated && !force)
+        {
+            return RefactoringService.TruncatedPreviewResult();
+        }
+
         // preview-token-cross-coupling-bundle (BREAKING): version-equality check removed.
         // Project-mutation previews hold the complete post-edit csproj text and a target
         // path — a full per-token snapshot. A sibling `*_apply` that mutated unrelated
@@ -653,8 +659,9 @@ public sealed class ProjectMutationService : IProjectMutationService
         // of a single-line <Project> blob. Delegates to OrchestrationMsBuildXml.FormatProjectXml
         // which uses MemoryStream + XmlWriter (preserves UTF-8 encoding declaration when present).
         var updatedContent = OrchestrationMsBuildXml.FormatProjectXml(document, originalContent);
-        var diff = DiffGenerator.GenerateUnifiedDiff(originalContent, updatedContent, filePath);
-        var token = _previewStore.Store(workspaceId, filePath, updatedContent, _workspace.GetCurrentVersion(workspaceId), description);
+        var (diff, diffTruncated) = DiffGenerator.RenderUnifiedDiff(
+            originalContent, updatedContent, filePath, SolutionDiffHelper.DefaultMaxTotalChars);
+        var token = _previewStore.Store(workspaceId, filePath, updatedContent, _workspace.GetCurrentVersion(workspaceId), description, diffTruncated);
         return new RefactoringPreviewDto(token, description, [new FileChangeDto(filePath, diff)], warnings);
     }
 

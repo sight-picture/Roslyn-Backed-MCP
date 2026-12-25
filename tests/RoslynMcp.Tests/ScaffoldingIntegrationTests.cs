@@ -1367,6 +1367,34 @@ public class PlaywrightFlowTests
     }
 
     /// <summary>
+    /// A batch whose review omits files past the review budget must be refused at apply unless forced.
+    /// </summary>
+    [TestMethod]
+    public async Task Batch_Scaffold_Truncated_Review_Is_Not_Applied()
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        var names = Enumerable.Range(0, 200).Select(index => $"Bulk{index}").ToArray();
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "BulkTargets.cs"),
+            "namespace SampleLib;\n" + string.Concat(names.Select(name => $"public class {name} {{ public int Value() => 1; }}\n")));
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTestBatchAsync(
+            workspace.WorkspaceId,
+            new ScaffoldTestBatchDto("SampleLib.Tests",
+                names.Select(name => new ScaffoldTestBatchTargetDto(name, "Value")).ToArray(), "auto"),
+            CancellationToken.None);
+        Assert.IsTrue(preview.Changes.Count < names.Length, "The batch must exceed the review budget.");
+
+        var result = await Services.RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsFalse(result.Success, "A batch review with omitted files must be refused.");
+        StringAssert.Contains(result.Error, "force: true");
+        Assert.IsFalse(File.Exists(workspace.GetPath("SampleLib.Tests", "Bulk0GeneratedTests.cs")),
+            "A refused apply must not write.");
+    }
+
+    /// <summary>
     /// preview-token-route-binding-orchestration-family: the permissive arm.
     /// <c>scaffold_test_batch_preview</c> aggregates its own solution snapshot rather than
     /// delegating to <c>PreviewCreateFileAsync</c>, so its token stays

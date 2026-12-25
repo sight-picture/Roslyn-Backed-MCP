@@ -6,16 +6,16 @@ public sealed class ProjectMutationPreviewStore : BoundedStore<ProjectMutationPr
 {
     public ProjectMutationPreviewStore(int maxEntries = 20, TimeSpan ttl = default) : base(maxEntries, ttl) { }
 
-    public string Store(string workspaceId, string projectFilePath, string updatedContent, int workspaceVersion, string description)
+    public string Store(string workspaceId, string projectFilePath, string updatedContent, int workspaceVersion, string description, bool diffTruncated)
     {
-        return StoreEntry(new Entry(workspaceId, projectFilePath, updatedContent, workspaceVersion, description, DateTime.UtcNow));
+        return StoreEntry(new Entry(workspaceId, projectFilePath, updatedContent, workspaceVersion, description, diffTruncated, DateTime.UtcNow));
     }
 
-    public (string WorkspaceId, string ProjectFilePath, string UpdatedContent, int WorkspaceVersion, string Description)? Retrieve(string token)
+    public (string WorkspaceId, string ProjectFilePath, string UpdatedContent, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
     {
         var entry = RetrieveEntry(token);
         if (entry is null) return null;
-        return (entry.WorkspaceId, entry.ProjectFilePath, entry.UpdatedContent, entry.WorkspaceVersion, entry.Description);
+        return (entry.WorkspaceId, entry.ProjectFilePath, entry.UpdatedContent, entry.WorkspaceVersion, entry.Description, entry.DiffTruncated);
     }
 
     public IReadOnlyList<string>? PeekChangedPaths(string token)
@@ -30,5 +30,6 @@ public sealed class ProjectMutationPreviewStore : BoundedStore<ProjectMutationPr
         string UpdatedContent,
         int WorkspaceVersion,
         string Description,
+        bool DiffTruncated,
         DateTime CreatedAt) : IBoundedStoreEntry;
 }
