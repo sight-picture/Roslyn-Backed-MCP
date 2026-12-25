@@ -164,10 +164,17 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// <para>
 /// <strong>Buffer overflow</strong>: an <see cref="InternalBufferOverflowException"/> only says that
 /// events were dropped, which churn in excluded directories causes on its own. The watchers are
-/// replaced and the tracked files are compared with their content at the last load
+/// replaced and the tracked files are compared with their state at the last load
 /// (<see cref="CaptureBaseline"/>); only an added, removed or changed file marks the workspace
-/// stale. Without a baseline, or when the replacement or the comparison fails, the overflow counts
-/// as lost coverage.
+/// stale. Without a baseline, with a directory that could not be read, or when the replacement or
+/// the comparison fails, the overflow counts as lost coverage.
+/// </para>
+/// <para>
+/// <strong>Clearing after a reload</strong>: <see cref="ClearStaleIfLoadInputsUnchanged"/> clears only
+/// when every path marked since the reload's capture still matches it (content hash, last-write time
+/// and change time; for an absent path, the directory holding it). No time is compared with a clock,
+/// so a preserved or coarse write time cannot hide a change. On a file system without a change time,
+/// content and write time that both end as they started are indistinguishable from no change.
 /// </para>
 /// <para>
 /// <strong>Ancestor registration policy</strong>: if any shared ancestor directory watcher cannot
@@ -176,8 +183,9 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// solution root.
 /// </para>
 /// <para>
-/// <strong>CPU cost</strong>: no periodic scans. The tracked files are hashed once per load and once
-/// per overflow burst (one comparison running and one queued per workspace). The dominant event risk
+/// <strong>CPU cost</strong>: no periodic scans. The tracked files are hashed once per load, once per
+/// overflow burst (one comparison running and one queued per workspace) and, for the paths marked
+/// during a reload, once more by its clear. The dominant event risk
 /// is <em>over</em>-firing (e.g. during <c>dotnet restore</c>'s <c>obj/</c> churn). We filter out <c>obj/</c>,
 /// <c>bin/</c>, and <c>.git/</c> at ingress so a restore does not churn the flag for every file
 /// it touches; the flag is a single <see langword="volatile"/> read on the hot path.
@@ -293,13 +301,11 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         own(tree);
         tree.IncludeSubdirectories = true;
         tree.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName;
-        // Changed/Created carry the file's own write time; Deleted/Renamed do not (a rename keeps
-        // the old times), so those are timed by arrival.
-        tree.Changed += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
-        tree.Created += (_, args) => MarkTreeChange(entry, args.FullPath, contentEvent: true);
+        tree.Changed += (_, args) => MarkTreeChange(entry, args.FullPath);
+        tree.Created += (_, args) => MarkTreeChange(entry, args.FullPath);
         tree.Deleted += (_, args) =>
         {
-            MarkTreeChange(entry, args.FullPath, contentEvent: false);
+            MarkTreeChange(entry, args.FullPath);
             // Windows reports the file an overwriting rename replaced as Deleted; only a file that is
             // still absent means the workspace file is really gone.
             if (FileSystemPath.Comparer.Equals(args.FullPath, workspaceFilePath) && !File.Exists(workspaceFilePath))
@@ -307,8 +313,8 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         };
         tree.Renamed += (_, args) =>
         {
-            MarkTreeChange(entry, args.FullPath, contentEvent: false);
-            MarkTreeChange(entry, args.OldFullPath, contentEvent: false);
+            MarkTreeChange(entry, args.FullPath);
+            MarkTreeChange(entry, args.OldFullPath);
             if (FileSystemPath.Comparer.Equals(args.OldFullPath, workspacePath) ||
                 FileSystemPath.Comparer.Equals(args.OldFullPath, workspaceFilePath))
                 RaiseWorkspaceRootMissing(workspaceId);
@@ -404,7 +410,8 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
     {
         try
         {
-            if (!entry.MarkChangesSinceBaseline(WatchedTreeSnapshot.Capture(entry.RootDirectory)))
+            if (!entry.MarkChangesSinceBaseline(
+                    WatchedTreeSnapshot.Capture(entry.RootDirectory, CancellationToken.None)))
             {
                 ReportCoverageLost(workspaceId, entry, registration, overflow);
                 return;
@@ -419,21 +426,23 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
     }
 
-    public void CaptureBaseline(string workspaceId)
+    public long CaptureBaseline(string workspaceId, CancellationToken ct)
     {
         if (!_watchers.TryGetValue(workspaceId, out var entry))
-            return;
+            return 0;
 
         lock (entry.VerifySync)
         {
+            var generation = entry.BeginCapture();
             WatchedTreeSnapshot? snapshot = null;
             try
             {
-                snapshot = WatchedTreeSnapshot.Capture(entry.RootDirectory);
+                snapshot = WatchedTreeSnapshot.Capture(entry.RootDirectory, ct);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Without a baseline an overflow counts as lost coverage, so the load can proceed.
+                // Without a baseline an overflow counts as lost coverage and a marked path keeps the
+                // workspace stale, so the load can proceed.
                 logger.LogWarning(
                     "Could not record watched file content for workspace {WorkspaceId}; exceptionType={ExceptionType}",
                     workspaceId,
@@ -441,6 +450,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             }
 
             entry.RecordBaseline(snapshot);
+            return generation;
         }
     }
 
@@ -489,10 +499,10 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                WatchedExtensions.Contains(Path.GetExtension(name));
     }
 
-    private static void MarkTreeChange(WatcherEntry entry, string fullPath, bool contentEvent)
+    private static void MarkTreeChange(WatcherEntry entry, string fullPath)
     {
         if (IsWatchedName(fullPath))
-            MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true, contentEvent);
+            MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true);
     }
 
     private Subscription Subscribe(string directory, string workspaceId, WatcherEntry entry, int registration)
@@ -584,17 +594,17 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             {
                 _watcher.IncludeSubdirectories = false;
                 _watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName;
-                _watcher.Changed += (_, args) => MarkConfig(args.FullPath, contentEvent: true);
-                _watcher.Created += (_, args) => MarkConfig(args.FullPath, contentEvent: true);
+                _watcher.Changed += (_, args) => MarkConfig(args.FullPath);
+                _watcher.Created += (_, args) => MarkConfig(args.FullPath);
                 _watcher.Deleted += (_, args) =>
                 {
-                    MarkConfig(args.FullPath, contentEvent: false);
+                    MarkConfig(args.FullPath);
                     RootRemoved(args.FullPath);
                 };
                 _watcher.Renamed += (_, args) =>
                 {
-                    MarkConfig(args.FullPath, contentEvent: false);
-                    MarkConfig(args.OldFullPath, contentEvent: false);
+                    MarkConfig(args.FullPath);
+                    MarkConfig(args.OldFullPath);
                     RootRemoved(args.OldFullPath);
                 };
                 _watcher.Error += (_, args) => fault(this, args.GetException());
@@ -622,13 +632,13 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             return remaining.Length;
         }
 
-        private void MarkConfig(string fullPath, bool contentEvent)
+        private void MarkConfig(string fullPath)
         {
             if (!string.Equals(Path.GetFileName(fullPath), EditorConfigName, StringComparison.OrdinalIgnoreCase))
                 return;
 
             foreach (var subscriber in _subscribers)
-                MarkStaleIfRelevant(subscriber.Entry, fullPath, checkExcludedPaths: false, contentEvent);
+                MarkStaleIfRelevant(subscriber.Entry, fullPath, checkExcludedPaths: false);
         }
 
         /// <summary>
@@ -703,7 +713,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
     }
 
     // Test-only unconditional clear (FileWatcherClearStaleAwaiterTests); production clears through
-    // ClearStaleIfNoExternalEditSince, so this is not part of IFileWatcherService.
+    // ClearStaleIfLoadInputsUnchanged, so this is not part of IFileWatcherService.
     internal void ClearStale(string workspaceId)
     {
         if (_watchers.TryGetValue(workspaceId, out var entry))
@@ -712,30 +722,20 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
     }
 
-    public bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc)
+    public bool ClearStaleIfLoadInputsUnchanged(string workspaceId, long generation)
     {
         if (!_watchers.TryGetValue(workspaceId, out var entry))
         {
             return false;
         }
 
-        if (entry.ClearStaleIfNoExternalEditSince(sinceUtc, out var latestExternalEditUtc, out var coverageLost))
+        if (entry.ClearStaleIfLoadInputsUnchanged(generation) is not { } reason)
         {
             return true;
         }
 
-        if (coverageLost)
-        {
-            logger.LogInformation(
-                "Kept workspace {WorkspaceId} stale after reload: file watcher coverage is not restored", workspaceId);
-        }
-        else
-        {
-            logger.LogInformation(
-                "Kept workspace {WorkspaceId} stale after reload: external edit observed at {LatestExternalEditUtc:O} is not before the load start {SinceUtc:O}",
-                workspaceId, latestExternalEditUtc, sinceUtc);
-        }
-
+        logger.LogInformation(
+            "Kept workspace {WorkspaceId} stale after reload: {Reason}", workspaceId, reason);
         return false;
     }
 
@@ -743,11 +743,11 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
     /// Feeds one file-system event through the same ingress the OS watcher callbacks use, so tests
     /// can replay a duplicate or delayed event deterministically.
     /// </summary>
-    internal void RecordFileChange(string workspaceId, string fullPath, bool contentEvent)
+    internal void RecordFileChange(string workspaceId, string fullPath)
     {
         if (_watchers.TryGetValue(workspaceId, out var entry))
         {
-            MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true, contentEvent);
+            MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true);
         }
     }
 
@@ -794,7 +794,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
     }
 
-    private static void MarkStaleIfRelevant(WatcherEntry entry, string fullPath, bool checkExcludedPaths, bool contentEvent)
+    private static void MarkStaleIfRelevant(WatcherEntry entry, string fullPath, bool checkExcludedPaths)
     {
         if (checkExcludedPaths && ShouldIgnorePath(fullPath, entry.RootDirectory))
         {
@@ -803,7 +803,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
 
         // Compare config bytes with the committed owned write under the same state lock.
         // Delayed events for those bytes preserve Apply; different bytes are ExternalEdit.
-        entry.MarkFileChange(fullPath, contentEvent);
+        entry.MarkFileChange(fullPath);
     }
 
     internal static bool ShouldIgnorePath(string fullPath, string rootDirectory)
@@ -836,9 +836,10 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         private bool _coverageLost;
         private int _registration;
         private string? _staleReason;
-        // Newest observed instant (UTC) among ExternalEdit marks since the last clear, written under
-        // _reasonLock. Lets a reload tell an edit made after its load began from one it already absorbed.
-        private DateTime _latestExternalEditUtc = DateTime.MinValue;
+        // Both under _reasonLock: what the ExternalEdit marks since the latest capture (or clear)
+        // named. A mark without a path cannot be compared with a capture, so it blocks the clear.
+        private readonly HashSet<string> _markedPaths = new(FileSystemPath.Comparer);
+        private bool _pathlessExternalEdit;
         private readonly object _reasonLock = new();
         private readonly Dictionary<string, byte[]?> _ownedConfigBytes = new(FileSystemPath.Comparer);
         // Guarded by _resourceLock. A tree-watcher Deleted/Renamed callback can end in Unwatch and so
@@ -854,11 +855,14 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         private TaskCompletionSource _staleSignal =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // All three under _reasonLock. The baseline is the tracked content the loaded workspace was
+        // All under _reasonLock. The baseline is the tracked content the loaded workspace was
         // read from; a reload's capture stays pending until the reload clears the stale state.
         private WatchedTreeSnapshot? _baseline;
         private WatchedTreeSnapshot? _pendingBaseline;
         private bool _baselineCaptured;
+        // The capture of the newest load and its generation; null while it is taken or when it failed.
+        private WatchedTreeSnapshot? _latestCapture;
+        private long _generation;
         private int _verificationQueued;
 
         /// <summary>Serializes baseline captures and overflow comparisons of this workspace.</summary>
@@ -876,10 +880,26 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             }
         }
 
+        /// <summary>
+        /// Starts the capture of a load: earlier marks are covered by what that load reads, so only
+        /// marks from here on are compared with the capture.
+        /// </summary>
+        public long BeginCapture()
+        {
+            lock (_reasonLock)
+            {
+                _markedPaths.Clear();
+                _pathlessExternalEdit = false;
+                _latestCapture = null;
+                return ++_generation;
+            }
+        }
+
         public void RecordBaseline(WatchedTreeSnapshot? snapshot)
         {
             lock (_reasonLock)
             {
+                _latestCapture = snapshot;
                 if (_baselineCaptured)
                 {
                     _pendingBaseline = snapshot;
@@ -893,29 +913,29 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
 
         /// <summary>
-        /// Marks the tracked paths of <paramref name="current"/> that differ from the baseline. While
-        /// a reload is pending, a path that differs from what it is about to read is a new change; one
-        /// that differs only from the older baseline is what that reload absorbs, so it is marked
-        /// without a time and the reload's clear still succeeds.
+        /// Marks the tracked paths of <paramref name="current"/> whose content differs from the
+        /// baseline and, while a reload is pending, the paths that differ in content or stamps from
+        /// what that reload captured. Both are needed: a failed reload leaves its capture pending, and
+        /// a change made before that capture differs only from the baseline. The reload's clear then
+        /// decides which of the marked paths it absorbed.
         /// </summary>
-        /// <returns><see langword="false"/> when there is no baseline to compare with.</returns>
+        /// <returns><see langword="false"/> when there is no complete baseline to compare with.</returns>
         public bool MarkChangesSinceBaseline(WatchedTreeSnapshot current)
         {
             lock (_reasonLock)
             {
-                if (_baseline is null)
-                    return false;
-
-                var unread = current.ChangedPathsSince(_pendingBaseline ?? _baseline);
-                var now = DateTime.UtcNow;
-                foreach (var path in unread)
-                    RecordChange(path, now);
-
-                if (_pendingBaseline is not null)
+                if (_baseline is null || _baseline.HasUnreadableDirectory || current.HasUnreadableDirectory ||
+                    _pendingBaseline is { HasUnreadableDirectory: true })
                 {
-                    foreach (var path in current.ChangedPathsSince(_baseline).Where(path => !unread.Contains(path)))
-                        RecordChange(path, DateTime.MinValue);
+                    return false;
                 }
+
+                var changed = current.ChangedPathsSince(_baseline);
+                if (_pendingBaseline is not null)
+                    changed.UnionWith(current.RestampedPathsSince(_pendingBaseline));
+
+                foreach (var path in changed)
+                    RecordChange(path);
 
                 return true;
             }
@@ -1139,10 +1159,9 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             }
         }
 
-        public void MarkFileChange(string path, bool contentEvent) =>
-            RecordChange(path, ObservedChangeUtc(path, contentEvent));
+        public void MarkFileChange(string path) => RecordChange(path);
 
-        private void RecordChange(string path, DateTime observedUtc)
+        private void RecordChange(string path)
         {
             lock (_reasonLock)
             {
@@ -1155,7 +1174,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                     {
-                        MarkStaleWithReason(StaleReasons.ExternalEdit, observedUtc);
+                        RecordPathMark(path);
                         return;
                     }
                     var readable = TryReadBytesOrNull(physicalPath, out var current);
@@ -1167,33 +1186,15 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                     _ownedConfigBytes.Remove(physicalPath);
                 }
 
-                MarkStaleWithReason(StaleReasons.ExternalEdit, observedUtc);
+                RecordPathMark(path);
             }
         }
 
-        /// <summary>
-        /// The instant a change counts as made: the file's last-write time for a content event (so a
-        /// duplicate event for an older write keeps the older time), otherwise now. An unreadable or
-        /// missing file, or a write time in the future, falls back to now (stay-stale side).
-        /// </summary>
-        private static DateTime ObservedChangeUtc(string path, bool contentEvent)
+        // Callers hold _reasonLock.
+        private void RecordPathMark(string path)
         {
-            var now = DateTime.UtcNow;
-            if (!contentEvent)
-            {
-                return now;
-            }
-
-            try
-            {
-                var written = File.GetLastWriteTimeUtc(PhysicalPathResolver.Resolve(path));
-                // GetLastWriteTimeUtc returns 1601-01-01 for a missing file.
-                return written.Year <= 1601 || written > now ? now : written;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                return now;
-            }
+            _markedPaths.Add(path);
+            SetStale(StaleReasons.ExternalEdit);
         }
 
         private static byte[]? ReadBytesOrNull(string path)
@@ -1244,47 +1245,46 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         /// <summary>
         /// Marks the entry stale and records <paramref name="reason"/>. Last-writer-wins
         /// inside a single stale window: each call overwrites the prior reason until
-        /// <see cref="ClearStale"/> resets the slate.
+        /// <see cref="ClearStale"/> resets the slate. An ExternalEdit marked here names no path.
         /// </summary>
-        public void MarkStaleWithReason(string reason) => MarkStaleWithReason(reason, DateTime.UtcNow);
-
-        /// <summary>
-        /// As <see cref="MarkStaleWithReason(string)"/>, for a change observed at
-        /// <paramref name="observedUtc"/> (only an ExternalEdit's instant is retained).
-        /// </summary>
-        public void MarkStaleWithReason(string reason, DateTime observedUtc)
+        public void MarkStaleWithReason(string reason)
         {
             lock (_reasonLock)
             {
-                _staleReason = reason;
-                _isStale = true;
-                if (reason == StaleReasons.ExternalEdit && observedUtc > _latestExternalEditUtc)
-                {
-                    _latestExternalEditUtc = observedUtc;
-                }
-                // Release any awaiters parked on WaitForStaleAsync. TrySetResult is a no-op when
-                // the signal already fired earlier in this (not-yet-cleared) stale window.
-                _staleSignal.TrySetResult();
+                _pathlessExternalEdit |= reason == StaleReasons.ExternalEdit;
+                SetStale(reason);
             }
         }
 
+        // Callers hold _reasonLock.
+        private void SetStale(string reason)
+        {
+            _staleReason = reason;
+            _isStale = true;
+            // Release any awaiters parked on WaitForStaleAsync. TrySetResult is a no-op when
+            // the signal already fired earlier in this (not-yet-cleared) stale window.
+            _staleSignal.TrySetResult();
+        }
+
         /// <summary>
-        /// Clears the slate unless watcher coverage is lost or an ExternalEdit was observed at or after
-        /// <paramref name="sinceUtc"/>. The check and the clear share one <c>_reasonLock</c>
-        /// section, so a mark cannot slip between them. A skipped clear touches nothing: the
-        /// signal stays completed (the entry is still stale), so no waiter is cancelled or leaked.
+        /// Clears the slate when the load of <paramref name="generation"/> read everything that was
+        /// marked. The check and the clear share one <c>_reasonLock</c> section, so a mark cannot slip
+        /// between them. A skipped clear touches nothing: the signal stays completed (the entry is
+        /// still stale), so no waiter is cancelled or leaked.
         /// </summary>
-        public bool ClearStaleIfNoExternalEditSince(
-            DateTime sinceUtc, out DateTime latestExternalEditUtc, out bool coverageLost)
+        /// <returns><see langword="null"/> when cleared, otherwise why the entry stays stale.</returns>
+        public string? ClearStaleIfLoadInputsUnchanged(long generation)
         {
             lock (_reasonLock)
             {
-                latestExternalEditUtc = _latestExternalEditUtc;
-                coverageLost = _coverageLost;
-                if (_coverageLost || _latestExternalEditUtc >= sinceUtc)
-                {
-                    return false;
-                }
+                if (_coverageLost)
+                    return "file watcher coverage is not restored";
+                if (generation != _generation)
+                    return "a later load captured the watched files again";
+                if (_pathlessExternalEdit)
+                    return "an external edit without a file was recorded during the load";
+                if (!_markedPaths.All(path => _latestCapture?.Matches(path) == true))
+                    return "a watched file changed during the load";
 
                 // Promoted in the same section as the clear: a comparison sees both or neither.
                 if (_pendingBaseline is not null)
@@ -1294,7 +1294,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                 }
 
                 ClearStale();
-                return true;
+                return null;
             }
         }
 
@@ -1304,7 +1304,8 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
             {
                 _isStale = false;
                 _staleReason = null;
-                _latestExternalEditUtc = DateTime.MinValue;
+                _markedPaths.Clear();
+                _pathlessExternalEdit = false;
                 // Cancel the outgoing signal BEFORE replacing it. An awaiter parked on
                 // WaitForStaleAsync holds a reference to this exact TCS's Task; swapping in a fresh
                 // one without resolving the old leaves that awaiter stranded until ITS OWN
@@ -1313,7 +1314,7 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
                 // not completion — is the correct signal: completing would falsely wake the awaiter
                 // as "stale" when IsStale is now false. TrySetCanceled is a no-op when the TCS
                 // already fired earlier in this stale window, and races safely with a concurrent
-                // MarkStaleWithReason completer (both use the Try* form under _reasonLock).
+                // SetStale completer (both use the Try* form under _reasonLock).
                 _staleSignal.TrySetCanceled();
                 // Arm a fresh signal so a post-reload write can be awaited again.
                 _staleSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

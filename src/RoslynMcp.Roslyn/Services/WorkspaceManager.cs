@@ -525,10 +525,9 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         try
         {
             // Watch before the load reads disk, so a change made while it reads marks the new workspace
-            // stale. The mark is never cleared here: a timestamp-preserving overwrite carries an old
-            // write time, so no time-based rule can tell it from a change the load already read.
+            // stale. The initial load never clears that mark.
             _fileWatcher.Watch(workspaceId, fullPath);
-            _fileWatcher.CaptureBaseline(workspaceId);
+            _fileWatcher.CaptureBaseline(workspaceId, ct);
             await LoadIntoSessionAsync(session, fullPath, globalProperties, onSwapCommitted: static () => { }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
@@ -697,12 +696,9 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
         }
 
         // Outside the lifecycle lock: this reads every watched file.
-        _fileWatcher.CaptureBaseline(workspaceId);
-        // Captured BEFORE the load touches disk: an external edit made at or after this instant may
-        // postdate the bytes the load reads, so it must outlive the post-load clear. Edits finished
-        // earlier (including duplicate watcher events for them) are covered by the load. Captured
-        // AFTER the baseline, which may wait for an overflow comparison whose marks the load covers.
-        var loadStartUtc = DateTime.UtcNow;
+        // Captured BEFORE the load touches disk, so the post-load clear can tell whether a file marked
+        // during the load is still what the load was given.
+        var generation = _fileWatcher.CaptureBaseline(workspaceId, ct);
 
         var swapCommitted = false;
         try
@@ -730,12 +726,11 @@ public sealed class WorkspaceManager : IWorkspaceManager, IDisposable, IAsyncDis
             throw;
         }
 
-        // reload-clearstale-swallows-midreload-watcher-event: clear only when no ExternalEdit
-        // landed during the load. Apply/Restore marks are the server's own writes, already on disk
-        // before the load began, so they are cleared as before; a delayed or duplicate watcher event
-        // for a write that finished before the load started carries that older write time and is
-        // cleared too.
-        _fileWatcher.ClearStaleIfNoExternalEditSince(workspaceId, loadStartUtc);
+        // reload-clearstale-swallows-midreload-watcher-event: clear only when every file marked since
+        // the capture still matches it. Apply/Restore marks are the server's own writes, already on
+        // disk before the load began, so they are cleared; a delayed or duplicate watcher event for a
+        // write that preceded the capture matches it and is cleared too.
+        _fileWatcher.ClearStaleIfLoadInputsUnchanged(workspaceId, generation);
         // Item #7: explicit reload signal for per-workspace caches. The version bump inside
         // LoadIntoSessionAsync is enough for caches that version-check on every read, but
         // firing the event synchronously here (a) makes the invalidation contract explicit,
