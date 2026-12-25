@@ -308,11 +308,10 @@ public sealed class FixAllService : IFixAllService
             newSolution,
             _workspace.GetCurrentVersion(workspaceId),
             description,
-            // preview-token-apply-route-provenance: `diffTruncated: false` preserves the exact
-            // semantic of the prior 4-argument call (PreviewStore defaults the flag to false);
-            // `kind` lets fix_all_apply refuse a token minted by a different producer family.
-            diffTruncated: false,
-            kind: PreviewKind.FixAll);
+            changes,
+            // preview-token-apply-route-provenance: lets fix_all_apply refuse a token minted by a
+            // different producer family.
+            PreviewKind.FixAll);
 
         return new FixAllPreviewDto(
             PreviewToken: token,

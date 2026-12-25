@@ -233,8 +233,8 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var target = fixture.GetPath("SampleLib", "BlockedMutation.csproj");
         Directory.CreateDirectory(target);
         var service = CreateProjectMutation(Services.WorkspaceManager, out var previews);
-        var token = previews.Store(id, target, "<Project />", Services.WorkspaceManager.GetCurrentVersion(id), "B");
-        var result = await service.ApplyProjectMutationAsync(token, CancellationToken.None);
+        var token = previews.Store(id, target, "<Project />", Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
+        var result = await service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None);
         Assert.IsFalse(result.Success);
         Assert.AreEqual("Failed to apply project mutation.", result.Error);
         Assert.IsTrue(Directory.Exists(target));
@@ -260,14 +260,14 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             ? throw new OperationCanceledException("Diagnostic cancellation after verified replacement")
             : throw new IOException("Diagnostic reload failure after verified replacement");
         var service = CreateProjectMutation(manager, out var previews);
-        var token = previews.Store(id, project, content, Services.WorkspaceManager.GetCurrentVersion(id), "B");
+        var token = previews.Store(id, project, content, Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
         if (cancel)
         {
-            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.ApplyProjectMutationAsync(token, CancellationToken.None));
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None));
         }
         else
         {
-            var result = await service.ApplyProjectMutationAsync(token, CancellationToken.None);
+            var result = await service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None);
             Assert.IsFalse(result.Success);
             Assert.AreEqual("Failed to apply project mutation.", result.Error);
         }
@@ -404,8 +404,8 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         else
         {
             var service = CreateProjectMutation(Services.WorkspaceManager, out var previews);
-            var token = previews.Store(id, project, "<Project", version, "B");
-            result = await service.ApplyProjectMutationAsync(token, CancellationToken.None);
+            var token = previews.Store(id, project, "<Project", version, "B", diffTruncated: false);
+            result = await service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None);
         }
 
         Assert.IsFalse(result.Success);

@@ -175,3 +175,38 @@ public sealed class FixAllServiceIntegrationTests : SharedWorkspaceTestBase
         Assert.AreEqual(expectedParameter, exception.ParamName);
     }
 }
+
+// Applies a preview, so it owns an isolated workspace.
+[TestClass]
+public sealed class FixAllTruncatedReviewTests : IsolatedWorkspaceTestBase
+{
+    [ClassInitialize]
+    public static void ClassInit(TestContext _) => InitializeServices();
+
+    [ClassCleanup]
+    public static void ClassCleanup() => DisposeServices();
+
+    /// <summary>A FixAll preview whose review is cut must be refused at apply unless forced.</summary>
+    [TestMethod]
+    public async Task FixAll_Truncated_Review_Is_Not_Applied()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "FixAllLarge.cs");
+        // The oversized context line pushes the only hunk past the review budget.
+        var source = "namespace SampleLib;\n\npublic class FixAllLarge\n{\n    // " + new string('x', 80_000)
+            + "\n    public int Value() => 1;\n}\n";
+        await File.WriteAllTextAsync(path, source);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await FixAllService.PreviewFixAllAsync(
+            workspace.WorkspaceId, "CA1822", "document", path, null, CancellationToken.None);
+        Assert.IsNotEmpty(preview.Changes, preview.GuidanceMessage);
+
+        var result = await RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsFalse(result.Success, "A cut FixAll review must be refused.");
+        StringAssert.Contains(result.Error, "force: true");
+        Assert.AreEqual(source, await File.ReadAllTextAsync(path), "A refused apply must not write.");
+    }
+}

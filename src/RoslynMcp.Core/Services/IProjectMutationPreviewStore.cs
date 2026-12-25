@@ -17,13 +17,14 @@ public interface IProjectMutationPreviewStore
     /// <param name="updatedContent">The new project file XML content.</param>
     /// <param name="workspaceVersion">The workspace version at the time the preview was computed.</param>
     /// <param name="description">A human-readable description of the pending operation.</param>
+    /// <param name="diffTruncated">True when the diff shown to the caller does not show the whole change.</param>
     /// <returns>An opaque token that can be passed to <see cref="Retrieve"/> or <see cref="Invalidate"/>.</returns>
-    string Store(string workspaceId, string projectFilePath, string updatedContent, int workspaceVersion, string description);
+    string Store(string workspaceId, string projectFilePath, string updatedContent, int workspaceVersion, string description, bool diffTruncated);
 
     /// <summary>
     /// Retrieves the stored mutation for the given token, or <see langword="null"/> if the token is expired or not found.
     /// </summary>
-    (string WorkspaceId, string ProjectFilePath, string UpdatedContent, int WorkspaceVersion, string Description)? Retrieve(string token);
+    (string WorkspaceId, string ProjectFilePath, string UpdatedContent, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token);
 
     /// <summary>
     /// Removes the entry for the given token.

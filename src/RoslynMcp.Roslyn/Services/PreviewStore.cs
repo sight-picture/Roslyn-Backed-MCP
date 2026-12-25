@@ -136,7 +136,7 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
             modifiedSolution,
             workspaceVersion,
             description,
-            diffTruncated: ContainsTruncatedSentinel(changes),
+            diffTruncated: IsTruncatedReview(changes),
             PreviewKind.SymbolRename,
             renameHint);
 
@@ -167,7 +167,7 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
     /// <summary>
     /// Convenience: when the caller has a freshly-computed <see cref="FileChangeDto"/> list
     /// from <see cref="SolutionDiffHelper.ComputeChangesAsync"/>, derive the truncated flag
-    /// from the sentinel entry so the caller doesn't have to remember to inspect it.
+    /// from its entries so the caller doesn't have to remember to inspect them.
     /// </summary>
     public string Store(
         string workspaceId,
@@ -193,20 +193,13 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
             modifiedSolution,
             workspaceVersion,
             description,
-            diffTruncated: ContainsTruncatedSentinel(changes),
+            diffTruncated: IsTruncatedReview(changes),
             kind);
 
-    private static bool ContainsTruncatedSentinel(IReadOnlyList<FileChangeDto> changes)
-    {
-        foreach (var change in changes)
-        {
-            if (string.Equals(change.FilePath, SolutionDiffHelper.TruncatedSentinelFilePath, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    // A review is incomplete when a file was omitted (sentinel) or a shown file was cut.
+    private static bool IsTruncatedReview(IReadOnlyList<FileChangeDto> changes) =>
+        changes.Any(change => change.IsTruncated
+            || string.Equals(change.FilePath, SolutionDiffHelper.TruncatedSentinelFilePath, StringComparison.Ordinal));
 
     /// <summary>
     /// preview-token-cross-coupling-bundle (BREAKING): the returned tuple now exposes

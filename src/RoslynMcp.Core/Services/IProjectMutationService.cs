@@ -43,5 +43,5 @@ public interface IProjectMutationService
     /// </summary>
     /// <param name="previewToken">The token returned by a prior preview call.</param>
     /// <param name="ct">Cancellation token.</param>
-    Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, CancellationToken ct);
+    Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, bool force, CancellationToken ct);
 }

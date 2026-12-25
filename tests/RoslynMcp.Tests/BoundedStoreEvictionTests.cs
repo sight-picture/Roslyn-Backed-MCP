@@ -101,10 +101,10 @@ public sealed class BoundedStoreEvictionTests
         const int maxEntries = 2;
         var store = new ProjectMutationPreviewStore(maxEntries);
 
-        var t1 = store.Store("ws", "p1.csproj", "<Project/>", 1, "first");
-        var t2 = store.Store("ws", "p2.csproj", "<Project/>", 1, "second");
-        var t3 = store.Store("ws", "p3.csproj", "<Project/>", 1, "third");
-        var t4 = store.Store("ws", "p4.csproj", "<Project/>", 1, "fourth");
+        var t1 = store.Store("ws", "p1.csproj", "<Project/>", 1, "first", diffTruncated: false);
+        var t2 = store.Store("ws", "p2.csproj", "<Project/>", 1, "second", diffTruncated: false);
+        var t3 = store.Store("ws", "p3.csproj", "<Project/>", 1, "third", diffTruncated: false);
+        var t4 = store.Store("ws", "p4.csproj", "<Project/>", 1, "fourth", diffTruncated: false);
 
         Assert.IsNull(store.Retrieve(t1), "Oldest entry should be evicted when over cap.");
         Assert.IsNull(store.Retrieve(t2), "Second oldest should be evicted when over cap.");
@@ -116,7 +116,7 @@ public sealed class BoundedStoreEvictionTests
     public void ProjectMutationPreviewStore_PeekChangedPaths_ReturnsProjectFile_WithoutConsuming_AndNullWhenUnknown()
     {
         var store = new ProjectMutationPreviewStore(3);
-        var token = store.Store("ws", "p1.csproj", "<Project/>", 1, "first");
+        var token = store.Store("ws", "p1.csproj", "<Project/>", 1, "first", diffTruncated: false);
 
         CollectionAssert.AreEqual(new[] { "p1.csproj" }, store.PeekChangedPaths(token)!.ToArray());
         Assert.IsNotNull(store.Retrieve(token), "The peek must not consume the entry.");

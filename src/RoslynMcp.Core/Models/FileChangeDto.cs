@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RoslynMcp.Core.Models;
 
 /// <summary>
@@ -5,4 +7,12 @@ namespace RoslynMcp.Core.Models;
 /// </summary>
 public sealed record FileChangeDto(
     string FilePath,
-    string UnifiedDiff);
+    string UnifiedDiff)
+{
+    /// <summary>
+    /// True when <see cref="UnifiedDiff"/> does not show the whole change. Read by the preview store
+    /// to refuse a blind apply; not part of the wire shape.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsTruncated { get; init; }
+}
