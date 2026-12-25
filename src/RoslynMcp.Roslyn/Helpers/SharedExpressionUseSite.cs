@@ -139,7 +139,7 @@ internal static class SharedExpressionUseSite
     /// variable in a position that copies it. The compiler takes the address of a variable without any keyword (an
     /// <c>in</c> argument or operator operand, a struct receiver), so positions not listed here are refused.
     /// </summary>
-    private static bool IsValueOrCopied(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    internal static bool IsValueOrCopied(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
         if (IsValue(expression, model, ct)) return true;
 
