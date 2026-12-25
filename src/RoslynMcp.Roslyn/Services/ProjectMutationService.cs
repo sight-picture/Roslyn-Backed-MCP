@@ -506,8 +506,9 @@ public sealed class ProjectMutationService : IProjectMutationService
         var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath!;
         var packagesPropsPath = policy.BaseFile(loadedPath)
             ?? throw MissingPackagesProps(workspaceId);
-        var exemptFile = CentralPackagePolicy.SelfEnabledFile(
-            MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath));
+        // With no central project the nearest file is only read, then refused unless it enables the policy.
+        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+        var exemptFile = policy.AnyCentral ? CentralPackagePolicy.SelfEnabledFile(nearest) : nearest;
         await CentralPackagePolicy.RequireMayOpenAsync(
             _validatePath, workspaceId, packagesPropsPath, exemptFile, ct).ConfigureAwait(false);
 

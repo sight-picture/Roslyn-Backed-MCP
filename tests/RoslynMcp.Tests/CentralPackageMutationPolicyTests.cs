@@ -374,6 +374,20 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
+    // Breaks when a workspace with no central project stops getting the established refusal.
+    [TestMethod]
+    public async Task AddCentralVersion_Non_Central_Props_Above_The_Root_Keeps_The_Not_Enabled_Refusal()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [("Directory.Packages.props", Props(string.Empty)), ("repo/App/App.csproj", Project())]);
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ServiceBoundTo(fixture, "repo")
+            .PreviewAddCentralPackageVersionAsync(fixture.Id, new AddCentralPackageVersionDto("Some.Package", "1.0.0"), CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "Central package management is not enabled");
+    }
+
     // Breaks when remove diffs a declaring file above the root that never got a token from the raw read.
     [TestMethod]
     public async Task RemoveCentralVersion_Declaration_Above_The_Root_Without_Its_Own_Policy_Is_Not_Edited()
