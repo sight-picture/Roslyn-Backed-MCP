@@ -98,21 +98,27 @@ internal sealed class ChangeSignatureStructConstruction
             SyntaxFactory.ParseTypeName(containingType + "." + _markerName))))
         : updated;
 
-    internal TypeDeclarationSyntax RewritePrimary(TypeDeclarationSyntax declaration, ParameterListSyntax original, ParameterListSyntax updated, string declarationTag)
+    internal TypeDeclarationSyntax RewritePrimary(TypeDeclarationSyntax declaration, ParameterListSyntax original,
+        ParameterListSyntax updated, string declarationTag, Func<TypeSyntax, bool> isValueType)
     {
         var methodAttributes = declaration.AttributeLists.Where(list => list.Target?.Identifier.IsKind(SyntaxKind.MethodKeyword) == true).ToArray();
-        if (_record && !_removingLast) return KeepPositionalList(declaration, updated, methodAttributes);
+        if (_record && !_removingLast) return KeepPositionalList(declaration, updated, methodAttributes, isValueType);
+        // The type's documentation is leading trivia of its first attribute list, which may be one that moves.
+        var documentation = declaration.GetLeadingTrivia();
+        var movingLists = methodAttributes.Select(list => list == declaration.AttributeLists[0]
+            ? list.WithLeadingTrivia() : list).ToArray();
         var constructor = SyntaxFactory.ConstructorDeclaration(declaration.Identifier.WithoutTrivia()
                 .WithoutAnnotations(ChangeSignatureAddRemovePreviewBuilder.DiagnosticTag))
             .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space)))
             .WithParameterList(_removingLast ? Parameters(updated) : original).WithBody(SyntaxFactory.Block())
-            .WithAttributeLists(SyntaxFactory.List(methodAttributes.Select(list => list.WithTarget(null)
+            .WithAttributeLists(SyntaxFactory.List(movingLists.Select(list => list.WithTarget(null)
                 .WithOpenBracketToken(list.OpenBracketToken.WithTrailingTrivia(
                     list.OpenBracketToken.TrailingTrivia.AddRange(list.Target!.DescendantTrivia()))))))
             .WithAdditionalAnnotations(declaration.GetAnnotations(declarationTag));
         return EnsureBraces(declaration).WithParameterList(null).WithoutAnnotations(declarationTag)
             .WithAttributeLists(SyntaxFactory.List(declaration.AttributeLists.Except(methodAttributes)))
-            .WithMembers(declaration.Members.Insert(0, constructor));
+            .WithMembers(declaration.Members.Insert(0, constructor))
+            .WithLeadingTrivia(documentation);
     }
 
     /// <summary>
@@ -120,10 +126,18 @@ internal sealed class ChangeSignatureStructConstruction
     /// The added parameterless constructor becomes the runtime-zero path into it.
     /// </summary>
     private static TypeDeclarationSyntax KeepPositionalList(
-        TypeDeclarationSyntax declaration, ParameterListSyntax updated, AttributeListSyntax[] methodAttributes)
+        TypeDeclarationSyntax declaration, ParameterListSyntax updated, AttributeListSyntax[] methodAttributes,
+        Func<TypeSyntax, bool> isValueType)
     {
-        var arguments = updated.Parameters.Select(parameter => SyntaxFactory.Argument(
-            SyntaxFactory.DefaultExpression(parameter.Type!.WithoutTrivia())));
+        // `default!` keeps a reference or unconstrained type from adding a nullability warning.
+        var arguments = updated.Parameters.Select(parameter =>
+        {
+            var type = parameter.Type!.WithoutTrivia();
+            ExpressionSyntax value = SyntaxFactory.DefaultExpression(type);
+            if (type is not NullableTypeSyntax && !isValueType(type))
+                value = SyntaxFactory.PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value);
+            return SyntaxFactory.Argument(value);
+        });
         // Call contracts are duplicated, so the copy sheds its annotations. Runtime attributes move, so they keep theirs.
         var constructor = ChangeSignatureAddRemovePreviewBuilder.PrepareGeneratedConstructor(
             SyntaxFactory.ConstructorDeclaration(declaration.Identifier)

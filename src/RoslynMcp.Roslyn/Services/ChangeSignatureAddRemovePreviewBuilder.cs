@@ -644,7 +644,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                         TypeDeclarationSyntax { ParameterList: { } primaryList } declaration
                             when constructionOwners.TryGetValue(document.Id, out var owners)
                                 && owners.Values.SingleOrDefault(plan => original.HasAnnotation(plan.Annotation)) is { } plan
-                            => plan.RewritePrimary(declaration, primaryList, updateDeclaration(primaryList), DeclarationTag),
+                            => plan.RewritePrimary(declaration, primaryList, updateDeclaration(primaryList), DeclarationTag,
+                                type => model.GetSpeculativeTypeInfo(((TypeDeclarationSyntax)original).ParameterList!.SpanStart,
+                                    type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type?.IsValueType == true),
                         TypeDeclarationSyntax { ParameterList: { } primaryList } declaration => declaration.WithParameterList(updateDeclaration(primaryList)),
                         _ => rewritten,
                     };
@@ -1500,7 +1502,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
     private static string TargetIdentity(IMethodSymbol method, Dictionary<string, string> originals, Func<IMethodSymbol, string> getSymbolIdentity)
     {
         var canonical = CanonicalDefinition(method);
-        foreach (var reference in canonical.DeclaringSyntaxReferences)
+        // A synthesized member reports the type declaration, whose tag belongs to the primary constructor.
+        foreach (var reference in canonical.IsImplicitlyDeclared ? [] : canonical.DeclaringSyntaxReferences)
         {
             var annotation = reference.GetSyntax().GetAnnotations(DeclarationTag).FirstOrDefault();
             if (annotation?.Data is { } key) return key;

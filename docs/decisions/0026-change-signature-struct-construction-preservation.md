@@ -20,6 +20,17 @@ For migration, inspect the generated marker constructor in the preview instead o
 
 `change_signature_preview` accepts add and remove on positional records.
 
-A record struct gaining its first parameter keeps the positional list on the type, because the list synthesizes the properties. An added `public R() : this(default(T), ...)` is the runtime-zero path; runtime `method:` attributes move to it, and compiler/analyzer call contracts stay on both constructors. Removing the last parameter uses the marker constructor above.
+A record struct gaining its first parameter keeps the positional list on the type, because the list synthesizes the properties. An added `public R() : this(default(T), ...)` (`default(T)!` unless `T` is a value type or nullable) is the runtime-zero path; runtime `method:` attributes move to it, and compiler/analyzer call contracts stay on both constructors. Removing the last parameter uses the marker constructor above.
 
-The preview is refused, not repaired, when the edit would break or redirect a use of a synthesized member: a positional property read (including `with` and property patterns), `Deconstruct` in a deconstruction or positional pattern, or a derived record whose own positional property the added name would stop being synthesized. Rewriting those uses would change what the caller reads or assigns. Warnings state what the accepted edit changes; consumers outside the loaded solution are not checked.
+The preview is refused, not repaired, when the edit would break or redirect a use of a synthesized member: 
+
+- a positional property read (including `with` and property patterns);
+- `Deconstruct` in a deconstruction or positional pattern;
+- a derived record that would start or stop synthesizing its own positional property;
+- an interface member, in the record or a derived one, that another member would implement;
+- a `Length`/`Count` property that an index or list pattern would pick up;
+- a dynamic access to a removed property's name or to `Deconstruct`. The receiver's runtime type is unknown, so an unrelated dynamic access of that name is refused too.
+
+Rewriting those uses would change what the caller reads or assigns. Warnings state what the accepted edit changes. Reflection-based access and consumers outside the loaded solution are not checked.
+
+Documentation on a struct stays on the type when a `method:` attribute list moves to a generated constructor.

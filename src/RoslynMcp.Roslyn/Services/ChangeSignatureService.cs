@@ -131,30 +131,76 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         .Any(property => property.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ParameterSyntax));
 
     /// <summary>
-    /// A derived record that synthesizes its own positional property of the added name would inherit the
-    /// new base property instead, and silently drop the value its constructor receives for it.
+    /// The edit changes which properties a record synthesizes. That can hand a member to another one without
+    /// any diagnostic, in the record or in a record derived from it: a derived record starts or stops
+    /// synthesizing its own property (and so reports a different value), or an interface member moves between
+    /// that property and another implementation. Both are refused.
     /// </summary>
-    private static async Task RefuseHiddenDerivedPropertyAsync(
-        Solution solution, INamedTypeSymbol record, string name, CancellationToken ct)
+    private static async Task RefuseSynthesizedMemberShiftAsync(
+        Solution original, Solution candidate, INamedTypeSymbol record, CancellationToken ct)
     {
-        if (record.TypeKind != TypeKind.Class) return;
-        var derived = await SymbolFinder.FindDerivedClassesAsync(record, solution, transitive: true, cancellationToken: ct)
-            .ConfigureAwait(false);
-        if (derived.FirstOrDefault(type => SynthesizesProperty(type, name)) is { } hidden)
-            throw new PublicInvalidOperationException(
-                $"Adding '{name}' to record '{record.Name}' would stop the derived record's positional property " +
-                $"'{hidden.Name}.{name}' from being synthesized and discard the value passed for it. Rename the new parameter.");
+        var derived = record.TypeKind == TypeKind.Class
+            ? await SymbolFinder.FindDerivedClassesAsync(record, original, transitive: true, cancellationToken: ct).ConfigureAwait(false)
+            : [];
+        foreach (var type in derived.Where(type => type.DeclaringSyntaxReferences.Length > 0).Prepend(record))
+        {
+            var updated = await FindInCandidateAsync(original, candidate, type, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(type, record))
+            {
+                var before = SynthesizedProperties(type);
+                var after = SynthesizedProperties(updated);
+                if (before.Except(after).FirstOrDefault() is { } lost)
+                    throw new PublicInvalidOperationException(
+                        $"The requested signature change would stop the derived record's positional property '{type.Name}.{lost}' " +
+                        "from being synthesized and discard the value passed for it. Rename the parameter first.");
+                if (after.Except(before).FirstOrDefault() is { } gained)
+                    throw new PublicInvalidOperationException(
+                        $"The requested signature change would make the derived record synthesize '{type.Name}.{gained}', which " +
+                        "holds the value its own constructor receives instead of the base record's. Rename or remove that " +
+                        "derived parameter first.");
+            }
+
+            var implementations = InterfaceImplementations(updated);
+            foreach (var (member, implementation) in InterfaceImplementations(type))
+            {
+                if (implementations.GetValueOrDefault(member) == implementation) continue;
+                throw new PublicInvalidOperationException(
+                    $"The requested signature change would change which member of '{type.Name}' implements '{member[(member.IndexOf('|') + 1)..]}', " +
+                    "so callers through the interface would silently get another member.");
+            }
+        }
+    }
+
+    private static HashSet<string> SynthesizedProperties(INamedTypeSymbol record) => record.GetMembers()
+        .OfType<IPropertySymbol>().Select(property => property.Name)
+        .Where(name => SynthesizesProperty(record, name)).ToHashSet(StringComparer.Ordinal);
+
+    private static Dictionary<string, string?> InterfaceImplementations(INamedTypeSymbol type) => type.AllInterfaces
+        .SelectMany(contract => contract.GetMembers())
+        .Where(member => member is IPropertySymbol or IMethodSymbol { AssociatedSymbol: null } or IEventSymbol)
+        .ToDictionary(
+            // The display string separates overloads by arity and parameters; the assembly separates equal names.
+            member => member.ContainingAssembly.Identity + "|" + member.ToDisplayString(),
+            member => type.FindImplementationForInterfaceMember(member) is { } implementation
+                ? implementation.ContainingType.ToDisplayString() + "." + implementation.Name : null,
+            StringComparer.Ordinal);
+
+    private static async Task<INamedTypeSymbol> FindInCandidateAsync(
+        Solution original, Solution candidate, INamedTypeSymbol type, CancellationToken ct)
+    {
+        var projectId = original.GetDocument(type.DeclaringSyntaxReferences[0].SyntaxTree)!.Project.Id;
+        var compilation = await candidate.GetProject(projectId)!.GetCompilationAsync(ct).ConfigureAwait(false);
+        return SymbolFinder.FindSimilarSymbols(type, compilation!, ct).Single();
     }
 
     private const string RecordShapeWarning =
-        "The record's Deconstruct signature changes, and consumers outside the loaded solution are not checked.";
+        "The record's Deconstruct signature changes. Reflection-based access and consumers outside the loaded " +
+        "solution are not checked.";
 
     private static async Task<IReadOnlyList<string>> RecordAddWarningsAsync(
         Solution original, Solution candidate, INamedTypeSymbol record, string name, CancellationToken ct)
     {
-        var projectId = original.GetDocument(record.DeclaringSyntaxReferences[0].SyntaxTree)!.Project.Id;
-        var compilation = await candidate.GetProject(projectId)!.GetCompilationAsync(ct).ConfigureAwait(false);
-        var updated = SymbolFinder.FindSimilarSymbols(record, compilation!, ct).Single();
+        var updated = await FindInCandidateAsync(original, candidate, record, ct).ConfigureAwait(false);
         var property = SynthesizesProperty(updated, name)
             ? $"The positional property '{name}' is added, so equality, hash code and ToString change."
             : $"No positional property is synthesized because a member '{name}' already exists: the value passed " +
@@ -215,12 +261,6 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             : $"{request.ParameterType} {request.Name} = {request.DefaultValue}";
         var argText = request.DefaultValue ?? "default";
 
-        var record = PositionalRecord(method);
-        // Members are named without the verbatim prefix.
-        var memberName = SyntaxFactory.ParseToken(request.Name!).ValueText;
-        if (record is not null)
-            await RefuseHiddenDerivedPropertyAsync(solution, record, memberName, ct).ConfigureAwait(false);
-
         var (accumulator, changes, callsiteUpdates, warnings) = await ApplyAddRemoveAsync(
             solution, method,
             updateDeclaration: (existingList) =>
@@ -231,8 +271,13 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             updateCallsite: (context, args) => context.Add(args, insertPosition, request.Name!, argText),
             ct).ConfigureAwait(false);
 
-        if (record is not null)
-            warnings.AddRange(await RecordAddWarningsAsync(solution, accumulator, record, memberName, ct).ConfigureAwait(false));
+        if (PositionalRecord(method) is { } record)
+        {
+            await RefuseSynthesizedMemberShiftAsync(solution, accumulator, record, ct).ConfigureAwait(false);
+            // Members are named without the verbatim prefix.
+            warnings.AddRange(await RecordAddWarningsAsync(solution, accumulator, record,
+                SyntaxFactory.ParseToken(request.Name!).ValueText, ct).ConfigureAwait(false));
+        }
 
         return BuildPreviewDto(workspaceId, accumulator, changes, callsiteUpdates, warnings,
             $"Add parameter '{request.Name}: {request.ParameterType}' at position {insertPosition} of {method.ToDisplayString()}");
@@ -254,7 +299,10 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             ct).ConfigureAwait(false);
 
         if (PositionalRecord(method) is { } record)
+        {
+            await RefuseSynthesizedMemberShiftAsync(solution, accumulator, record, ct).ConfigureAwait(false);
             warnings.AddRange(RecordRemoveWarnings(record, method.Parameters[index].Name));
+        }
 
         return BuildPreviewDto(workspaceId, accumulator, changes, callsiteUpdates, warnings,
             $"Remove parameter '{method.Parameters[index].Name}' (position {index}) from {method.ToDisplayString()}");

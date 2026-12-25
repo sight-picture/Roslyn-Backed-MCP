@@ -1,3 +1,5 @@
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
@@ -21,12 +23,13 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
         var derived = kind == "record";
         var source = "namespace SampleLib;\n"
             + $"public {kind} Target(int First, int Second);\n"
-            + (derived ? "public record Derived() : Target(1, 6);\n" : "")
+            + (derived ? "public record Derived() : Target(1, 6), IShape; public interface IShape { void M() { } void M<T>() { } int Explicit => 1; }\n" : "")
             + "public static class SignatureProof { private static string trace = \"\"; "
             + "public static int Trace(int x) { trace += x; return x; } "
             + "public static string Run() { var a = new Target(Trace(1), Trace(2)); Target b = new(Trace(3), Trace(4)); "
             + "var c = new Target(Second: Trace(5), First: Trace(6)); var d = c with { Second = 8 }; "
             + "var e = new Target(a.First, Trace(9)); "
+            + "if (a == b || !a.Equals(a) || a != a || a.GetHashCode() != a.GetHashCode() || a.ToString()!.Length == 0) return \"synthesized\"; "
             + "return trace + \"|\" + a.Second + b.Second + c.Second + d.Second + e.Second"
             + (derived ? " + new Derived().Second" : "") + "; } }";
         var request = op == "add"
@@ -165,6 +168,105 @@ public sealed class ChangeSignatureRecordsTests : ChangeSignatureTestBase
         var warnings = string.Join("\n", preview.Warnings ?? []);
         StringAssert.Contains(warnings, expected);
         StringAssert.Contains(warnings, "Deconstruct");
+    }
+
+    /// <summary>
+    /// Guards edits that compile cleanly but hand a use of the changed property set to another member:
+    /// an interface implementation, a derived record, a late-bound read, or a Length-based index.
+    /// </summary>
+    [TestMethod]
+    [DataRow("public record Target(int Id, int K) : IHas;|public interface IHas { int Id => -1; }", "remove", "Id",
+        "IHas.Id'")]
+    [DataRow("public record Target(int K) : IHas;|public interface IHas { int Id => -1; }", "add", "Id",
+        "IHas.Id'")]
+    [DataRow("public record struct Target(int Id, int K) : IHas;|public interface IHas { int Id => -1; }", "remove", "Id",
+        "IHas.Id'")]
+    [DataRow("public record Target(int K);|public record Derived(int Id) : Target(0), IHas; public interface IHas { int Id => -1; }",
+        "add", "Id", "'Derived.Id'")]
+    [DataRow("public record Target(int Id, int K);|public record Derived(int Id) : Target(Id * 2, 0);", "remove", "Id",
+        "'Derived.Id'")]
+    [DataRow("public record Target(int Id, int K);|public record Derived(int Id) : Target(0, 0);", "remove", "Id",
+        "'Derived.Id'")]
+    [DataRow("public record Target(int Id, int K);|public static class Reader { public static object Read() { dynamic d = new Target(1, 2); return d.Id; } }",
+        "remove", "Id", "dynamic")]
+    [DataRow("public record Target(int Id, int K);|public static class Reader { public static object? Read() { dynamic? d = new Target(1, 2); return d?.Id; } }",
+        "remove", "Id", "dynamic")]
+    [DataRow("public record Target(int Count) { public int this[int i] => i; }|public static class Reader { public static int Read() => new Target(3)[^1]; }",
+        "add", "Length", "Length/Count")]
+    [DataRow("public record Target(int Count) { public int this[int i] => i; }|public static class Reader { public static bool Read() => new Target(3) is [.., 2]; }",
+        "add", "Length", "Length/Count")]
+    [DataRow("public record Target(int A) { public int N() => Outer.Count; } }|",
+        "add", "Count", "reference to 'Count'")]
+    public async Task ChangeSignaturePreview_RecordSilentTakeover_IsRefused(
+        string declarations, string op, string name, string consequence)
+    {
+        var lines = declarations.Split('|');
+        var source = "namespace SampleLib;\n" + lines[0] + "\n" + lines[1];
+        if (name == "Count")
+            source = "namespace SampleLib;\npublic static class Outer { public static int Count => 3; "
+                + "public record Target(int A) { public int N() => Count; } }";
+        var request = op == "add"
+            ? new ChangeSignatureRequest("add", Name: name, ParameterType: "int", DefaultValue: "0")
+            : new ChangeSignatureRequest("remove", Name: name);
+
+        var message = await RefusalAsync(source, request);
+
+        StringAssert.Contains(message, consequence);
+        if (op == "add")
+            Assert.IsFalse(message.Contains("removes or replaces", StringComparison.Ordinal), message);
+    }
+
+    /// <summary>Guards the generated zero constructor against adding a nullability warning of its own.</summary>
+    [TestMethod]
+    [DataRow("", "string", "\"z\"")]
+    [DataRow("<T>", "T", "default!")]
+    public async Task ChangeSignaturePreview_RecordStructAddToZero_ReferenceTypeAddsNoWarning(
+        string typeParameters, string type, string value)
+    {
+        var source = "namespace SampleLib;\n#nullable enable\npublic record struct Target" + typeParameters + "();";
+
+        var (preview, _) = await PreviewTextAsync(source, 3,
+            new ChangeSignatureRequest("add", Name: "Value", ParameterType: type, DefaultValue: value));
+
+        var warnings = string.Join("\n", preview.Warnings ?? []);
+        Assert.IsFalse(warnings.Contains("CS8", StringComparison.Ordinal), warnings);
+    }
+
+    /// <summary>Guards a type's XML documentation against moving to a generated constructor.</summary>
+    [TestMethod]
+    [DataRow("record struct", "int A", "remove")]
+    [DataRow("struct", "int A", "remove")]
+    [DataRow("record struct", "", "add")]
+    [DataRow("struct", "", "add")]
+    public async Task ChangeSignaturePreview_PrimaryStructRewrite_KeepsDocumentationOnType(
+        string kind, string parameters, string op)
+    {
+        var source = "namespace SampleLib;\n/// <summary>KEEPDOC</summary>\n[method: System.Obsolete(\"c\")]\n"
+            + $"public {kind} Target({parameters}) {{ }}";
+        var request = op == "add"
+            ? new ChangeSignatureRequest("add", Name: "A", ParameterType: "int", DefaultValue: "0")
+            : new ChangeSignatureRequest("remove", Name: "A");
+
+        var (_, text) = await PreviewTextAsync(source, 4, request);
+
+        var type = CSharpSyntaxTree.ParseText(text).GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Single(declaration => declaration.Identifier.ValueText == "Target");
+        StringAssert.Contains(type.GetLeadingTrivia().ToFullString(), "KEEPDOC", text);
+        Assert.AreEqual(1, text.Split("KEEPDOC", StringSplitOptions.None).Length - 1, text);
+    }
+
+    private async Task<(RefactoringPreviewDto Preview, string Text)> PreviewTextAsync(
+        string source, int line, ChangeSignatureRequest request)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        var path = workspace.GetPath("SampleLib", "SignatureProof.cs");
+        await File.WriteAllTextAsync(path, source);
+        await workspace.LoadAsync(CancellationToken.None);
+        var preview = await ChangeSignature.PreviewChangeSignatureAsync(workspace.WorkspaceId,
+            SymbolLocator.BySource(path, line, Column(source, line, "Target")), request, CancellationToken.None);
+        var document = Services.PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution.Projects
+            .Single(p => p.Name == "SampleLib").Documents.Single(d => d.FilePath == path);
+        return (preview, (await document.GetTextAsync()).ToString());
     }
 
     private static int Column(string source, int line, string text) =>
