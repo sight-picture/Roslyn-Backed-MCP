@@ -5,8 +5,8 @@ namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
 /// Finds MSBuild files that still carry a <c>PackageReference</c> to a package whose central
-/// <c>PackageVersion</c> entry is about to be removed from <c>Directory.Packages.props</c>.
-/// The scan is rooted at the props file's directory, so it sees projects outside the loaded
+/// <c>PackageVersion</c> entry is about to be removed.
+/// The scan is rooted at the directory of the anchor file the caller passes, so it sees projects outside the loaded
 /// workspace (for example a test project that is not part of the solution) — the files whose
 /// reference would otherwise break with NU1010 once the central version disappears.
 /// </summary>
@@ -37,16 +37,16 @@ internal static class CentralPackageConsumerScanner
     };
 
     /// <summary>
-    /// Returns the full paths (sorted) of files under the directory of <paramref name="packagesPropsPath"/>
+    /// Returns the full paths (sorted) of files under the directory of <paramref name="anchorFilePath"/>
     /// that contain a <c>PackageReference</c> whose <c>Include</c> equals <paramref name="packageId"/>
     /// (case-insensitive), excluding <paramref name="excludedFilePaths"/>.
     /// </summary>
     public static IReadOnlyList<string> FindConsumers(
-        string packagesPropsPath,
+        string anchorFilePath,
         string packageId,
         IEnumerable<string?>? excludedFilePaths = null)
     {
-        var root = Path.GetDirectoryName(Path.GetFullPath(packagesPropsPath));
+        var root = Path.GetDirectoryName(Path.GetFullPath(anchorFilePath));
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
         {
             return [];
@@ -60,8 +60,6 @@ internal static class CentralPackageConsumerScanner
                 excluded.Add(Path.GetFullPath(path));
             }
         }
-
-        excluded.Add(Path.GetFullPath(packagesPropsPath));
 
         var consumers = new List<string>();
         foreach (var file in EnumerateCandidateFiles(root))
