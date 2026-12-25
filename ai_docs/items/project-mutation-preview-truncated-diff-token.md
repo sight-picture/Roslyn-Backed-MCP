@@ -8,7 +8,7 @@
 
 ## Acceptance
 
-- A project-mutation preview issues no token when its diff cannot show every write.
+- [ ] A truncated project-mutation preview is refused at apply unless `force: true` (operator decision 2026-12-25); a test that fails on current code covers it.
 
 ## Evidence
 

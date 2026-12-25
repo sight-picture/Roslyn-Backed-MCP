@@ -76,7 +76,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, undo, previewStore);
 
         var thrown = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, ct: cts.Token));
+            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, force: false, ct: cts.Token));
 
         Assert.AreSame(originalCancellation, thrown,
             "The ORIGINAL cancellation must surface, not a wrapped/replacement exception.");
@@ -113,7 +113,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, undo, previewStore, loggerFactory: loggerFactory);
 
         var thrown = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, ct: cts.Token));
+            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, force: false, ct: cts.Token));
 
         Assert.AreSame(originalCancellation, thrown,
             "A failing best-effort revert must not mask the original cancellation.");
@@ -146,7 +146,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, undo, previewStore, refactoring);
 
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, ct: cts.Token));
+            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, force: false, ct: cts.Token));
 
         Assert.AreEqual(0, refactoring.ApplyCalls, "Apply must not run when the baseline is cancelled.");
         Assert.AreEqual(0, undo.RevertCalls,
@@ -178,7 +178,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, undo, previewStore, refactoring);
 
         var thrown = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, ct: cts.Token));
+            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, force: false, ct: cts.Token));
 
         Assert.AreEqual(cts.Token, thrown.CancellationToken,
             "The thrown exception must carry the caller's own token.");
@@ -215,7 +215,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, undo, previewStore);
 
         var thrown = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, ct: cts.Token));
+            service.ApplyWithVerifyAsync(previewToken: "tok", rollbackOnError: true, force: false, ct: cts.Token));
 
         Assert.AreEqual(cts.Token, thrown.CancellationToken,
             "The thrown exception must carry the caller's own token.");
@@ -238,7 +238,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count, "Both pre- and post-apply legs must run.");
@@ -255,7 +255,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count);
@@ -273,7 +273,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count);
@@ -290,7 +290,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count);
@@ -307,7 +307,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count);
@@ -324,7 +324,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         Assert.IsInstanceOfType<ApplyVerifyOutcome.Applied>(outcome);
         Assert.AreEqual(2, compile.RecordedFilters.Count);
@@ -361,7 +361,7 @@ public sealed class ApplyWithVerifyCancellationAndScopeTests
         var service = CreateService(compile, new FakeUndo(), previewStore);
 
         var outcome = await service.ApplyWithVerifyAsync(
-            previewToken: "tok", rollbackOnError: true, ct: CancellationToken.None);
+            previewToken: "tok", rollbackOnError: true, force: false, ct: CancellationToken.None);
 
         var rolledBack = outcome as ApplyVerifyOutcome.RolledBack;
         Assert.IsNotNull(rolledBack,

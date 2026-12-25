@@ -24,13 +24,15 @@ public interface IFileWatcherService : IDisposable
     void Watch(string workspaceId, string workspacePath);
 
     /// <summary>
-    /// Records the content of the watched files of a watched workspace. Call it after
-    /// <see cref="Watch"/> and before reading disk for a load. After a watcher buffer overflow only
-    /// content that differs from this record marks the workspace stale. The first record applies at
-    /// once; a later one replaces it when <see cref="ClearStaleIfNoExternalEditSince"/> succeeds.
-    /// An unknown workspace is ignored.
+    /// Records the state of the watched files of a watched workspace for the load that follows. Call it
+    /// after <see cref="Watch"/> and before reading disk for a load. Changes marked before this call
+    /// are covered by that load; <see cref="ClearStaleIfLoadInputsUnchanged"/> compares later marks
+    /// with this record. After a watcher buffer overflow only content that differs from the record
+    /// marks the workspace stale. The first record applies at once; a later one replaces it when the
+    /// clear succeeds.
     /// </summary>
-    void CaptureBaseline(string workspaceId);
+    /// <returns>The generation of this record, to pass to the clear; 0 for an unknown workspace.</returns>
+    long CaptureBaseline(string workspaceId, CancellationToken ct);
 
     /// <summary>Stop watching a workspace.</summary>
     void Unwatch(string workspaceId);
@@ -72,31 +74,27 @@ public interface IFileWatcherService : IDisposable
     /// Programmatically marks the workspace as stale with the given reason. Used by the server
     /// to distinguish its own apply/restore writes from genuinely external edits. Semantics
     /// are <em>last-writer-wins</em> within a single stale window: each call overwrites the
-    /// prior reason until <see cref="ClearStaleIfNoExternalEditSince"/> resets the slate.
+    /// prior reason until <see cref="ClearStaleIfLoadInputsUnchanged"/> resets the slate.
     /// </summary>
     void MarkStale(string workspaceId, string reason);
 
     /// <summary>
-    /// Clears the stale flag unless watcher coverage is lost (events may have been dropped) or a
-    /// <see cref="StaleReasons.ExternalEdit"/> mark records a change observed at or after
-    /// <paramref name="sinceUtc"/>. A reload passes the UTC instant it captured
-    /// BEFORE it started reading disk: an edit made at or after that instant may postdate the bytes
-    /// the load read, so the workspace must stay stale. A change whose write finished earlier (the
-    /// edit the reload was invoked to absorb, a duplicate watcher event for it, or the delayed echo
-    /// of the server's own write) is already covered by the load and is cleared.
+    /// Clears the stale flag when the load that started at <paramref name="generation"/> read
+    /// everything marked since: watcher coverage is intact, no newer record was taken, and every file
+    /// named by an <see cref="StaleReasons.ExternalEdit"/> mark since the record still matches it
+    /// (content and file-system stamps; a path that was absent is still absent with its directory
+    /// unchanged). A duplicate or delayed event for a write the load already read therefore clears.
     /// </summary>
     /// <remarks>
-    /// The "observed" instant of a content event (changed/created) is the file's last-write time;
-    /// of a delete or rename, or of an explicit <see cref="MarkStale"/>, the instant the mark was
-    /// recorded. Ties survive (<c>&gt;=</c>), and a file whose time cannot be read counts as newly
-    /// observed, so every ambiguity resolves to "stay stale". <see cref="StaleReasons.Apply"/> and
-    /// <see cref="StaleReasons.Restore"/> marks never keep the workspace stale here: the server's
-    /// own writes are on disk before a reload starts. Returns <see langword="true"/> when the flag
-    /// was cleared; <see langword="false"/> when coverage is lost or a newer external edit intervened (nothing changes:
-    /// flag, reason and pending <see cref="WaitForStaleAsync"/> waiters are left exactly as they were)
-    /// or the workspace is unknown.
+    /// No time is compared with a clock. An <see cref="StaleReasons.ExternalEdit"/> mark that names no
+    /// file (<see cref="MarkStale"/>) keeps the workspace stale until the next record.
+    /// <see cref="StaleReasons.Apply"/> and <see cref="StaleReasons.Restore"/> marks never keep the
+    /// workspace stale here: the server's own writes are on disk before a reload starts. Returns
+    /// <see langword="true"/> when the flag was cleared; <see langword="false"/> when it was kept
+    /// (nothing changes: flag, reason and pending <see cref="WaitForStaleAsync"/> waiters are left
+    /// exactly as they were) or the workspace is unknown.
     /// </remarks>
-    bool ClearStaleIfNoExternalEditSince(string workspaceId, DateTime sinceUtc);
+    bool ClearStaleIfLoadInputsUnchanged(string workspaceId, long generation);
 }
 
 /// <summary>

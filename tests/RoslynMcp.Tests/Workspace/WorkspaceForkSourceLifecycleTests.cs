@@ -470,7 +470,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
         }
 
         internal Task<WorkspaceForkApplyResultDto> Start() => Provider.GetRequiredService<IWorkspaceForkApplyService>()
-            .ApplyAsync(SourceId, Token, "keep", false, null, "lifecycle", Caller.Token);
+            .ApplyAsync(SourceId, Token, "keep", false, null, "lifecycle", force: false, Caller.Token);
 
         internal async Task ReapAsync(Task operation)
         {
@@ -506,10 +506,10 @@ public sealed class WorkspaceForkSourceLifecycleTests
         }
     }
 
-    private sealed class ObservedWatcher : IFileWatcherService
+    private sealed class ObservedWatcher() : DelegatingFileWatcher(new FileWatcherService(NullLogger<FileWatcherService>.Instance))
     {
-        private readonly FileWatcherService _inner = new(NullLogger<FileWatcherService>.Instance);
-        public event Action<string>? WorkspaceRootMissing;
+        // Only the test raises root loss; the real watcher's own signal stays unsubscribed.
+        public override event Action<string>? WorkspaceRootMissing;
         internal void RaiseMissing(string id) => WorkspaceRootMissing?.Invoke(id);
         internal bool PauseUnwatch { get; set; }
         internal bool ThrowOnUnwatch { get; set; }
@@ -517,23 +517,16 @@ public sealed class WorkspaceForkSourceLifecycleTests
         internal ManualResetEventSlim ReleaseUnwatch { get; } = new(false);
         internal int DisposeCount;
         internal int UnwatchCalls;
-        public void Watch(string id, string path) => _inner.Watch(id, path);
-        public void CaptureBaseline(string id) => _inner.CaptureBaseline(id);
-        public void Unwatch(string id)
+        public override void Unwatch(string id)
         {
             Interlocked.Increment(ref UnwatchCalls);
             UnwatchEntered.TrySetResult();
             if (PauseUnwatch) ReleaseUnwatch.Wait(TimeSpan.FromMinutes(2));
             Assert.AreEqual(0, DisposeCount, "An admitted removal must retain its watcher dependency.");
-            _inner.Unwatch(id);
+            base.Unwatch(id);
             if (ThrowOnUnwatch) throw new IOException("Unwatch failure.");
         }
-        public bool IsStale(string id) => _inner.IsStale(id);
-        public Task WaitForStaleAsync(string id, CancellationToken ct) => _inner.WaitForStaleAsync(id, ct);
-        public string? GetStaleReason(string id) => _inner.GetStaleReason(id);
-        public void MarkStale(string id, string reason) => _inner.MarkStale(id, reason);
-        public bool ClearStaleIfNoExternalEditSince(string id, DateTime sinceUtc) => _inner.ClearStaleIfNoExternalEditSince(id, sinceUtc);
-        public void Dispose() { Interlocked.Increment(ref DisposeCount); _inner.Dispose(); }
+        public override void Dispose() { Interlocked.Increment(ref DisposeCount); base.Dispose(); }
     }
 
     private sealed class ObservedGate(WorkspaceExecutionGate inner) : IWorkspaceExecutionGate, IDisposable

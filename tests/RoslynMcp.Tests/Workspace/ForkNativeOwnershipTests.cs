@@ -160,7 +160,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             var original = WorkspaceManager.GetCurrentSolution(source.WorkspaceId);
             var token = store.Store(source.WorkspaceId, original, original, WorkspaceManager.GetCurrentVersion(source.WorkspaceId),
                 "first retained fork", false, RoslynMcp.Core.Models.PreviewKind.Unspecified);
-            first = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "first", timeout.Token);
+            first = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "first", force: false, timeout.Token);
             Assert.IsTrue(first.Success);
             Assert.IsNotNull(first.ForkWorkspaceId);
             Assert.AreEqual(Path.Combine(sourceRoot, ".roslynmcp", "forks"), Path.GetDirectoryName(first.ForkPath));
@@ -192,12 +192,12 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             if (material is not ("valid" or "valid-long-root"))
             {
                 var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-                    service.ApplyAsync(first.ForkWorkspaceId, secondToken, "keep", false, null, "second", timeout.Token));
+                    service.ApplyAsync(first.ForkWorkspaceId, secondToken, "keep", false, null, "second", force: false, timeout.Token));
                 StringAssert.Contains(refusal.Message, "Recreate the fork");
             }
             else
             {
-                second = await service.ApplyAsync(first.ForkWorkspaceId, secondToken, "keep", false, null, "second", timeout.Token);
+                second = await service.ApplyAsync(first.ForkWorkspaceId, secondToken, "keep", false, null, "second", force: false, timeout.Token);
                 Assert.IsTrue(second.Success);
                 Assert.IsNotNull(second.ForkWorkspaceId);
                 Assert.AreEqual(Path.GetDirectoryName(first.ForkPath), Path.GetDirectoryName(second.ForkPath));
@@ -220,7 +220,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
                 var secondSolution = WorkspaceManager.GetCurrentSolution(second.ForkWorkspaceId);
                 var thirdToken = store.Store(second.ForkWorkspaceId, secondSolution, secondSolution, WorkspaceManager.GetCurrentVersion(second.ForkWorkspaceId),
                     "third generation", false, RoslynMcp.Core.Models.PreviewKind.Unspecified);
-                third = await service.ApplyAsync(second.ForkWorkspaceId, thirdToken, "keep", false, null, "third", timeout.Token);
+                third = await service.ApplyAsync(second.ForkWorkspaceId, thirdToken, "keep", false, null, "third", force: false, timeout.Token);
                 Assert.IsTrue(third.Success);
                 Assert.AreEqual(Path.GetDirectoryName(first.ForkPath), Path.GetDirectoryName(third.ForkPath));
                 Assert.AreEqual(second.ForkPath, ForkAdmissionMaterial.Find(Path.Combine(third.ForkPath, "Entry.csproj"))!.SourceRoot);
@@ -692,13 +692,13 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         {
             if (OperatingSystem.IsWindows())
             {
-                var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "first", timeout.Token));
+                var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "first", force: false, timeout.Token));
                 StringAssert.Contains(refusal.Message, "shorter authorized root");
                 Assert.IsFalse(Directory.Exists(Path.Combine(sourceRoot, ".roslynmcp")), "Refusal must precede even pool creation or expiry.");
             }
             else
             {
-                result = await service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "first", timeout.Token);
+                result = await service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "first", force: false, timeout.Token);
                 Assert.IsTrue(result.Success, "The Windows native cwd preflight must not restrict Unix forks.");
                 Assert.AreEqual(Path.Combine(sourceRoot, ".roslynmcp", "forks"), Path.GetDirectoryName(result.ForkPath));
             }
@@ -881,7 +881,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         RoslynMcp.Core.Models.WorkspaceForkApplyResultDto? result = null;
         try
         {
-            result = await service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "next", timeout.Token);
+            result = await service.ApplyAsync(loaded.WorkspaceId, token, "keep", false, null, "next", force: false, timeout.Token);
             Assert.IsTrue(result.Success);
             Assert.AreEqual(pool, Path.GetDirectoryName(result.ForkPath));
             Assert.AreEqual(inner, ForkAdmissionMaterial.Find(Path.Combine(result.ForkPath, "Entry.csproj"))!.SourceRoot);

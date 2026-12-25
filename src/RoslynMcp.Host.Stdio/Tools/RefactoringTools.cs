@@ -49,12 +49,13 @@ public static class RefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("Preview token from rename_preview.")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "rename_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "rename_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
@@ -84,12 +85,13 @@ public static class RefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("Preview token from organize_usings_preview.")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "organize_usings_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "organize_usings_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
@@ -119,12 +121,13 @@ public static class RefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("Preview token from format_document_preview.")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "format_document_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "format_document_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
@@ -158,12 +161,13 @@ public static class RefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("Preview token from code_fix_preview.")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "code_fix_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "code_fix_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
@@ -199,12 +203,13 @@ public static class RefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("Preview token from format_range_preview.")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "format_range_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "format_range_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
