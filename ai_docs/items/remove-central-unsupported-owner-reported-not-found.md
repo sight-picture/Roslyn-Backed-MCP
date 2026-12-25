@@ -1,10 +1,10 @@
 # remove-central-unsupported-owner-reported-not-found — Say why remove_central cannot edit a declared package version
 
-**row:** `remove-central-unsupported-owner-reported-not-found` · **pri:** `Low` · **size:** `S` · **verified:** `5a8f8bda0928a4113ad2ffcf011a1067f00583b8` · **deps:** `central-package-mutation-evaluated-owner`
+**row:** `remove-central-unsupported-owner-reported-not-found` · **pri:** `Low` · **size:** `S` · **verified:** `58d2b3fb59b85950f6c45a90c7a3eedbc4391436`
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:496` — `PreviewRemoveCentralPackageVersionAsync`.
+- `src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:573` — `PreviewRemoveCentralPackageVersionAsync`.
 
 ## Acceptance
 
@@ -13,4 +13,4 @@
 ## Evidence
 
 - Trigger -> harm: the id is declared, the preview says "central package version 'X' was not found"; the caller concludes it is not declared.
-- P2, reach L2, origin pre-existing, I5. Better text changes published messaging on a stable tool; no ruling covers it. Depends on PR 2462 (unmerged at filing).
+- P2, reach L2, origin pre-existing, I5. Better text changes published messaging on a stable tool; no ruling covers it. PR 2462 added guidance only when the nearest props declares the id (`ProjectMutationService.cs:564`); other declared ids still answer "not found".

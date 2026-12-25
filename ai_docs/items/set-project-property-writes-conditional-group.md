@@ -1,10 +1,10 @@
 # set-project-property-writes-conditional-group — Keep set_project_property out of conditional PropertyGroups
 
-**row:** `set-project-property-writes-conditional-group` · **pri:** `Medium` · **size:** `S` · **verified:** `5a8f8bda0928a4113ad2ffcf011a1067f00583b8`
+**row:** `set-project-property-writes-conditional-group` · **pri:** `Medium` · **size:** `S` · **verified:** `58d2b3fb59b85950f6c45a90c7a3eedbc4391436`
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:206` — `PreviewSetProjectPropertyAsync` takes the first `PropertyGroup`.
+- `src/RoslynMcp.Roslyn/Services/ProjectMutationService.cs:226` — `PreviewSetProjectPropertyAsync` takes the first `PropertyGroup`.
 
 ## Acceptance
 
@@ -13,4 +13,4 @@
 ## Evidence
 
 - Trigger -> harm: first PropertyGroup has `Condition="'$(Configuration)'=='Debug'"` -> the value is set for Debug only, or a conditioned value is overwritten; the preview reads as an unconditional set.
-- P2, reach L1, origin pre-existing, I5. Code reading on origin/main 5a8f8bda; not run. Stable tool: any new refusal or message follows release-policy.
+- P2, reach L1, origin pre-existing, I5. Code reading on origin/main 58d2b3fb; not run. Stable tool: any new refusal or message follows release-policy.
