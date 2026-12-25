@@ -1,7 +1,10 @@
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
+using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -314,6 +317,64 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
+    // Breaks when a declaration above the sanctioned root is opened, diffed or has its tree scanned.
+    [TestMethod]
+    public async Task RemoveCentralVersion_Owner_Above_The_Sanctioned_Root_Is_Not_Opened()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [("Directory.Build.props", Props(CpmOn + Versions(("Some.Package", "1.0.0")))), ("repo/App/App.csproj", Project())]);
+
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => ServiceBoundTo(fixture, "repo")
+            .PreviewRemoveCentralPackageVersionAsync(fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None));
+    }
+
+    // Breaks when add_central writes a relocated props file outside the sanctioned root.
+    [TestMethod]
+    public async Task AddCentralVersion_Relocated_Props_Outside_The_Sanctioned_Root_Are_Refused()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [("repo/Directory.Build.props", RelocateTo("../shared/X.props")), ("shared/X.props", Props(CpmOn)), ("repo/App/App.csproj", Project())]);
+
+        var refusal = await Assert.ThrowsExactlyAsync<ArgumentException>(() => ServiceBoundTo(fixture, "repo")
+            .PreviewAddCentralPackageVersionAsync(fixture.Id, new AddCentralPackageVersionDto("Some.Package", "1.0.0"), CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "sanctioned-root boundary");
+    }
+
+    // Breaks when migration edits a relocated props file outside the sanctioned root.
+    [TestMethod]
+    [DataRow("Old.Package")]
+    [DataRow("Unrelated.Package")]
+    public async Task MigratePackage_Relocated_Props_Outside_The_Sanctioned_Root_Are_Refused(string declaredId)
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [
+                ("repo/Directory.Build.props", RelocateTo("../shared/X.props")),
+                ("shared/X.props", Props(CpmOn + Versions((declaredId, "1.0.0")))),
+                ("repo/App/App.csproj", Project(references: "Old.Package")),
+            ]);
+        var orchestrator = new PackageMigrationOrchestrator(
+            WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"));
+
+        var refusal = await Assert.ThrowsExactlyAsync<ArgumentException>(() => orchestrator.PreviewMigratePackageAsync(
+            fixture.Id, "Old.Package", "New.Package", "2.5.0", CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "sanctioned-root boundary");
+    }
+
+    private static SanctionedPathValidator BoundaryAt(CpmTree fixture, string relativeRoot)
+    {
+        var options = new SecurityOptions { SanctionedRoots = [fixture.FullPath(relativeRoot)] };
+        return (_, path, ct) => ClientRootPathValidator.ValidatePathAgainstRootsAsync(null, path, ct, securityOptions: options);
+    }
+
+    private static ProjectMutationService ServiceBoundTo(CpmTree fixture, string relativeRoot) =>
+        new(WorkspaceManager, new ProjectMutationPreviewStore(), MsBuildEvaluationService,
+            BoundaryAt(fixture, relativeRoot), NullLogger<ProjectMutationService>.Instance);
+
     private static Task<RefactoringPreviewDto> RemoveAsync(CpmTree fixture, string packageId) =>
         ProjectMutationService.PreviewRemoveCentralPackageVersionAsync(
             fixture.Id, new RemoveCentralPackageVersionDto(packageId), CancellationToken.None);
@@ -395,6 +456,8 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
                 loadedFile is null ? solution : Path.Combine(root, loadedFile), CancellationToken.None);
             return new CpmTree(root, loaded.WorkspaceId);
         }
+
+        public string FullPath(string relative) => Path.Combine(_root, relative);
 
         public void Write(string relative, string content) => File.WriteAllText(Path.Combine(_root, relative), content);
 

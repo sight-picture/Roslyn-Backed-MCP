@@ -30,6 +30,7 @@ public sealed class ProjectMutationService : IProjectMutationService
     private readonly IWorkspaceManager _workspace;
     private readonly IProjectMutationPreviewStore _previewStore;
     private readonly IMsBuildEvaluationService _msbuildEvaluation;
+    private readonly SanctionedPathValidator _validatePath;
     private readonly ILogger<ProjectMutationService> _logger;
     private readonly IChangeTracker? _changeTracker;
     private readonly IUndoService? _undoService;
@@ -38,6 +39,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         IWorkspaceManager workspace,
         IProjectMutationPreviewStore previewStore,
         IMsBuildEvaluationService msbuildEvaluation,
+        SanctionedPathValidator validatePath,
         ILogger<ProjectMutationService> logger,
         IChangeTracker? changeTracker = null,
         IUndoService? undoService = null)
@@ -45,6 +47,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         _workspace = workspace;
         _previewStore = previewStore;
         _msbuildEvaluation = msbuildEvaluation;
+        _validatePath = validatePath;
         _logger = logger;
         _changeTracker = changeTracker;
         _undoService = undoService;
@@ -483,7 +486,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         }, $"Set project property '{request.PropertyName}' when {request.Condition}", ct);
     }
 
-    public Task<RefactoringPreviewDto> PreviewAddCentralPackageVersionAsync(string workspaceId, AddCentralPackageVersionDto request, CancellationToken ct)
+    public async Task<RefactoringPreviewDto> PreviewAddCentralPackageVersionAsync(string workspaceId, AddCentralPackageVersionDto request, CancellationToken ct)
     {
         var policy = CentralPackagePolicy.Evaluate(
             _workspace, workspaceId, CentralPackagePolicy.RoslynProjects(_workspace, workspaceId), ct);
@@ -500,10 +503,13 @@ public sealed class ProjectMutationService : IProjectMutationService
                 "Add the version to the file the target projects import.");
         }
 
-        var packagesPropsPath = policy.BaseFile(_workspace.GetStatus(workspaceId).LoadedPath)
+        var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath!;
+        var packagesPropsPath = policy.BaseFile(loadedPath)
             ?? throw MissingPackagesProps(workspaceId);
+        await CentralPackagePolicy.RequireMayOpenAsync(
+            _validatePath, workspaceId, packagesPropsPath, loadedPath, ct).ConfigureAwait(false);
 
-        return PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
+        return await PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
         {
             if (!policy.AnyCentral)
             {
@@ -522,7 +528,8 @@ public sealed class ProjectMutationService : IProjectMutationService
                 new XAttribute("Include", request.PackageId),
                 new XAttribute("Version", request.Version));
             OrchestrationMsBuildXml.AddChildElementPreservingIndentation(itemGroup, packageVersion);
-        }, $"Add central package version '{request.PackageId}'", ct, NullIfEmpty(policy.UnevaluatedWarnings.ToList()));
+        }, $"Add central package version '{request.PackageId}'", ct, NullIfEmpty(policy.UnevaluatedWarnings.ToList()))
+            .ConfigureAwait(false);
     }
 
     public async Task<RefactoringPreviewDto> PreviewRemoveCentralPackageVersionAsync(string workspaceId, RemoveCentralPackageVersionDto request, CancellationToken ct)
@@ -534,7 +541,8 @@ public sealed class ProjectMutationService : IProjectMutationService
         var owners = CentralPackagePolicy.Owners(policy.Projects, request.PackageId);
         var warnings = policy.UnevaluatedWarnings.ToList();
 
-        if (owners.Count == 1 && policy.IsEditable(owners[0], request.PackageId, loadedPath))
+        if (owners.Count == 1 && await policy.IsEditableAsync(
+                _validatePath, workspaceId, owners[0], request.PackageId, loadedPath, ct).ConfigureAwait(false))
         {
             return await PreviewCentralRemovalAsync(
                 policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
@@ -578,7 +586,7 @@ public sealed class ProjectMutationService : IProjectMutationService
             : notFound with { Warnings = NullIfEmpty(warnings) };
     }
 
-    private Task<RefactoringPreviewDto> PreviewCentralRemovalAsync(
+    private async Task<RefactoringPreviewDto> PreviewCentralRemovalAsync(
         CentralPackagePolicy policy,
         string workspaceId,
         string packageId,
@@ -591,7 +599,17 @@ public sealed class ProjectMutationService : IProjectMutationService
         // migrate-package-removes-shared-central-version: the removal is explicit operator intent, so it
         // is still emitted, but any file that still references the package (in or outside the loaded
         // workspace) will fail restore with NU1010 — name them so the operator can decide.
-        var anchors = CentralPackagePolicy.ScanAnchors(loadedPath, basePath, declaringFile);
+        var candidates = new[] { loadedPath, basePath, declaringFile }.OfType<string>().ToArray();
+        var openable = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            if (await CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, candidate, loadedPath, ct).ConfigureAwait(false))
+            {
+                openable.Add(candidate);
+            }
+        }
+
+        var anchors = CentralPackagePolicy.ScanAnchors([.. openable]);
         var consumers = anchors
             .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(anchor, packageId))
             .Distinct(FileSystemPath.Comparer)
@@ -603,19 +621,19 @@ public sealed class ProjectMutationService : IProjectMutationService
                 $"{string.Join(", ", consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed.");
         }
 
-        if (!policy.IsConsumerReachKnown(basePath ?? declaringFile))
+        if (openable.Count < candidates.Length || !policy.IsConsumerReachKnown(basePath ?? declaringFile))
         {
             warnings.Add($"Consumers of '{packageId}' were searched only under " +
                 $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");
         }
 
-        return PreviewXmlFileMutationAsync(workspaceId, declaringFile, document =>
+        return await PreviewXmlFileMutationAsync(workspaceId, declaringFile, document =>
         {
             var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>
                     string.Equals((string?)candidate.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase))
                 ?? CentralPackagePolicy.LiteralDeclarations(document, packageId).First();
             OrchestrationMsBuildXml.RemoveElementCleanly(element);
-        }, $"Remove central package version '{packageId}'", ct, NullIfEmpty(warnings));
+        }, $"Remove central package version '{packageId}'", ct, NullIfEmpty(warnings)).ConfigureAwait(false);
     }
 
     private FileNotFoundException MissingPackagesProps(string workspaceId) => new(

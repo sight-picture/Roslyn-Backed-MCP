@@ -3,6 +3,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Roslyn.Contracts;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Roslyn.Helpers;
 
@@ -131,13 +132,51 @@ internal sealed class CentralPackagePolicy
             .ToArray();
 
     /// <summary>
+    /// Whether the tools may open <paramref name="file"/>: it is the nearest
+    /// <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>, or the sanctioned-root check
+    /// allows it. Evaluation can name files anywhere on disk.
+    /// </summary>
+    public static async Task<bool> MayOpenAsync(
+        SanctionedPathValidator validatePath,
+        string workspaceId,
+        string file,
+        string loadedPath,
+        CancellationToken ct) =>
+        IsNearestPackagesProps(file, loadedPath)
+        || await validatePath.TryResolveAllowedAsync(workspaceId, file, ct).ConfigureAwait(false) is not null;
+
+    /// <summary>As <see cref="MayOpenAsync"/> for a write destination: throws the root-boundary refusal.</summary>
+    public static async Task RequireMayOpenAsync(
+        SanctionedPathValidator validatePath,
+        string workspaceId,
+        string file,
+        string loadedPath,
+        CancellationToken ct)
+    {
+        if (!IsNearestPackagesProps(file, loadedPath))
+        {
+            await validatePath(workspaceId, file, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsNearestPackagesProps(string file, string loadedPath) =>
+        MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath) is { } nearest &&
+        FileSystemPath.Comparer.Equals(Path.GetFullPath(nearest), Path.GetFullPath(file));
+
+    /// <summary>
     /// The one literal <c>PackageVersion</c> element for <paramref name="packageId"/> in an owner file
     /// these tools may edit, or <see langword="false"/> when the declaration is unsupported. Editable is a
-    /// <c>.props</c>/<c>.targets</c> file outside the package folder that declares the id exactly once with
+    /// <c>.props</c>/<c>.targets</c> file the tools may open, outside the package folder, that declares the id exactly once with
     /// a literal <c>Include</c> or <c>Update</c>, and that sits under the loaded or an evaluated props
     /// directory, or is a directory-scoped file above an evaluated project.
     /// </summary>
-    public bool IsEditable(string ownerPath, string packageId, string loadedPath)
+    public async Task<bool> IsEditableAsync(
+        SanctionedPathValidator validatePath,
+        string workspaceId,
+        string ownerPath,
+        string packageId,
+        string loadedPath,
+        CancellationToken ct)
     {
         var owner = Path.GetFullPath(ownerPath);
         var extension = Path.GetExtension(owner);
@@ -161,6 +200,7 @@ internal sealed class CentralPackagePolicy
         var scopesAProject = IsDirectoryScoped(owner) && _projects.Any(project =>
             FileSystemPath.IsStrictDescendant(Path.GetDirectoryName(owner)!, project.ProjectFilePath));
         return (scopesAProject || roots.Any(root => FileSystemPath.IsStrictDescendant(root, owner)))
+            && await MayOpenAsync(validatePath, workspaceId, owner, loadedPath, ct).ConfigureAwait(false)
             && File.Exists(owner)
             && LiteralDeclarations(XmlFileLoader.Load(owner), packageId).Count() == 1;
     }

@@ -9,11 +9,16 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
 {
     private readonly IWorkspaceManager _workspace;
     private readonly ICompositePreviewStore _compositePreviewStore;
+    private readonly SanctionedPathValidator _validatePath;
 
-    public PackageMigrationOrchestrator(IWorkspaceManager workspace, ICompositePreviewStore compositePreviewStore)
+    public PackageMigrationOrchestrator(
+        IWorkspaceManager workspace,
+        ICompositePreviewStore compositePreviewStore,
+        SanctionedPathValidator validatePath)
     {
         _workspace = workspace;
         _compositePreviewStore = compositePreviewStore;
+        _validatePath = validatePath;
     }
 
     public async Task<RefactoringPreviewDto> PreviewMigratePackageAsync(
@@ -69,7 +74,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             if (editedCentral.Count > 0)
             {
                 await BuildCentralVersionEditsAsync(
-                    policy, editedCentral, status, nearest, oldPackageId, newPackageId, newVersion,
+                    workspaceId, policy, editedCentral, status, nearest, oldPackageId, newPackageId, newVersion,
                     edits, warnings, ct).ConfigureAwait(false);
             }
         }
@@ -174,7 +179,8 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             string.Equals((string?)element.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static async Task BuildCentralVersionEditsAsync(
+    private async Task BuildCentralVersionEditsAsync(
+        string workspaceId,
         CentralPackagePolicy policy,
         IReadOnlySet<string> editedProjects,
         WorkspaceStatusDto status,
@@ -212,7 +218,12 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
         var oldDeclaringFile = oldOwners.Count == 1 ? oldOwners[0] : basePath;
         var removable = oldOwners.Count == 0 ||
-            (oldOwners.Count == 1 && policy.IsEditable(oldOwners[0], oldPackageId, loadedPath));
+            (oldOwners.Count == 1 && await IsEditableAsync(oldOwners[0], oldPackageId).ConfigureAwait(false));
+        if (oldOwners.Count == 0 && basePath is not null && !await MayOpenAsync(basePath).ConfigureAwait(false))
+        {
+            oldDeclaringFile = null;
+        }
+
         if (!removable)
         {
             warnings.Add(
@@ -225,7 +236,17 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             // were not rewritten, so they still reference oldPackageId and rely on its central
             // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
             // restore with NU1010) and tell the operator which files still need migrating.
-            var anchors = CentralPackagePolicy.ScanAnchors(loadedPath, basePath, oldDeclaringFile);
+            var candidates = new[] { loadedPath, basePath, oldDeclaringFile }.OfType<string>().ToArray();
+            var openable = new List<string>();
+            foreach (var candidate in candidates)
+            {
+                if (await MayOpenAsync(candidate).ConfigureAwait(false))
+                {
+                    openable.Add(candidate);
+                }
+            }
+
+            var anchors = CentralPackagePolicy.ScanAnchors([.. openable]);
             var consumers = anchors
                 .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(
                     anchor, oldPackageId, status.Projects.Select(project => project.FilePath)))
@@ -239,7 +260,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                     $"file(s) outside the loaded workspace: {string.Join(", ", consumers)}. " +
                     "Migrate those files, then remove the old central version.");
             }
-            else if (!policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
+            else if (openable.Count < candidates.Length || !policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
             {
                 warnings.Add(
                     $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': consumers were searched only under " +
@@ -274,7 +295,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             var newOwners = CentralPackagePolicy.Owners(targets, newPackageId);
             if (newOwners.Count > 0)
             {
-                if (IsSoleEditableOwner(newOwners, newPackageId))
+                if (await IsSoleEditableOwnerAsync(newOwners, newPackageId).ConfigureAwait(false))
                 {
                     var document = await OpenAsync(newOwners[0]).ConfigureAwait(false);
                     var authored = (string?)CentralPackagePolicy.LiteralDeclarations(document, newPackageId).Single().Attribute("Version");
@@ -292,7 +313,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
 
             var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
             string addTarget;
-            if (IsSoleEditableOwner(oldOwners, oldPackageId))
+            if (await IsSoleEditableOwnerAsync(oldOwners, oldPackageId).ConfigureAwait(false))
             {
                 addTarget = oldOwners[0];
             }
@@ -306,6 +327,8 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                 throw UnsafeNewVersion();
             }
 
+            await CentralPackagePolicy.RequireMayOpenAsync(
+                _validatePath, workspaceId, addTarget, loadedPath, ct).ConfigureAwait(false);
             // An inactive declaration already there would be rewritten without becoming visible.
             var targetDocument = await OpenAsync(addTarget).ConfigureAwait(false);
             return CentralPackagePolicy.LiteralDeclarations(targetDocument, newPackageId).Any()
@@ -314,10 +337,16 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         }
 
         // Every target sees the id, all from the same file, and that file may be edited.
-        bool IsSoleEditableOwner(IReadOnlyList<string> owners, string packageId) =>
+        async Task<bool> IsSoleEditableOwnerAsync(IReadOnlyList<string> owners, string packageId) =>
             owners.Count == 1 &&
             targets.All(target => CentralPackagePolicy.Owners([target], packageId).Count == 1) &&
-            policy.IsEditable(owners[0], packageId, loadedPath);
+            await IsEditableAsync(owners[0], packageId).ConfigureAwait(false);
+
+        Task<bool> IsEditableAsync(string owner, string packageId) =>
+            policy.IsEditableAsync(_validatePath, workspaceId, owner, packageId, loadedPath, ct);
+
+        Task<bool> MayOpenAsync(string file) =>
+            CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, file, loadedPath, ct);
 
         PublicInvalidOperationException UnsafeNewVersion() => new(
             $"Package '{newPackageId}' cannot be given central version '{newVersion}' safely: the projects being migrated " +
