@@ -343,7 +343,7 @@ internal sealed class InterfaceMemberProjector
         internal string Spelling(IAliasSymbol alias)
         {
             if (DirectiveOf(alias) is null) return alias.Name;
-            var target = TargetOf(alias.Target);
+            var target = UsingDirectiveSynthesizer.AliasTargetIdentity(alias.Target);
             var name = alias.Name;
             for (var suffix = 2; ; suffix++)
             {
@@ -370,7 +370,7 @@ internal sealed class InterfaceMemberProjector
             var name = Spelling(alias);
             if (DirectiveOf(alias) is not { } directive || _aliases.ContainsKey(name)) return name;
             var lifted = UsingDirectiveSynthesizer.WithoutGlobalKeyword(directive);
-            _aliases.Add(name, (TargetOf(alias.Target), alias.Target, name == alias.Name
+            _aliases.Add(name, (UsingDirectiveSynthesizer.AliasTargetIdentity(alias.Target), alias.Target, name == alias.Name
                 ? lifted
                 : lifted.WithAlias(lifted.Alias!.WithName(SyntaxFactory.IdentifierName(name)))));
             return name;
@@ -378,8 +378,6 @@ internal sealed class InterfaceMemberProjector
 
         private static UsingDirectiveSyntax? DirectiveOf(IAliasSymbol alias) =>
             alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as UsingDirectiveSyntax;
-
-        private static string TargetOf(INamespaceOrTypeSymbol target) => target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
         private static bool Declares(INamespaceSymbol scope, string name) =>
             scope.GetMembers(name).Any() || scope.GetNamespaceMembers().Any(child => Declares(child, name));

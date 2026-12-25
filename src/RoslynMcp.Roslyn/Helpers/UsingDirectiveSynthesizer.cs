@@ -103,7 +103,17 @@ internal static class UsingDirectiveSynthesizer
     public static UsingDirectiveSyntax WithoutGlobalKeyword(UsingDirectiveSyntax directive) =>
         IsGlobalUsingDirective(directive) ? directive.WithoutTrivia().WithGlobalKeyword(default) : directive;
 
-    /// <summary>Each global alias a project declares, by name, with its fully qualified target.</summary>
+    // FullyQualifiedFormat alone drops reference nullability, so `List<string?>` and `List<string>` would compare equal.
+    private static readonly SymbolDisplayFormat _aliasTargetFormat = SymbolDisplayFormat.FullyQualifiedFormat
+        .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// What an alias binds, comparable across compilations: the fully qualified target including reference nullability,
+    /// tuple element names and native-integer spelling.
+    /// </summary>
+    public static string AliasTargetIdentity(INamespaceOrTypeSymbol target) => target.ToDisplayString(_aliasTargetFormat);
+
+    /// <summary>Each global alias a project declares, by name, with its <see cref="AliasTargetIdentity"/>.</summary>
     public static IReadOnlyDictionary<string, string> GetGlobalAliases(Compilation compilation, CancellationToken ct)
     {
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -113,7 +123,7 @@ internal static class UsingDirectiveSynthesizer
             foreach (var directive in root.Usings.Where(directive => directive.Alias is not null && IsGlobalUsingDirective(directive)))
             {
                 if (compilation.GetSemanticModel(tree).GetDeclaredSymbol(directive, ct) is { } alias)
-                    aliases[alias.Name] = alias.Target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                    aliases[alias.Name] = AliasTargetIdentity(alias.Target);
             }
         }
 

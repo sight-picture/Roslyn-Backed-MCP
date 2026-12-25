@@ -649,6 +649,46 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         else StringAssert.Contains(text, $"using {emittedName} = System.Text.StringBuilder;");
     }
 
+    // Two bindings of one alias name that differ only in reference nullability are different targets.
+    [TestMethod]
+    [DataRow("other-part")]
+    [DataRow("destination-global")]
+    public async Task Alias_Targets_Differing_Only_In_Nullability_Keep_Their_Own_Binding(string other)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var xml = XDocument.Load(projectPath);
+        xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "Other.cs"))));
+        xml.Save(projectPath);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, "#nullable enable\nusing L = System.Collections.Generic.List<string?>;\n\n" +
+            "namespace Contracts;\n\npublic partial class NullHost\n{\n    public L Maybe() => new();\n}\n");
+        var otherPart = other == "other-part";
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Other.cs"), otherPart
+            ? "#nullable enable\nusing L = System.Collections.Generic.List<string>;\n\n" +
+                "namespace Contracts;\n\npublic partial class NullHost\n{\n    public L Never() => new();\n}\n"
+            : "");
+        if (!otherPart)
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Aliases.cs"),
+                "#nullable enable\nglobal using L = System.Collections.Generic.List<string>;\n");
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "NullHost", "INullHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == "Contracts");
+        var text = (await project.Documents.Single(d => d.Name == "INullHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.INullHost")!;
+        string Returns(string name) => contract.GetMembers(name).OfType<IMethodSymbol>().Single().ReturnType.ToDisplayString();
+
+        Assert.AreEqual("System.Collections.Generic.List<string?>", Returns("Maybe"), text);
+        if (otherPart) Assert.AreEqual("System.Collections.Generic.List<string>", Returns("Never"), text);
+    }
+
     private const string DroppedHostSource = """
         using MatrixShared;
 
