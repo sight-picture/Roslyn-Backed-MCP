@@ -8,8 +8,9 @@ internal static class OrchestrationMsBuildXml
 {
     internal static XElement GetOrCreateItemGroup(XDocument document, string itemName)
     {
+        // A new item never joins a conditional group: it would be active only under that condition.
         var existingGroup = document.Root?.Elements("ItemGroup")
-            .FirstOrDefault(group => group.Elements(itemName).Any());
+            .FirstOrDefault(group => group.Attribute("Condition") is null && group.Elements(itemName).Any());
         if (existingGroup is not null)
         {
             return existingGroup;

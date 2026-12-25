@@ -65,7 +65,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
         var previews = new ProjectMutationPreviewStore();
         var service = new ProjectMutationService(Services.WorkspaceManager, previews, Services.MsBuildEvaluationService,
-            NullLogger<ProjectMutationService>.Instance);
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<ProjectMutationService>.Instance);
         Task<JsonElement> Apply(string token, bool force) => ApplyThroughToolAsync(service, previews, token, force);
 
         var preview = await service.PreviewSetProjectPropertyAsync(
