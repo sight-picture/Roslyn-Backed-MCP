@@ -141,7 +141,13 @@ internal sealed class DocumentSetPersistenceService
             projectFileMutations.Select(mutation => mutation.Path).ToList(),
             allCsprojSnapshots,
             fileSnapshots,
-            projectFileMutations);
+            projectFileMutations,
+            // A removed document frees its own path, so re-adding it is a replacement.
+            solutionChanges.GetProjectChanges()
+                .SelectMany(change => change.GetRemovedDocuments())
+                .Select(id => currentSolution.GetDocument(id)?.FilePath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => Path.GetFullPath(path!)));
     }
 
     private async Task PersistCoreAsync(
@@ -325,7 +331,17 @@ internal sealed class DocumentSetPersistenceService
             }
 
             var text = (await document!.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            await WriteOwnedTextAsync(persistenceState, filePath, text, ct).ConfigureAwait(false);
+            var fullPath = Path.GetFullPath(filePath);
+            if (persistenceState.MayOverwriteAddedDocument(fullPath))
+            {
+                await WriteOwnedTextAsync(persistenceState, filePath, text, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await CreateOwnedTextAsync(persistenceState, filePath, text, ct).ConfigureAwait(false);
+                persistenceState.AllowOverwrite(fullPath);
+            }
+
             persistenceState.AppliedFiles.Add(filePath);
         }
     }
@@ -541,11 +557,7 @@ internal sealed class DocumentSetPersistenceService
         CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(path);
-        var preBytes = persistenceState.FileSnapshots.TryGetValue(fullPath, out var preSnapshot) && preSnapshot.Existed
-            ? preSnapshot.Bytes
-            : null;
-        var encoding = SourceFileEncoding.FromBytes(preBytes);
-        var postBytes = SourceFileEncoding.EncodeWithPreamble(encoding, text);
+        var (encoding, postBytes) = EncodeForPath(persistenceState, fullPath, text);
         // Record the intended post-state before the effect: a write that throws can still have
         // left bytes behind, and those must stay compensable.
         persistenceState.RecordOwnedPostState(
@@ -566,6 +578,48 @@ internal sealed class DocumentSetPersistenceService
         {
             await ObservePathAsync(persistenceState, fullPath).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Writes a document this operation adds. The exclusive create is what claims the path: another
+    /// writer's file is never overwritten, adopted or compensated, whatever the earlier checks saw.
+    /// </summary>
+    private async Task CreateOwnedTextAsync(
+        DocumentSetPersistenceState persistenceState,
+        string path,
+        string text,
+        CancellationToken ct)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var postBytes = EncodeForPath(persistenceState, fullPath, text).Bytes;
+        persistenceState.RecordOwnedPostState(
+            fullPath,
+            new FileMutationSnapshot(Existed: true, Bytes: postBytes));
+        try
+        {
+            await _fileSystem.CreateNewBytesAsync(
+                path,
+                postBytes,
+                () => persistenceState.DisownRefusedPath(fullPath),
+                ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await ObservePathAsync(persistenceState, fullPath).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Encodes text the way the path's captured file was encoded (UTF-8 without BOM when it was absent).</summary>
+    private static (Encoding Encoding, byte[] Bytes) EncodeForPath(
+        DocumentSetPersistenceState persistenceState,
+        string fullPath,
+        string text)
+    {
+        var preBytes = persistenceState.FileSnapshots.TryGetValue(fullPath, out var preSnapshot) && preSnapshot.Existed
+            ? preSnapshot.Bytes
+            : null;
+        var encoding = SourceFileEncoding.FromBytes(preBytes);
+        return (encoding, SourceFileEncoding.EncodeWithPreamble(encoding, text));
     }
 
     private async Task DeleteOwnedFileAsync(DocumentSetPersistenceState persistenceState, string path)
@@ -948,8 +1002,10 @@ internal sealed class DocumentSetPersistenceService
         List<string> appliedFiles,
         IReadOnlyDictionary<string, CsprojSemanticEquality.ProjectFileSnapshot> allCsprojSnapshots,
         IReadOnlyDictionary<string, FileMutationSnapshot> fileSnapshots,
-        IReadOnlyList<ProjectReferenceMutationRenderer.Mutation> projectFileMutations)
+        IReadOnlyList<ProjectReferenceMutationRenderer.Mutation> projectFileMutations,
+        IEnumerable<string> removedDocumentPaths)
     {
+        private readonly HashSet<string> _overwritablePaths = new(removedDocumentPaths, FileSystemPath.Comparer);
         private readonly Dictionary<string, List<FileMutationSnapshot>> _ownedPostStates =
             new(FileSystemPath.Comparer);
         private readonly Dictionary<string, FileMutationSnapshot> _lastKnownStates =
@@ -981,6 +1037,22 @@ internal sealed class DocumentSetPersistenceService
             {
                 states.Add(postState);
             }
+        }
+
+        /// <summary>
+        /// An added document may overwrite only a path this change set removes or this operation
+        /// created, and only while a file is recorded there; anything else must be created.
+        /// </summary>
+        public bool MayOverwriteAddedDocument(string path) =>
+            _overwritablePaths.Contains(path) && GetLastKnownState(path).Existed;
+
+        public void AllowOverwrite(string path) => _overwritablePaths.Add(path);
+
+        /// <summary>A refused create published nothing: drop the intent and never adopt what is there.</summary>
+        public void DisownRefusedPath(string path)
+        {
+            _ownedPostStates.Remove(path);
+            MarkForeign(path);
         }
 
         public bool WorkspaceApplied { get; set; }
@@ -1037,6 +1109,12 @@ internal interface IDocumentSetFileSystem
     bool FileExists(string path);
     void CreateDirectory(string path);
     void DeleteFile(string path);
+
+    /// <summary>
+    /// Creates <paramref name="path"/> with <paramref name="bytes"/> only if nothing is there.
+    /// <paramref name="refused"/> runs before the failure propagates when no file was created.
+    /// </summary>
+    Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct);
     Task<byte[]> ReadAllBytesAsync(string path, CancellationToken ct);
     Task<string> ReadAllTextAsync(string path, CancellationToken ct);
     Task WriteAllBytesAsync(string path, byte[] bytes, CancellationToken ct);
@@ -1056,6 +1134,27 @@ internal sealed class PhysicalDocumentSetFileSystem : IDocumentSetFileSystem
     public bool FileExists(string path) => File.Exists(path);
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
     public void DeleteFile(string path) => File.Delete(path);
+
+    public async Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct)
+    {
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 4096, FileOptions.Asynchronous);
+        }
+        catch
+        {
+            refused();
+            throw;
+        }
+
+        await using (stream.ConfigureAwait(false))
+        {
+            await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+        }
+    }
+
     public Task<byte[]> ReadAllBytesAsync(string path, CancellationToken ct) =>
         File.ReadAllBytesAsync(path, ct);
     public Task<string> ReadAllTextAsync(string path, CancellationToken ct) =>

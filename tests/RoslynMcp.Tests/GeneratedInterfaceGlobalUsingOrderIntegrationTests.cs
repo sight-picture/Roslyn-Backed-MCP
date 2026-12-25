@@ -8,7 +8,8 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// Same-project interface files use existing project-global directives without copying them.
-/// Cross-project interface files copy globals before ordinary usings (CS8915).
+/// Cross-project interface files copy global imports before ordinary usings (CS8915); a global alias is emitted for the
+/// new file alone.
 /// </summary>
 [TestClass]
 public sealed class GeneratedInterfaceGlobalUsingOrderIntegrationTests : IsolatedWorkspaceTestBase
@@ -151,7 +152,10 @@ public sealed class GeneratedInterfaceGlobalUsingOrderIntegrationTests : Isolate
 
     private static void AssertGlobalsPrecedeOrdinary(string text, bool copiesGlobals)
     {
-        foreach (var line in new[] { GlobalPlain, GlobalAlias, GlobalStatic })
+        var aliasLines = text.Split('\n').Select(l => l.Trim()).Where(l => l.EndsWith(GlobalAlias["global ".Length..], StringComparison.Ordinal));
+        CollectionAssert.AreEqual(copiesGlobals ? new[] { GlobalAlias["global ".Length..] } : [], aliasLines.ToArray(),
+            "A copied global alias must not become a project-wide directive of the destination.\n" + text);
+        foreach (var line in new[] { GlobalPlain, GlobalStatic })
         {
             Assert.AreEqual(copiesGlobals, text.Contains(line, StringComparison.Ordinal),
                 $"Global using should be copied only for cross-project extraction: {line}\n{text}");
