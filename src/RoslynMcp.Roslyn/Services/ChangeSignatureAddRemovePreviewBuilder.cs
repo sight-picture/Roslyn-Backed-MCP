@@ -355,7 +355,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         Dictionary<SyntaxAnnotation, (ITypeSymbol? Type, int Position)> ConditionalTypes,
         HashSet<SyntaxAnnotation> DiscardedConditionals,
         Dictionary<SyntaxNode, List<SyntaxAnnotation>> ConditionalCalls,
-        List<BindingEvidence> Evidence, List<DiagnosticEvidence> Diagnostics);
+        List<BindingEvidence> Evidence, List<DiagnosticEvidence> Diagnostics,
+        List<ChangeSignatureRetainedBindings.Entry> Retained);
 
     private sealed record DiagnosticEvidence(
         DiagnosticSeverity Severity, string Id, string Message, DocumentId? Document,
@@ -380,6 +381,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var constructionOwners = new Dictionary<DocumentId, Dictionary<SyntaxNode, ChangeSignatureStructConstruction>>();
         var declarationKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         var declarations = new Dictionary<DocumentId, Dictionary<SyntaxNode, SyntaxAnnotation>>();
+        var retainedBindings = new ChangeSignatureRetainedBindings();
         foreach (var symbol in related)
         {
             foreach (var reference in symbol.DeclaringSyntaxReferences)
@@ -401,8 +403,10 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                 if (!declarations.TryGetValue(document.Id, out var entries))
                     declarations[document.Id] = entries = [];
                 entries[declaration] = new SyntaxAnnotation(DeclarationTag, key);
+                var updatedList = updateDeclaration(list);
+                retainedBindings.Track(list, updatedList);
                 var construction = constructionPlans.TryGetValue(identity, out var existingConstruction)
-                    ? existingConstruction : ChangeSignatureStructConstruction.Create(symbol, list, updateDeclaration(list));
+                    ? existingConstruction : ChangeSignatureStructConstruction.Create(symbol, list, updatedList);
                 if (construction is not null)
                 {
                     constructionPlans[identity] = construction;
@@ -438,6 +442,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
 
         var candidate = solution;
         var evidence = new Dictionary<DocumentId, List<BindingEvidence>>();
+        var retainedEvidence = new Dictionary<DocumentId, List<ChangeSignatureRetainedBindings.Entry>>();
         var changedDocuments = new HashSet<DocumentId>();
         var callCounts = new Dictionary<DocumentId, int>();
         var globalAliases = new HashSet<string>(StringComparer.Ordinal);
@@ -477,6 +482,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             var discardedConditionals = new HashSet<SyntaxAnnotation>();
             var conditionalCalls = new Dictionary<SyntaxNode, List<SyntaxAnnotation>>();
             var documentEvidence = new List<BindingEvidence>();
+            var documentRetained = new List<ChangeSignatureRetainedBindings.Entry>();
+            string RetainedIdentity(IMethodSymbol m) => TargetIdentity(m, declarationKeys, getSymbolIdentity);
             if (declarations.TryGetValue(document.Id, out var ownDeclarations))
                 foreach (var (node, annotation) in ownDeclarations) AddAnnotation(annotations, node, annotation);
             if (constructionOwners.TryGetValue(document.Id, out var ownConstructionOwners))
@@ -490,6 +497,11 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             // Bound scans cover constructors and primary-base calls that FindCallers omits.
             foreach (var node in root.DescendantNodes())
             {
+                if (retainedBindings.Collect(node, model, RetainedIdentity, ct) is { } retained)
+                {
+                    AddAnnotation(annotations, node, retained.Annotation);
+                    documentRetained.Add(retained);
+                }
                 if (GetArguments(node) is not { } list)
                 {
                     if (node is ExpressionSyntax referenceExpression
@@ -592,14 +604,14 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             }
             return new DocumentScan(document, root, model, diagnosticAnnotations, annotations, calls, requiredAliases,
                 sourceAliases, localProjectAlias, conditionalTypes, discardedConditionals, conditionalCalls,
-                documentEvidence, documentDiagnostics);
+                documentEvidence, documentDiagnostics, documentRetained);
         }
 
         void ApplyDocumentScan(DocumentScan scan)
         {
             var (document, root, model, diagnosticAnnotations, annotations, calls, requiredAliases,
                 sourceAliases, localProjectAlias, conditionalTypes, discardedConditionals, conditionalCalls,
-                documentEvidence, documentDiagnostics) = scan;
+                documentEvidence, documentDiagnostics, documentRetained) = scan;
             diagnosticEvidence[document.Project.Id].AddRange(documentDiagnostics);
             requiredAliases.UnionWith(globalAliases);
             requiredAliases.UnionWith(sourceAliases);
@@ -676,6 +688,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             if (textChanged) rewrittenRoot = RoundTripRoot(rewrittenRoot, document, ct);
             candidate = candidate.WithDocumentSyntaxRoot(document.Id, rewrittenRoot);
             evidence[document.Id] = documentEvidence;
+            if (documentRetained.Count > 0) retainedEvidence[document.Id] = documentRetained;
             if (textChanged)
                 changedDocuments.Add(document.Id);
             if (count > 0) callCounts[document.Id] = count;
@@ -729,6 +742,10 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         candidate = await RestoreUnchangedDocumentTreesAsync(solution, candidate, affectedProjects, changedDocuments, ct).ConfigureAwait(false);
         candidate = await FreezeDriftedCallerInfoAsync(candidate, evidence, changedDocuments, ct).ConfigureAwait(false);
         var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
+        // After diagnostics and call bindings, so an edit those already refuse keeps its message.
+        Func<IMethodSymbol, string> candidateIdentity = new DocumentMethodIdentities().Get;
+        await retainedBindings.VerifyAsync(candidate, retainedEvidence,
+            m => TargetIdentity(m, declarationKeys, candidateIdentity), ct).ConfigureAwait(false);
         // Drop verification-only annotations and unchanged document versions from the public preview.
         var accumulator = solution;
         var changes = new List<FileChangeDto>();
@@ -1016,9 +1033,11 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
     private static SyntaxNode RoundTripRoot(SyntaxNode root, Document document, CancellationToken ct)
     {
         var annotations = root.DescendantNodesAndSelf()
-            .Where(n => n.HasAnnotations(DeclarationTag) || n.HasAnnotations(BindingTag) || n.HasAnnotations(ArgumentTag))
+            .Where(n => n.HasAnnotations(DeclarationTag) || n.HasAnnotations(BindingTag) || n.HasAnnotations(ArgumentTag)
+                || n.HasAnnotations(ChangeSignatureRetainedBindings.Tag))
             .ToDictionary(n => (n.RawKind, n.Span), n => n.GetAnnotations(DeclarationTag)
-                .Concat(n.GetAnnotations(BindingTag)).Concat(n.GetAnnotations(ArgumentTag)).ToArray());
+                .Concat(n.GetAnnotations(BindingTag)).Concat(n.GetAnnotations(ArgumentTag))
+                .Concat(n.GetAnnotations(ChangeSignatureRetainedBindings.Tag)).ToArray());
         var tokenAnnotations = TokenIdentityKeys(root).Where(pair => pair.Token.HasAnnotations(DiagnosticTag))
             .ToDictionary(pair => pair.Key, pair => pair.Token.GetAnnotations(DiagnosticTag).ToArray());
         var parsed = CSharpSyntaxTree.ParseText(root.ToFullString(),
