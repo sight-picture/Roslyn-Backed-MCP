@@ -5,11 +5,11 @@ namespace RoslynMcp.Core.Models;
 /// between the in-memory MSBuildWorkspace snapshot and current on-disk state.
 /// </summary>
 /// <param name="Stale">
-/// <see langword="true"/> when at least one tracked document file's last-write time
-/// (UTC) is past the workspace's load timestamp, or the file no longer exists on disk.
+/// <see langword="true"/> when at least one file differs from what the workspace read: a document
+/// changed or removed, or a watched file added, changed or removed.
 /// </param>
 /// <param name="FilesDrifted">
-/// Absolute paths of documents whose disk state has drifted past the workspace snapshot,
+/// Absolute paths of the files whose content differs from what the workspace read,
 /// sorted alphabetically (case-insensitive on Windows, ordinal). Empty when
 /// <paramref name="Stale"/> is <see langword="false"/>.
 /// </param>

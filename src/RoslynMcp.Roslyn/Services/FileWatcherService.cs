@@ -11,6 +11,16 @@ internal interface IEditorConfigWriteCoordinator
     T RunOwnedWrite<T>(string workspaceId, string path, Func<EditorConfigFileTransaction, T> write);
 }
 
+/// <summary>Captures a load's baseline and hands the capture to the load that asked for it.</summary>
+internal interface ILoadBaselineSource
+{
+    /// <summary>
+    /// As <see cref="IFileWatcherService.CaptureBaseline"/>. <paramref name="snapshot"/> is this call's
+    /// capture, or <see langword="null"/> when the workspace is not watched or could not be read.
+    /// </summary>
+    long CaptureForLoad(string workspaceId, CancellationToken ct, out WatchedTreeSnapshot? snapshot);
+}
+
 /// <summary>Holds the config file against competing writes while its snapshot is parsed and changed.</summary>
 internal sealed class EditorConfigFileTransaction : IDisposable
 {
@@ -191,7 +201,8 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// it touches; the flag is a single <see langword="volatile"/> read on the hot path.
 /// </para>
 /// </remarks>
-public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFileWatcherService, IEditorConfigWriteCoordinator
+public sealed class FileWatcherService(ILogger<FileWatcherService> logger)
+    : IFileWatcherService, IEditorConfigWriteCoordinator, ILoadBaselineSource
 {
     // A watcher comparison can overlap an undo that deletes a newly created config.
     // File.ReadAllBytes uses FileShare.Read, which makes that delete fail on Windows.
@@ -426,15 +437,18 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger) : IFi
         }
     }
 
-    public long CaptureBaseline(string workspaceId, CancellationToken ct)
+    public long CaptureBaseline(string workspaceId, CancellationToken ct) =>
+        ((ILoadBaselineSource)this).CaptureForLoad(workspaceId, ct, out _);
+
+    long ILoadBaselineSource.CaptureForLoad(string workspaceId, CancellationToken ct, out WatchedTreeSnapshot? snapshot)
     {
+        snapshot = null;
         if (!_watchers.TryGetValue(workspaceId, out var entry))
             return 0;
 
         lock (entry.VerifySync)
         {
             var generation = entry.BeginCapture();
-            WatchedTreeSnapshot? snapshot = null;
             try
             {
                 snapshot = WatchedTreeSnapshot.Capture(entry.RootDirectory, ct);
