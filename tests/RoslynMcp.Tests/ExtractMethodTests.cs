@@ -1317,12 +1317,19 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("public static int Run(int @class)", "@class = @class + 1;", "return @class;")]
     [DataRow("public static async System.Threading.Tasks.Task Run(int @await)",
         "await System.Threading.Tasks.Task.Delay(@await);", "")]
+    // A call site inside a query (here in a lambda body) treats query keywords as keywords.
+    [DataRow("public static object Run(int @where)\n    {\n        return from x in new[] { 1 } select new System.Func<int>(() =>",
+        "System.Console.WriteLine(@where);", "return x; })();")]
+    [DataRow("public static object Run()\n    {\n        return from x in new[] { 1 } select new System.Func<int>(() =>",
+        "var @by = 1;", "return x + @by; })();")]
     public async Task ExtractMethod_KeywordNamedVariables_StayVerbatimAndCompile(string header, string selected, string rest)
     {
         var source = Probe("    " + header, "    {", "        " + selected, "        " + rest, "    }");
 
+        var line = Array.FindIndex(source.Split('\n'), text => text.Trim() == selected) + 1;
+
         await PreviewFixtureAsync(
-            "Probe.cs", source, startLine: 7, startColumn: 9, endLine: 7, endColumn: 9 + selected.Length, "Extracted",
+            "Probe.cs", source, startLine: line, startColumn: 9, endLine: line, endColumn: 9 + selected.Length, "Extracted",
             async (preview, workspaceId, fixturePath) =>
             {
                 Assert.AreNotEqual(string.Empty, preview.PreviewToken, preview.GuidanceMessage);

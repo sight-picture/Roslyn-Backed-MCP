@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RoslynMcp.Core.Services;
 
 namespace RoslynMcp.Roslyn.Helpers;
@@ -56,6 +57,23 @@ internal static class IdentifierValidation
     /// <summary>The identifier token for a symbol name, spelled as <see cref="EscapeVariableName"/> says.</summary>
     public static SyntaxToken CreateVariableIdentifierToken(string name) =>
         SyntaxFactory.ParseToken(EscapeVariableName(name));
+
+    /// <summary>
+    /// <paramref name="generated"/>, about to stand at <paramref name="site"/>, with every name that is a keyword there
+    /// spelled verbatim: inside a query expression, its lambda bodies included, words such as <c>select</c> and
+    /// <c>by</c> are keywords.
+    /// </summary>
+    public static TNode EscapeForSite<TNode>(TNode generated, SyntaxNode site)
+        where TNode : SyntaxNode
+    {
+        if (!site.Ancestors().Any(node => node is QueryExpressionSyntax)) return generated;
+
+        var keywords = generated.DescendantTokens().Where(token =>
+            token.IsKind(SyntaxKind.IdentifierToken) && !token.Text.StartsWith('@')
+            && SyntaxFacts.IsQueryContextualKeyword(SyntaxFacts.GetContextualKeywordKind(token.ValueText)));
+        return generated.ReplaceTokens(keywords, (token, _) =>
+            SyntaxFactory.ParseToken("@" + token.ValueText).WithTriviaFrom(token));
+    }
 
     private static void ThrowIfInvalidIdentifierCore(
         string newName, string parameterLabel, bool allowContextualKeywords)

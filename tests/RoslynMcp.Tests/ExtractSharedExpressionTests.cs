@@ -625,6 +625,36 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
     public Task ExtractSharedExpression_QueryRangeVariables_AreCapturedAsParameters(string query, string expression) =>
         AssertSharedKeepsResultAsync(TwoMethods($"var a = {query}; return string.Join(',', a);"), expression);
 
+    // Inside a query, lambda bodies included, `select`, `by` and `where` are keywords: the arguments and the owner
+    // name at the rewritten site must stay verbatim.
+    [TestMethod]
+    [DataRow("from @select in new[] { -1 } select System.Math.Abs(@select)", "System.Math.Abs(@select)")]
+    [DataRow("from @by in new[] { 1, 2 } where @by > 0 select @by + 1", "@by + 1")]
+    [DataRow("from x in new[] { 1 } select new System.Func<int>(() => { int @where = -x; return System.Math.Abs(@where); })()",
+        "System.Math.Abs(@where)")]
+    public Task ExtractSharedExpression_QueryKeywordNames_StayVerbatimAtTheCallSite(string query, string expression) =>
+        AssertSharedKeepsResultAsync(TwoMethods($"var a = {query}; return string.Join(',', a);"), expression);
+
+    // A range variable named like the helper forces the owner-qualified call, through a type named by a query keyword.
+    [TestMethod]
+    public Task ExtractSharedExpression_QueryKeywordOwner_StaysVerbatimAtTheCallSite() =>
+        AssertSharedKeepsResultAsync(
+            """
+            using System.Linq;
+            namespace SampleLib;
+            public static class Owner
+            {
+                public static class @select
+                {
+                    static string First() { return string.Join(',', from Helper in new[] { -1 } select System.Math.Abs(Helper)); }
+                    static string Second() { return string.Join(',', from Helper in new[] { -2 } select System.Math.Abs(Helper)); }
+                    public static string Run() => First() + Second();
+                }
+                public static string Run() => @select.Run();
+            }
+            """,
+            "System.Math.Abs(Helper)");
+
     // In a property accessor `field` is the backing field, so a variable named @field must stay verbatim.
     [TestMethod]
     public Task ExtractSharedExpression_AccessorLocalNamedField_StaysTheLocal() =>

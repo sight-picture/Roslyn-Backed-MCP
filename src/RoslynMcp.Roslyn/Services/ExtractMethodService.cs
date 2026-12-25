@@ -616,7 +616,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         // sits at the correct column inside the enclosing block, but tag the node with
         // Formatter.Annotation so `Formatter.FormatAsync` corrects intra-statement
         // spacing (e.g., the `=` and `,` tokens) per editorconfig.
-        callStatement = callStatement
+        callStatement = IdentifierValidation.EscapeForSite(callStatement, movedStatements[0])
             .WithLeadingTrivia(movedStatements[0].GetLeadingTrivia())
             .WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed)
             .WithAdditionalAnnotations(Formatter.Annotation, callSiteAnnotation);
@@ -1406,7 +1406,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         // Formatter.Annotation lets `Formatter.FormatAsync` re-flow spacing around commas,
         // parentheses, and (when fully-qualified) dotted member-access chains per editorconfig.
         // The hit annotation lets SharedExpressionProjectionVerifier find the call again after formatting.
-        var invocation = SyntaxFactory.InvocationExpression(target, argumentList)
+        var invocation = IdentifierValidation.EscapeForSite(
+                SyntaxFactory.InvocationExpression(target, argumentList), occurrence)
             .WithAdditionalAnnotations(Formatter.Annotation, SharedExpressionProjectionVerifier.CreateHitAnnotation(hitIndex));
 
         // In an interpolation, the first colon of global:: can be parsed as
