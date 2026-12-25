@@ -23,10 +23,28 @@ public sealed class InterfacePreviewCompilationGateTests : InterfaceRouteTestBas
     public static void ClassCleanup() => DisposeServices();
 
     [TestMethod]
-    public async Task Standalone_Projection_With_Enclosing_Type_Constraint_Refuses_Before_Preview()
+    public async Task Standalone_Projection_With_Enclosing_Type_Constraint_Declares_The_Type_Parameter()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         const string source = "namespace SampleLib; public class RefService<T> { public void Use<TItem>() where TItem : T { } public int Read() => 1; }";
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", source,
+            "RefConsumer.cs", "namespace Consumer; public class RefConsumer { }");
+
+        var preview = await PreviewInterfaceRouteAsync("standalone", workspace.WorkspaceId, sourcePath, "RefService",
+            new CompositePreviewStore(), memberNames: ["Use"]);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        await AssertCompilesAsync(pending);
+        var compilation = (await pending.Projects.Single(p => p.Name == "SampleLib").GetCompilationAsync())!;
+        Assert.IsNotNull(compilation.GetTypeByMetadataName("SampleLib.IRefService`1"));
+    }
+
+    [TestMethod]
+    public async Task Standalone_Projection_Naming_A_File_Local_Type_Refuses_Before_Preview()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = "namespace SampleLib; file class Helper { } " +
+            "file class RefService { public void Use(Helper value) { } public int Read() => 1; }";
         var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "RefService.cs", source,
             "RefConsumer.cs", "namespace Consumer; public class RefConsumer { }");
         var baseline = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);

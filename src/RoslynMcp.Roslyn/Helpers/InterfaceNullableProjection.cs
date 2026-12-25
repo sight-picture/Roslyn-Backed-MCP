@@ -41,6 +41,7 @@ internal sealed class InterfaceNullableProjection
             case (MethodDeclarationSyntax method, IMethodSymbol original):
                 roles.Add((method.ReturnType, original.ReturnType));
                 Parameters(method.ParameterList.Parameters, original.Parameters);
+                roles.AddRange(ConstraintTypeRoles(method.ConstraintClauses, original.TypeParameters));
                 break;
             case (PropertyDeclarationSyntax property, IPropertySymbol { IsIndexer: false } original):
                 roles.Add((property.Type, original.Type));
@@ -58,24 +59,82 @@ internal sealed class InterfaceNullableProjection
         return roles;
     }
 
+    /// <summary>
+    /// The type constraints of <paramref name="clauses"/> paired with the source types they spell. A clause keeps the order of
+    /// the declaration the compiler took the constraints from, so the pairing is positional.
+    /// </summary>
+    private static IEnumerable<(TypeSyntax Syntax, ITypeSymbol Type)> ConstraintTypeRoles(
+        SyntaxList<TypeParameterConstraintClauseSyntax> clauses, IEnumerable<ITypeParameterSymbol> parameters)
+    {
+        foreach (var (clause, parameter) in Clauses(clauses, parameters))
+        {
+            // `notnull` and `unmanaged` are written like types and are not one.
+            var written = clause.Constraints.OfType<TypeConstraintSyntax>().Select(constraint => constraint.Type)
+                .Where(type => type is not IdentifierNameSyntax name ||
+                    !(name.Identifier.Text == "notnull" && parameter.HasNotNullConstraint ||
+                        name.Identifier.Text == "unmanaged" && parameter.HasUnmanagedTypeConstraint))
+                .ToArray();
+            if (written.Length != parameter.ConstraintTypes.Length)
+                throw InvalidOperationErrors.Internal("Generated interface constraint arity does not match its source roles.");
+            for (var i = 0; i < written.Length; i++)
+                yield return (written[i], parameter.ConstraintTypes[i].WithNullableAnnotation(parameter.ConstraintNullableAnnotations[i]));
+        }
+    }
+
+    private static IEnumerable<(TypeParameterConstraintClauseSyntax Clause, ITypeParameterSymbol Parameter)> Clauses(
+        SyntaxList<TypeParameterConstraintClauseSyntax> clauses, IEnumerable<ITypeParameterSymbol> parameters) =>
+        parameters.SelectMany(parameter => clauses
+            .Where(clause => clause.Name.Identifier.ValueText == parameter.Name)
+            .Select(clause => (clause, parameter)));
+
     internal MemberDeclarationSyntax Capture(MemberDeclarationSyntax declaration, ISymbol symbol)
     {
         var tokens = new Dictionary<SyntaxToken, List<SyntaxAnnotation>>();
-        foreach (var role in TypeRoles(declaration, symbol))
-        {
-            Walk(role.Syntax, role.Type, false, (token, type) =>
-            {
-                var annotation = new SyntaxAnnotation("interface-nullable-slot", Guid.NewGuid().ToString("N"));
-                _slots.Add(new Slot(annotation, type));
-                if (!tokens.TryGetValue(token, out var annotations)) tokens.Add(token, annotations = []);
-                annotations.Add(annotation);
-            });
-        }
+        var record = Recorder(tokens);
+        foreach (var role in TypeRoles(declaration, symbol)) Walk(role.Syntax, role.Type, false, record);
+        if (declaration is MethodDeclarationSyntax method && symbol is IMethodSymbol original)
+            CaptureClassConstraints(method.ConstraintClauses, original.TypeParameters, record);
         var member = new SyntaxAnnotation("interface-nullable-member", Guid.NewGuid().ToString("N"));
         _members.Add(new Member(member, symbol));
-        return declaration.ReplaceTokens(tokens.Keys, (original, rewritten) => rewritten.WithAdditionalAnnotations(tokens[original].ToArray()))
-            .WithAdditionalAnnotations(member);
+        return Annotate(declaration, tokens).WithAdditionalAnnotations(member);
     }
+
+    /// <summary>The slots of the interface's own constraint clauses, which sit outside every member.</summary>
+    internal InterfaceDeclarationSyntax CaptureHeader(InterfaceDeclarationSyntax declaration, IReadOnlyList<ITypeParameterSymbol> parameters)
+    {
+        var tokens = new Dictionary<SyntaxToken, List<SyntaxAnnotation>>();
+        var record = Recorder(tokens);
+        foreach (var role in ConstraintTypeRoles(declaration.ConstraintClauses, parameters)) Walk(role.Syntax, role.Type, false, record);
+        CaptureClassConstraints(declaration.ConstraintClauses, parameters, record);
+        return Annotate(declaration, tokens);
+    }
+
+    /// <summary><c>class</c> and <c>class?</c> name no type; their annotation context is read at the <c>?</c>, else at the keyword.</summary>
+    private static void CaptureClassConstraints(
+        SyntaxList<TypeParameterConstraintClauseSyntax> clauses, IEnumerable<ITypeParameterSymbol> parameters,
+        Action<SyntaxToken, ITypeSymbol> capture)
+    {
+        foreach (var (clause, parameter) in Clauses(clauses, parameters))
+        {
+            foreach (var constraint in clause.Constraints.OfType<ClassOrStructConstraintSyntax>()
+                         .Where(constraint => constraint.IsKind(SyntaxKind.ClassConstraint)))
+            {
+                capture(constraint.QuestionToken.IsKind(SyntaxKind.QuestionToken) ? constraint.QuestionToken : constraint.ClassOrStructKeyword,
+                    parameter.WithNullableAnnotation(parameter.ReferenceTypeConstraintNullableAnnotation));
+            }
+        }
+    }
+
+    private Action<SyntaxToken, ITypeSymbol> Recorder(Dictionary<SyntaxToken, List<SyntaxAnnotation>> tokens) => (token, type) =>
+    {
+        var annotation = new SyntaxAnnotation("interface-nullable-slot", Guid.NewGuid().ToString("N"));
+        _slots.Add(new Slot(annotation, type));
+        if (!tokens.TryGetValue(token, out var annotations)) tokens.Add(token, annotations = []);
+        annotations.Add(annotation);
+    };
+
+    private static T Annotate<T>(T declaration, Dictionary<SyntaxToken, List<SyntaxAnnotation>> tokens) where T : SyntaxNode =>
+        declaration.ReplaceTokens(tokens.Keys, (original, rewritten) => rewritten.WithAdditionalAnnotations(tokens[original].ToArray()));
 
     private static void Walk(TypeSyntax syntax, ITypeSymbol symbol, bool qualifier, Action<SyntaxToken, ITypeSymbol> capture)
     {
@@ -324,22 +383,27 @@ internal sealed class InterfaceNullableProjection
             if (string.IsNullOrWhiteSpace(text[start..position])) edits.Add((start, Directive(enabled)));
             else edits.Add((position, eol + Directive(enabled)));
         }
+        // The interface's own constraint clauses are one unit ahead of the members.
+        var units = declaration.Members.Select(member => member.Span).ToList();
+        if (declaration.ConstraintClauses.Count > 0)
+            units.Insert(0, TextSpan.FromBounds(declaration.ConstraintClauses[0].SpanStart, declaration.ConstraintClauses.Last().Span.End));
         bool? forced = null;
-        foreach (var member in declaration.Members)
+        foreach (var unit in units)
         {
-            var own = slots.Where(s => member.Span.Contains(s.Token.Span)).ToArray();
-            var baseline = Enabled(model, member.SpanStart);
+            var own = slots.Where(s => unit.Contains(s.Token.Span)).ToArray();
+            var baseline = Enabled(model, unit.Start);
             var states = own.Select(s => s.Enabled).Distinct().ToArray();
             bool? wanted = own.Any(s => Enabled(model, s.Token.SpanStart) != s.Enabled) && states.Length == 1 ? states[0] : null;
             if (wanted is bool state)
             {
-                if ((forced ?? baseline) != state) Before(member.SpanStart, state);
+                if ((forced ?? baseline) != state) Before(unit.Start, state);
                 forced = state;
                 continue;
             }
-            if (forced is bool previous && previous != baseline) Before(member.SpanStart, baseline);
+            if (forced is bool previous && previous != baseline) Before(unit.Start, baseline);
             forced = null;
-            foreach (var slot in own.Where(s => Enabled(model, s.Token.SpanStart) != s.Enabled))
+            // In text order, so that where two slots touch, the restore after one precedes the directive of the next.
+            foreach (var slot in own.Where(s => Enabled(model, s.Token.SpanStart) != s.Enabled).OrderBy(s => s.Token.SpanStart))
             {
                 edits.Add((slot.Token.SpanStart, eol + Directive(slot.Enabled)));
                 edits.Add((slot.Token.Span.End, eol + Directive(Enabled(model, slot.Token.Span.End))));

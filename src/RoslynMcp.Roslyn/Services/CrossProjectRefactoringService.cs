@@ -262,9 +262,6 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (interfaceDirectory, namespaceName) = ResolveInterfaceDestination(
             sourceDocument.Project, targetProject, targetProjectDirectory, typeSymbol);
 
-        await DetectExistingTypeConflictAsync(
-            workspaceId, _compilationCache, solution, namespaceName, resolvedInterfaceName, ct).ConfigureAwait(false);
-
         // gh #765 — the projector records every type the projected members refer to; the generated
         // interface file's using block is built from those symbols (plus applicable source
         // aliases/static/globals) instead of a text-grep that dropped source-project usings.
@@ -272,9 +269,12 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var projector = await InterfaceMemberProjector.CreateAsync(sourceDocument, nullableProjection, targetProject, ct).ConfigureAwait(false);
         var destinationGlobalPlainNamespaces = await UsingDirectiveSynthesizer
             .GetProjectGlobalPlainNamespacesAsync(targetProject, ct).ConfigureAwait(false);
-        var (interfaceRoot, referencedTypes) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
+        var (interfaceRoot, referencedTypes, typeParameters) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, semanticModel, ct);
+        // Only the projected contract decides the arity, and a name is taken per arity.
+        await DetectExistingTypeConflictAsync(
+            workspaceId, _compilationCache, solution, namespaceName, typeParameters.MetadataName(resolvedInterfaceName), ct).ConfigureAwait(false);
         var interfaceFilePath = Path.Combine(interfaceDirectory, resolvedInterfaceName + ".cs");
         // Outside the roots this throws before the probe; inside, the probe is the overwrite guard.
         await _validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
@@ -393,6 +393,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
                     ?? throw InvalidOperationErrors.Internal($"Semantic model for reference document '{document.Name}' is unavailable.");
             }
 
+            var typeParameters = InterfaceTypeParameters.Of(updatedConcreteType, generatedInterface);
             var parameters = root.DescendantNodes().OfType<ParameterSyntax>()
                 .Where(parameter => parameterSpans.Contains(parameter.Span))
                 .ToArray();
@@ -404,9 +405,11 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
                     // trailing space between type and parameter name is lost
                     // (`IAnimalServiceservice` instead of `IAnimalService service`). The spelling is
                     // bound against the generated symbol at this parameter, not guessed from its name.
-                    var replacementType = GeneratedInterfaceReference.Spell(generatedInterface, model, original.Type!.SpanStart)
-                        .WithTriviaFrom(original.Type!);
-                    return original.WithType(replacementType);
+                    // A `?` around the concrete type stays around the interface.
+                    var written = original.Type! is NullableTypeSyntax nullable ? nullable.ElementType : original.Type!;
+                    var replacementType = typeParameters.SpellUsage(generatedInterface, model, written, written)
+                        .WithTriviaFrom(written);
+                    return original.ReplaceNode(written, replacementType);
                 });
             updatedSolution = updatedSolution.WithDocumentSyntaxRoot(document.Id, updatedRoot);
         }
@@ -955,7 +958,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         return string.IsNullOrWhiteSpace(baseNamespace) ? suffix : $"{baseNamespace}.{suffix}";
     }
 
-    private static async Task DetectExistingTypeConflictAsync(
+    internal static async Task DetectExistingTypeConflictAsync(
         string workspaceId, ICompilationCache compilationCache,
         Solution solution, string namespaceName, string typeName, CancellationToken ct)
     {
@@ -976,7 +979,8 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         }
     }
 
-    private static (CompilationUnitSyntax Root, IReadOnlyCollection<ITypeSymbol> ReferencedTypes) CreateInterfaceCompilationUnit(
+    private static (CompilationUnitSyntax Root, IReadOnlyCollection<ITypeSymbol> ReferencedTypes, InterfaceTypeParameters TypeParameters)
+        CreateInterfaceCompilationUnit(
         CompilationUnitSyntax sourceRoot,
         TypeDeclarationSyntax typeDeclaration,
         INamedTypeSymbol typeSymbol,
@@ -1000,14 +1004,10 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // public because the interface is moved into a different assembly and an internal
         // interface would not be visible to consumers; for in-project extraction we honor
         // internal/private types so we don't accidentally widen visibility.
-        var matchSourceAccessibility = !isCrossProject;
-        var accessibilityToken = matchSourceAccessibility
-            ? GetAccessibilityToken(typeSymbol.DeclaredAccessibility)
-            : SyntaxFactory.Token(SyntaxKind.PublicKeyword);
-
-        var interfaceDeclaration = SyntaxFactory.InterfaceDeclaration(interfaceName)
-            .AddModifiers(accessibilityToken)
-            .WithMembers(SyntaxFactory.List(projection.Members));
+        var accessibilityToken = isCrossProject
+            ? SyntaxFactory.Token(SyntaxKind.PublicKeyword)
+            : GetAccessibilityToken(typeSymbol.DeclaredAccessibility);
+        var interfaceDeclaration = projection.Declare(interfaceName, accessibilityToken);
 
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
             sourceRoot, typeDeclaration, projection.SourceDeclarations, projection.ReferencedUsingAliases,
@@ -1019,7 +1019,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             sourceSemanticModel: sourceSemanticModel, ct: ct);
         var cleanUsings = SyntaxFactory.List(usings.Concat(qualifiedNamespaceUsings).Select(u => u.WithoutTrivia()));
         var externs = UsingDirectiveSynthesizer.BuildRequiredExternAliases(
-            typeDeclaration, projection.SourceDeclarations, projection.Members, cleanUsings);
+            typeDeclaration, projection.SourceDeclarations, [interfaceDeclaration], cleanUsings);
         var destinationNamespace = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
         MemberDeclarationSyntax wrappedMember = destinationNamespace is null
             ? interfaceDeclaration
@@ -1027,7 +1027,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // Synthesized declarations have no original body layout to preserve.
         var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(cleanUsings)
             .WithMembers(SyntaxFactory.SingletonList(wrappedMember)).NormalizeWhitespace();
-        return (root, projection.ReferencedTypes);
+        return (root, projection.ReferencedTypes, projection.TypeParameters);
     }
 
     /// <summary>
@@ -1159,9 +1159,6 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (interfaceDirectory, namespaceName) = ResolveInterfaceDestination(
             sourceDocument.Project, targetProject, targetProjectDirectory, typeSymbol);
 
-        await DetectExistingTypeConflictAsync(
-            workspaceId, compilationCache, solution, namespaceName, interfaceName, ct).ConfigureAwait(false);
-
         // gh #765 — project members and collect required namespaces semantically (see
         // PreviewExtractInterfaceAsync). The DI-inversion path routes through here too.
         var nullableProjection = new InterfaceNullableProjection();
@@ -1170,9 +1167,11 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             .GetProjectGlobalPlainNamespacesAsync(targetProject, ct).ConfigureAwait(false);
         var sourceSemanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw InvalidOperationErrors.Internal("Source semantic model is unavailable.");
-        var (interfaceRoot, referencedTypes) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, interfaceName, namespaceName, isCrossProject,
+        var (interfaceRoot, referencedTypes, typeParameters) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, interfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, sourceSemanticModel, ct);
+        await DetectExistingTypeConflictAsync(
+            workspaceId, compilationCache, solution, namespaceName, typeParameters.MetadataName(interfaceName), ct).ConfigureAwait(false);
         var interfaceFilePath = Path.Combine(interfaceDirectory, interfaceName + ".cs");
         await validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
         DestinationFileCollision.ThrowIfOccupied(solution, interfaceFilePath, InterfaceFileCollisionCorrection);

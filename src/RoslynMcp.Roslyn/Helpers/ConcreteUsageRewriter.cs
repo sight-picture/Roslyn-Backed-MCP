@@ -22,7 +22,7 @@ internal static class ConcreteUsageRewriter
     public static IReadOnlyList<TypeSyntax> FindReplaceableSpellings(SyntaxNode root, IEnumerable<TextSpan> referenceSpans) =>
         referenceSpans
             .Select(span => root.FindNode(span))
-            .OfType<IdentifierNameSyntax>()
+            .OfType<SimpleNameSyntax>()
             .Select(OutermostName)
             .Where(IsReplaceable)
             .Distinct()

@@ -96,26 +96,86 @@ internal sealed class InterfaceMemberProjector
         member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol;
 
     /// <summary>
-    /// Projects the whole member set of one interface. The result carries the declarations together with every type,
-    /// alias and unqualified type they spell, so the interface file's imports cannot be read before a member is projected.
+    /// Projects one interface: the whole member set and the type parameters of the source type and its containing types that
+    /// the contract uses. The result carries the declarations together with every type, alias and unqualified type they
+    /// spell, so the interface file's imports cannot be read before the interface is projected.
     /// </summary>
     internal InterfaceProjection Project(IReadOnlyList<ISymbol> members)
     {
         var references = new References(_receivingGlobalAliases, [_compilation, _receivingCompilation]);
         var projectedNames = members.Select(member => member.Name).ToHashSet(StringComparer.Ordinal);
         var declarations = members.Select(member => ProjectMember(member, projectedNames, references)).ToArray();
-        return new InterfaceProjection(_compilation, declarations, references);
+
+        return new InterfaceProjection(
+            _compilation, _nullable, declarations, ProjectTypeParameters(members, projectedNames, references), references);
+    }
+
+    /// <summary>
+    /// The type parameters of the members' declaring type and its containing types that the projected contract uses, closed
+    /// over their constraints: a constraint may name a further parameter. Unused ones stay undeclared.
+    /// </summary>
+    private InterfaceTypeParameterDeclarations ProjectTypeParameters(
+        IReadOnlyList<ISymbol> members, IReadOnlySet<string> projectedNames, References references)
+    {
+        var header = new Dictionary<ITypeParameterSymbol, (TypeParameterSyntax Parameter, TypeParameterConstraintClauseSyntax? Clause)>(
+            SymbolEqualityComparer.Default);
+        if (members.Count == 0) return new InterfaceTypeParameterDeclarations(null, header);
+
+        var type = members[0].ContainingType;
+        var chain = InterfaceTypeParameters.Chain(type);
+        while (references.Types.SelectMany(TypeNamespaceWalker.Enumerate).OfType<ITypeParameterSymbol>().FirstOrDefault(used =>
+                   !header.ContainsKey(used) && chain.Contains(used.DeclaringType, SymbolEqualityComparer.Default)) is { } next)
+        {
+            references.Types.AddRange(next.ConstraintTypes);
+            header.Add(next, ProjectTypeParameter(next, projectedNames, references));
+        }
+
+        return new InterfaceTypeParameterDeclarations(InterfaceTypeParameters.From(type, header.Keys), header);
+    }
+
+    /// <summary>
+    /// One interface type parameter, from the source declarations: its contract attributes from every partial part, and its
+    /// constraint clause from the first part that writes one, whose order is the compiler's constraint order.
+    /// </summary>
+    private (TypeParameterSyntax Parameter, TypeParameterConstraintClauseSyntax? Clause) ProjectTypeParameter(
+        ITypeParameterSymbol parameter, IReadOnlySet<string> projectedNames, References references)
+    {
+        SyntaxToken? identifier = null;
+        var attributes = new List<AttributeListSyntax>();
+        TypeParameterConstraintClauseSyntax? clause = null;
+        foreach (var part in parameter.DeclaringType!.DeclaringSyntaxReferences
+                     .Select(reference => reference.GetSyntax()).OfType<TypeDeclarationSyntax>())
+        {
+            var written = part.TypeParameterList!.Parameters[parameter.Ordinal];
+            identifier ??= written.Identifier;
+            var constraint = clause is null
+                ? part.ConstraintClauses.FirstOrDefault(candidate => candidate.Name.Identifier.ValueText == parameter.Name)
+                : null;
+            if (written.AttributeLists.Count == 0 && constraint is null) continue;
+
+            var source = PartOf(part, projectedNames, references);
+            KeepContractAttributes(source, written.AttributeLists, implementing: false, references, attributes);
+            if (constraint is not null) clause = (TypeParameterConstraintClauseSyntax)source.Qualifier.Visit(constraint)!;
+        }
+
+        return (
+            WithoutTokenTrivia(SyntaxFactory.TypeParameter(SyntaxFactory.List(attributes), default,
+                identifier ?? throw InvalidOperationErrors.Internal("Interface type parameter has no source declaration."))),
+            clause is null ? null : WithoutTokenTrivia(clause));
+    }
+
+    private static T WithoutTokenTrivia<T>(T node) where T : SyntaxNode =>
+        node.ReplaceTokens(node.DescendantTokens(), (token, _) => token.WithoutTrivia());
+
+    private Part PartOf(MemberDeclarationSyntax syntax, IReadOnlySet<string> projectedNames, References references)
+    {
+        var model = _compilation.ContainsSyntaxTree(syntax.SyntaxTree) ? _compilation.GetSemanticModel(syntax.SyntaxTree) : null;
+        if (model is not null) references.Declarations.Add(syntax);
+        return new Part(syntax, model, new ScopeQualifier(model, _generator, references, projectedNames, _receiverIsSourceAssembly));
     }
 
     private MemberDeclarationSyntax ProjectMember(ISymbol member, IReadOnlySet<string> projectedNames, References references)
     {
-        Part PartOf(MemberDeclarationSyntax syntax)
-        {
-            var model = _compilation.ContainsSyntaxTree(syntax.SyntaxTree) ? _compilation.GetSemanticModel(syntax.SyntaxTree) : null;
-            if (model is not null) references.Declarations.Add(syntax);
-            return new Part(syntax, model, new ScopeQualifier(model, _generator, references, projectedNames, _receiverIsSourceAssembly));
-        }
-
         var source = DeclaringSyntax(member)
             ?? _generator.Declaration(member) as MemberDeclarationSyntax
             ?? throw InvalidOperationErrors.Internal("Interface member symbol has no projectable declaration.");
@@ -127,8 +187,10 @@ internal sealed class InterfaceMemberProjector
             _ => null,
         };
         var sources = new MemberSources(
-            PartOf(source),
-            implementation is not null && DeclaringSyntax(implementation) is { } implementationSource ? PartOf(implementationSource) : null,
+            PartOf(source, projectedNames, references),
+            implementation is not null && DeclaringSyntax(implementation) is { } implementationSource
+                ? PartOf(implementationSource, projectedNames, references)
+                : null,
             references);
 
         var declaration = Strip(member, sources);
@@ -146,7 +208,7 @@ internal sealed class InterfaceMemberProjector
             declaration = declaration.WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.UnsafeKeyword)));
         }
 
-        declaration = declaration.ReplaceTokens(declaration.DescendantTokens(), (token, _) => token.WithoutTrivia());
+        declaration = WithoutTokenTrivia(declaration);
         references.Types.AddRange(InterfaceNullableProjection.TypeRoles(declaration, member).Select(role => role.Type));
         return _nullable.Capture(declaration, member);
     }
@@ -176,7 +238,6 @@ internal sealed class InterfaceMemberProjector
         {
             case (MethodDeclarationSyntax method, IMethodSymbol methodSymbol):
                 var parameters = Qualified(method.ParameterList);
-                sources.References.Types.AddRange(methodSymbol.TypeParameters.SelectMany(parameter => parameter.ConstraintTypes));
                 return SyntaxFactory.MethodDeclaration(
                     attributes,
                     default,
@@ -310,6 +371,37 @@ internal sealed class InterfaceMemberProjector
     private static bool IsContractAttribute(INamedTypeSymbol? attributeClass) =>
         attributeClass is not null && _contractAttributes.Contains(attributeClass.ToDisplayString());
 
+    /// <summary>
+    /// The one place every attribute list (member, accessor, parameter, type parameter) is filtered and qualified:
+    /// only contract attributes are kept, decided on the original attribute (bound by the model), and each kept
+    /// attribute is emitted through its part's qualifier, which qualifies or inlines the names its arguments use and
+    /// records the types it spells. A dropped attribute is never visited, so it records nothing. Without a semantic
+    /// model (generator-built declarations) the attribute classes cannot be identified, so none are kept.
+    /// </summary>
+    private static void KeepContractAttributes(
+        Part part, SyntaxList<AttributeListSyntax> lists, bool implementing, References references, List<AttributeListSyntax> kept)
+    {
+        if (part.Model is null) return;
+        foreach (var list in lists)
+        {
+            // `field:` targets address a backing field the interface member does not have.
+            if (list.Target?.Identifier.IsKind(SyntaxKind.FieldKeyword) == true) continue;
+            var attributes = new List<AttributeSyntax>();
+            foreach (var attribute in list.Attributes)
+            {
+                var attributeClass = part.Model.GetSymbolInfo(attribute).Symbol?.ContainingType;
+                if (!IsContractAttribute(attributeClass) || implementing && IsCallerInfo(attributeClass!)) continue;
+                references.Types.Add(attributeClass!);
+                attributes.Add((AttributeSyntax)part.Qualifier.Visit(attribute)!);
+            }
+
+            if (attributes.Count > 0) kept.Add(list.WithAttributes(SyntaxFactory.SeparatedList(attributes)));
+        }
+    }
+
+    private static bool IsCallerInfo(INamedTypeSymbol attributeClass) =>
+        attributeClass.ToDisplayString().StartsWith("System.Runtime.CompilerServices.Caller", StringComparison.Ordinal);
+
     /// <summary>What the emitted declarations spell, recorded where each piece is emitted.</summary>
     internal sealed class References
     {
@@ -393,43 +485,15 @@ internal sealed class InterfaceMemberProjector
     /// </summary>
     private sealed record MemberSources(Part Definition, Part? Implementation, References References)
     {
-        /// <summary>
-        /// The one place every attribute list (member, accessor, parameter, type parameter) is filtered and qualified:
-        /// only contract attributes are kept, decided on the original attribute (bound by the model), and each kept
-        /// attribute is emitted through its part's qualifier, which qualifies or inlines the names its arguments use and
-        /// records the types it spells. A dropped attribute is never visited, so it records nothing. Without a semantic
-        /// model (generator-built declarations) the attribute classes cannot be identified, so none are kept.
-        /// </summary>
+        /// <summary>The contract attributes of the lists <paramref name="select"/> picks from both parts.</summary>
         public SyntaxList<AttributeListSyntax> ContractAttributes(Func<MemberDeclarationSyntax, SyntaxList<AttributeListSyntax>> select)
         {
             var kept = new List<AttributeListSyntax>();
-            Keep(Definition, implementing: false);
-            if (Implementation is not null) Keep(Implementation, implementing: true);
+            KeepContractAttributes(Definition, select(Definition.Syntax), implementing: false, References, kept);
+            if (Implementation is not null)
+                KeepContractAttributes(Implementation, select(Implementation.Syntax), implementing: true, References, kept);
             return SyntaxFactory.List(kept);
-
-            void Keep(Part part, bool implementing)
-            {
-                if (part.Model is null) return;
-                foreach (var list in select(part.Syntax))
-                {
-                    // `field:` targets address a backing field the interface member does not have.
-                    if (list.Target?.Identifier.IsKind(SyntaxKind.FieldKeyword) == true) continue;
-                    var attributes = new List<AttributeSyntax>();
-                    foreach (var attribute in list.Attributes)
-                    {
-                        var attributeClass = part.Model.GetSymbolInfo(attribute).Symbol?.ContainingType;
-                        if (!IsContractAttribute(attributeClass) || implementing && IsCallerInfo(attributeClass!)) continue;
-                        References.Types.Add(attributeClass!);
-                        attributes.Add((AttributeSyntax)part.Qualifier.Visit(attribute)!);
-                    }
-
-                    if (attributes.Count > 0) kept.Add(list.WithAttributes(SyntaxFactory.SeparatedList(attributes)));
-                }
-            }
         }
-
-        private static bool IsCallerInfo(INamedTypeSymbol attributeClass) =>
-            attributeClass.ToDisplayString().StartsWith("System.Runtime.CompilerServices.Caller", StringComparison.Ordinal);
     }
 
     // MinimallyQualifiedFormat is NameOnly: it would print a nested type as `Inner<U>` and lose its containing type.
@@ -597,6 +661,8 @@ internal sealed class InterfaceMemberProjector
                 default:
                     if (model!.GetAliasInfo(node) is { } emittedAlias) return SpellAlias(node, emittedAlias);
                     if (model.GetSymbolInfo(node).Symbol is INamedTypeSymbol unaliased) references.UnqualifiedTypes.Add(unaliased);
+                    // `nameof(T)` spells a type parameter no signature may use.
+                    if (model.GetSymbolInfo(node).Symbol is ITypeParameterSymbol parameter) references.Types.Add(parameter);
                     return null;
             }
         }
@@ -622,14 +688,43 @@ internal sealed class InterfaceMemberProjector
     }
 }
 
-/// <summary>One interface's projected members and what their declarations spell.</summary>
+/// <summary>
+/// The interface's type parameters and their syntax. A null record is an interface with no member, which declares none.
+/// </summary>
+internal sealed record InterfaceTypeParameterDeclarations(
+    InterfaceTypeParameters? TypeParameters,
+    IReadOnlyDictionary<ITypeParameterSymbol, (TypeParameterSyntax Parameter, TypeParameterConstraintClauseSyntax? Clause)> Syntax);
+
+/// <summary>One interface's projected members and type parameters, and what their declarations spell.</summary>
 internal sealed class InterfaceProjection(
-    Compilation compilation, IReadOnlyList<MemberDeclarationSyntax> members, InterfaceMemberProjector.References references)
+    Compilation compilation, InterfaceNullableProjection nullable, IReadOnlyList<MemberDeclarationSyntax> members,
+    InterfaceTypeParameterDeclarations header, InterfaceMemberProjector.References references)
 {
     internal IReadOnlyList<MemberDeclarationSyntax> Members { get; } = members;
 
+    /// <summary>Defined only for an interface with members.</summary>
+    internal InterfaceTypeParameters TypeParameters => header.TypeParameters
+        ?? throw InvalidOperationErrors.Internal("An interface without members declares no type parameters.");
+
+    /// <summary>The whole interface declaration. Call once: it records the nullable slots of the constraint clauses.</summary>
+    internal InterfaceDeclarationSyntax Declare(string interfaceName, SyntaxToken accessibility)
+    {
+        var declaration = SyntaxFactory.InterfaceDeclaration(interfaceName)
+            .WithModifiers(SyntaxFactory.TokenList(accessibility))
+            .WithMembers(SyntaxFactory.List(Members));
+        if (TypeParameters.Arity == 0) return declaration;
+
+        declaration = declaration
+            .WithTypeParameterList(SyntaxFactory.TypeParameterList(SyntaxFactory.SeparatedList(
+                TypeParameters.Symbols.Select(parameter => header.Syntax[parameter].Parameter))))
+            .WithConstraintClauses(SyntaxFactory.List(TypeParameters.Symbols
+                .Select(parameter => header.Syntax[parameter].Clause).OfType<TypeParameterConstraintClauseSyntax>()));
+        return nullable.CaptureHeader(declaration, TypeParameters.Symbols);
+    }
+
     internal IReadOnlyCollection<ITypeSymbol> ReferencedTypes { get; } = references.Types
         .SelectMany(TypeNamespaceWalker.Enumerate)
+        .Where(type => type is not ITypeParameterSymbol)
         .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
         .ToArray();
 
