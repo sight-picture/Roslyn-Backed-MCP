@@ -206,7 +206,7 @@ public static class ServiceCollectionExtensions
             return new WorkspaceDriftService(
                 manager,
                 manager as ILoadedInputSource
-                    ?? throw new InvalidOperationException("The workspace manager cannot supply what a load read."),
+                    ?? throw InvalidOperationErrors.Internal("The workspace manager cannot supply what a load read."),
                 sp.GetRequiredService<ILogger<WorkspaceDriftService>>());
         });
         services.AddSingleton<IChangeSignatureService, ChangeSignatureService>();
