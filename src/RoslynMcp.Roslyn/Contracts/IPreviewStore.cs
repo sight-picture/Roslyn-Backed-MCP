@@ -37,13 +37,11 @@ public interface IPreviewStore
     /// before mutating the workspace.
     /// </summary>
     /// <remarks>
-    /// The <paramref name="changes"/>-shaped sibling below already covers producers that hand the
-    /// store a computed diff; this declaration covers the three producers that pass the truncation
-    /// flag directly (<c>EditService</c> and <c>FixAllService</c>), which
-    /// could not be tagged at all while the concrete <c>PreviewStore</c> implemented this shape
-    /// without the interface declaring it. Default implementation drops <paramref name="kind"/> and
-    /// delegates to the untagged overload, so existing test fakes (and any out-of-tree
-    /// implementations) keep compiling; only stores that actually persist provenance override it.
+    /// The <paramref name="changes"/>-shaped sibling below covers producers that hand the store a
+    /// computed diff; this declaration is for a caller that holds only the truncation flag. Default
+    /// implementation drops <paramref name="kind"/> and delegates to the untagged overload, so
+    /// existing test fakes (and any out-of-tree implementations) keep compiling; only stores that
+    /// actually persist provenance override it.
     /// </remarks>
     /// <param name="kind">The producer family that created this preview.</param>
     string Store(

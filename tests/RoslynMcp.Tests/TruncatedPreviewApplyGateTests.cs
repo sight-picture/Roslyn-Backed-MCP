@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Microsoft.CodeAnalysis.Text;
 using ModelContextProtocol.Server;
@@ -261,6 +262,106 @@ public sealed class TruncatedPreviewApplyGateTests : IsolatedWorkspaceTestBase
             preview.PreviewToken, "test_apply", force: true, CancellationToken.None);
         Assert.IsTrue(forced.Success, forced.Error);
         Assert.IsTrue(File.Exists(path));
+    }
+
+    /// <summary>
+    /// Producers that build their own review: a file whose diff is cut keeps its entry, and the
+    /// apply needs `force`.
+    /// </summary>
+    [TestMethod]
+    [DataRow("multi-file-edit")]
+    [DataRow("shared-expression")]
+    [DataRow("restructure")]
+    [DataRow("string-literal")]
+    [DataRow("change-signature")]
+    [DataRow("parameter-object")]
+    public async Task Producer_Cut_Review_Is_Not_Applied(string producer)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "LargeSource.cs");
+        var source = LargeSource(producer);
+        await File.WriteAllTextAsync(path, source);
+        var workspaceId = await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await PreviewAsync(producer, workspaceId, path, source);
+
+        var change = preview.Changes.Single(item => item.FilePath == path);
+        StringAssert.Contains(change.UnifiedDiff, "@@ truncated @@", "The fixture must exceed the review budget.");
+
+        var refused = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsFalse(refused.Success, "A cut review must not apply without force.");
+        StringAssert.Contains(refused.Error, "force: true");
+        Assert.AreEqual(source, await File.ReadAllTextAsync(path), "A refused apply must not write.");
+
+        var forced = await RefactoringService.ApplyRefactoringAsync(
+            preview.PreviewToken, "test_apply", force: true, CancellationToken.None);
+
+        Assert.IsTrue(forced.Success, forced.Error);
+        Assert.AreNotEqual(source, await File.ReadAllTextAsync(path), "A forced apply must write.");
+    }
+
+    // One changed line per member; 1,200 of them put the file's diff past the 64 KiB review budget.
+    private static string LargeSource(string producer)
+    {
+        var (declaration, member) = producer switch
+        {
+            "multi-file-edit" => ("", "public int M{0}() => {0};"),
+            "shared-expression" => ("", "public string M{0}(string input) => input.Trim().ToUpperInvariant();"),
+            "restructure" => ("", "public string M{0}(string input) => input.Trim();"),
+            "string-literal" => (
+                "public const string Prefix = \"report:\";\n    public static string Use(string value) => value;",
+                "public string M{0}() => Use(\"report:\");"),
+            "change-signature" => ("public static int Target(int a, int unused) => a;", "public int M{0}() => Target({0}, 0);"),
+            "parameter-object" => ("public static int Target(int a, int b) => a + b;", "public int M{0}() => Target({0}, 0);"),
+            _ => throw new ArgumentOutOfRangeException(nameof(producer), producer, null),
+        };
+        var members = string.Concat(Enumerable.Range(0, 1200)
+            .Select(index => "    " + member.Replace("{0}", index.ToString(CultureInfo.InvariantCulture)) + "\n"));
+        return $"namespace SampleLib;\n\npublic class LargeSource\n{{\n    {declaration}\n{members}}}\n";
+    }
+
+    private static Task<RefactoringPreviewDto> PreviewAsync(string producer, string workspaceId, string path, string source)
+    {
+        var ct = CancellationToken.None;
+        var scope = new RestructureScope(path, null);
+        // 1-based position of the first occurrence of a marker in the generated source.
+        (int Line, int Column) At(string marker)
+        {
+            var head = source[..source.IndexOf(marker, StringComparison.Ordinal)];
+            return (head.Count(character => character == '\n') + 1, head.Length - head.LastIndexOf('\n'));
+        }
+
+        switch (producer)
+        {
+            case "multi-file-edit":
+                return EditService.PreviewMultiFileTextEditsAsync(
+                    workspaceId,
+                    [new FileEditsDto(path, [new TextEditDto(1, 1, 1, 1, "// " + new string('x', 80_000) + "\n")])],
+                    ct);
+            case "shared-expression":
+                var start = At("input.Trim()");
+                return ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
+                    workspaceId, path, start.Line, start.Column,
+                    start.Line, start.Column + "input.Trim().ToUpperInvariant()".Length,
+                    "Normalize", "private", allowCrossFile: false, ct);
+            case "restructure":
+                return new RestructureService(WorkspaceManager, PreviewStore)
+                    .PreviewRestructureAsync(workspaceId, "__value__.Trim()", "__value__.TrimEnd()", scope, ct);
+            case "string-literal":
+                return new StringLiteralReplaceService(WorkspaceManager, PreviewStore).PreviewReplaceAsync(
+                    workspaceId, [new StringLiteralReplacementDto("report:", "LargeSource.Prefix", null)], scope, ct);
+            case "change-signature":
+                var removed = At("Target");
+                return new ChangeSignatureService(WorkspaceManager, PreviewStore, RefactoringService)
+                    .PreviewChangeSignatureAsync(workspaceId, SymbolLocator.BySource(path, removed.Line, removed.Column),
+                        new ChangeSignatureRequest("remove", Name: "unused"), ct);
+            default:
+                var grouped = At("Target");
+                return ParameterObjectService.PreviewParameterObjectAsync(
+                    workspaceId, SymbolLocator.BySource(path, grouped.Line, grouped.Column),
+                    new ParameterObjectPreviewRequest(["a", "b"], "TargetArgs"), ct);
+        }
     }
 
     private static async Task<(string Token, string Path)> StoreDogEditAsync(string workspaceId, bool diffTruncated)

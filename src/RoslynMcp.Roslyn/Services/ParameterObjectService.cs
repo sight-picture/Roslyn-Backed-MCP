@@ -133,13 +133,14 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         await EnforceSharedFileOwnersStillCompileAsync(solution, accumulator, ct).ConfigureAwait(false);
 
         // Linked and multi-target owners share one physical file, which gets one diff.
-        var changes = (await BuildFileChangesAsync(accumulator, solution, originalTexts, newDoc.Id, ct).ConfigureAwait(false))
-            .DistinctBy(change => change.FilePath, FileSystemPath.Comparer)
+        var fileEdits = (await CollectFileEditsAsync(accumulator, originalTexts, newDoc.Id, ct).ConfigureAwait(false))
+            .DistinctBy(edit => edit.FilePath, FileSystemPath.Comparer)
             .ToList();
-        if (changes.Count == 0)
+        if (fileEdits.Count == 0)
             throw new PublicInvalidOperationException(
                 "parameter_object_preview produced no changes — verify the target method actually has parameters to group.");
 
+        var changes = SolutionDiffHelper.RenderReview(fileEdits, SolutionDiffHelper.NoOmission);
         var description = $"Group {groupedParameters.Count} parameter(s) of {method.ToDisplayString()} into new record '{request.NewTypeName}'";
         var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description, changes);
 
@@ -1874,31 +1875,28 @@ public sealed partial class ParameterObjectService : IParameterObjectService
         return text;
     }
 
-    private static async Task<List<FileChangeDto>> BuildFileChangesAsync(
+    private static async Task<List<(string FilePath, string Before, string After)>> CollectFileEditsAsync(
         Solution accumulator,
-        Solution baseline,
         Dictionary<DocumentId, string> originalTexts,
         DocumentId addedDocId,
         CancellationToken ct)
     {
-        var changes = new List<FileChangeDto>();
+        var fileEdits = new List<(string FilePath, string Before, string After)>();
         foreach (var (docId, originalText) in originalTexts)
         {
             var finalDoc = accumulator.GetDocument(docId);
             if (finalDoc is null) continue;
             var finalText = (await finalDoc.GetTextAsync(ct).ConfigureAwait(false)).ToString();
             if (string.Equals(finalText, originalText, StringComparison.Ordinal)) continue;
-            var filePath = finalDoc.FilePath ?? finalDoc.Name;
-            changes.Add(new FileChangeDto(filePath, DiffGenerator.GenerateUnifiedDiff(originalText, finalText, filePath)));
+            fileEdits.Add((finalDoc.FilePath ?? finalDoc.Name, originalText, finalText));
         }
 
         var addedDoc = accumulator.GetDocument(addedDocId);
         if (addedDoc is not null)
         {
             var addedText = (await addedDoc.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-            var addedPath = addedDoc.FilePath ?? addedDoc.Name;
-            changes.Add(new FileChangeDto(addedPath, DiffGenerator.GenerateUnifiedDiff(string.Empty, addedText, addedPath)));
+            fileEdits.Add((addedDoc.FilePath ?? addedDoc.Name, string.Empty, addedText));
         }
-        return changes;
+        return fileEdits;
     }
 }

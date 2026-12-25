@@ -34,7 +34,7 @@ public class SolutionDiffHelperTests
         var small = HunkedEdit("Small.cs", 1);
         var shownBefore = DiffGenerator.GenerateUnifiedDiff(second.Before, second.After, second.FilePath);
 
-        var changes = SolutionDiffHelper.RenderReview([first, second, small]);
+        var changes = SolutionDiffHelper.RenderReview([first, second, small], SolutionDiffHelper.DefaultMaxTotalChars);
 
         CollectionAssert.AreEqual(new[] { "First.cs", "Second.cs", "Small.cs" }, changes.Select(change => change.FilePath).ToArray());
         CollectionAssert.AreEqual(new[] { false, true, false }, changes.Select(change => change.IsTruncated).ToArray());
@@ -42,12 +42,33 @@ public class SolutionDiffHelperTests
         StringAssert.StartsWith(changes[1].UnifiedDiff, shownBefore[..shownBefore.IndexOf("@@ truncated @@", StringComparison.Ordinal)]);
 
         var oversized = HunkedEdit("Oversized.cs", 800);
-        var alone = SolutionDiffHelper.RenderReview([oversized]).Single();
+        var alone = SolutionDiffHelper.RenderReview([oversized], SolutionDiffHelper.DefaultMaxTotalChars).Single();
 
         Assert.AreEqual("Oversized.cs", alone.FilePath, "One cut file needs no omission sentinel.");
         Assert.IsTrue(alone.IsTruncated);
         Assert.IsTrue(alone.UnifiedDiff.Length > DiffGenerator.DefaultMaxDiffChars, "A lone cut file is shown up to the total budget.");
         StringAssert.Contains(alone.UnifiedDiff, "@@ truncated @@");
+    }
+
+    // Keeping every file must not become a way to grow a review that is already over its budget.
+    [TestMethod]
+    public void Unbounded_Omission_Never_Enlarges_Past_The_Review_Budget()
+    {
+        var large = Enumerable.Range(0, 6).Select(index => HunkedEdit($"Large{index}.cs", 200)).ToArray();
+        var unchanged = (FilePath: "Unchanged.cs", Before: "same\n", After: "same\n");
+
+        var changes = SolutionDiffHelper.RenderReview([.. large, unchanged, large[0]], SolutionDiffHelper.NoOmission);
+
+        CollectionAssert.AreEqual(
+            large.Select(file => file.FilePath).Append(unchanged.FilePath).ToArray(),
+            changes.Select(change => change.FilePath).ToArray(),
+            "No file is omitted, an unchanged file keeps its entry and an identical edit is listed once.");
+        Assert.AreEqual(string.Empty, changes[^1].UnifiedDiff);
+        foreach (var (file, change) in large.Zip(changes))
+        {
+            Assert.IsTrue(change.IsTruncated, file.FilePath);
+            Assert.AreEqual(DiffGenerator.GenerateUnifiedDiff(file.Before, file.After, file.FilePath), change.UnifiedDiff);
+        }
     }
 
     // One hunk per edited line, about 200 characters each.
