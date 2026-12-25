@@ -15,3 +15,22 @@ Reject a last-parameter removal when a known `JsonConstructor` or `ActivatorUtil
 This changes the output of an experimental refactoring, with no new wire fields or stable category changes. It does not promise compatibility for reflection that explicitly enumerates the old constructor signature; changing that signature is the requested operation.
 
 For migration, inspect the generated marker constructor in the preview instead of assuming last-parameter removal produces a literal parameterless constructor. Keep the generated marker argument at edited calls. Existing default construction and default serializer activation require no consumer rewrites.
+
+## Addendum 2026-12-25: positional records
+
+`change_signature_preview` accepts add and remove on positional records.
+
+A record struct gaining its first parameter keeps the positional list on the type, because the list synthesizes the properties. An added `public R() : this(default(T), ...)` (`default(T)!` unless `T` is a value type or nullable) is the runtime-zero path; runtime `method:` attributes move to it, and compiler/analyzer call contracts stay on both constructors. Removing the last parameter uses the marker constructor above.
+
+The preview is refused, not repaired, when the edit would break or redirect a use of a synthesized member: 
+
+- a positional property read (including `with` and property patterns);
+- `Deconstruct` in a deconstruction or positional pattern;
+- a derived record that would start or stop synthesizing its own positional property. This holds even when the derived record forwards the same value: moving the property changes `ToString` and serialization order, drops the base property's attributes, and interacts with hand-written copy and equality members;
+- an interface member, in the record or a derived one, that another member would implement;
+- a `Length`/`Count` property that an index or list pattern would pick up;
+- a dynamic access to the name of a removed synthesized property or to `Deconstruct`. The receiver's runtime type is unknown, so an unrelated dynamic access of that name is refused too.
+
+Rewriting those uses would change what the caller reads or assigns. Warnings state what the accepted edit changes. Reflection-based access and consumers outside the loaded solution are not checked.
+
+Documentation and comments above a `method:` attribute list stay on the struct when that list moves to a generated constructor.

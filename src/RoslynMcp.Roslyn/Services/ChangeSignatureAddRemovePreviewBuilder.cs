@@ -382,6 +382,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var declarationKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         var declarations = new Dictionary<DocumentId, Dictionary<SyntaxNode, SyntaxAnnotation>>();
         var retainedBindings = new ChangeSignatureRetainedBindings();
+        var positionalRecord = false;
         foreach (var symbol in related)
         {
             foreach (var reference in symbol.DeclaringSyntaxReferences)
@@ -404,7 +405,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                     declarations[document.Id] = entries = [];
                 entries[declaration] = new SyntaxAnnotation(DeclarationTag, key);
                 var updatedList = updateDeclaration(list);
-                retainedBindings.Track(list, updatedList);
+                var positional = symbol.ContainingType.IsRecord && declaration is TypeDeclarationSyntax;
+                positionalRecord |= positional;
+                retainedBindings.Track(list, updatedList, positional ? symbol.ContainingType : null);
                 var construction = constructionPlans.TryGetValue(identity, out var existingConstruction)
                     ? existingConstruction : ChangeSignatureStructConstruction.Create(symbol, list, updatedList);
                 if (construction is not null)
@@ -485,7 +488,15 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             var documentRetained = new List<ChangeSignatureRetainedBindings.Entry>();
             string RetainedIdentity(IMethodSymbol m) => TargetIdentity(m, declarationKeys, getSymbolIdentity);
             if (declarations.TryGetValue(document.Id, out var ownDeclarations))
-                foreach (var (node, annotation) in ownDeclarations) AddAnnotation(annotations, node, annotation);
+                foreach (var (node, annotation) in ownDeclarations)
+                {
+                    AddAnnotation(annotations, node, annotation);
+                    // Tagged like arguments: verification skips whatever lived inside one the edit removed.
+                    var parameters = node is BaseMethodDeclarationSyntax ordinary
+                        ? ordinary.ParameterList : ((TypeDeclarationSyntax)node).ParameterList!;
+                    foreach (var parameter in parameters.Parameters)
+                        AddAnnotation(annotations, parameter, new SyntaxAnnotation(ArgumentTag));
+                }
             if (constructionOwners.TryGetValue(document.Id, out var ownConstructionOwners))
             {
                 foreach (var (node, plan) in ownConstructionOwners) AddAnnotation(annotations, node, plan.Annotation);
@@ -641,7 +652,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                         TypeDeclarationSyntax { ParameterList: { } primaryList } declaration
                             when constructionOwners.TryGetValue(document.Id, out var owners)
                                 && owners.Values.SingleOrDefault(plan => original.HasAnnotation(plan.Annotation)) is { } plan
-                            => plan.RewritePrimary(declaration, primaryList, updateDeclaration(primaryList), DeclarationTag),
+                            => plan.RewritePrimary(declaration, primaryList, updateDeclaration(primaryList), DeclarationTag,
+                                type => model.GetSpeculativeTypeInfo(((TypeDeclarationSyntax)original).ParameterList!.SpanStart,
+                                    type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type?.IsValueType == true),
                         TypeDeclarationSyntax { ParameterList: { } primaryList } declaration => declaration.WithParameterList(updateDeclaration(primaryList)),
                         _ => rewritten,
                     };
@@ -741,11 +754,14 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
 
         candidate = await RestoreUnchangedDocumentTreesAsync(solution, candidate, affectedProjects, changedDocuments, ct).ConfigureAwait(false);
         candidate = await FreezeDriftedCallerInfoAsync(candidate, evidence, changedDocuments, ct).ConfigureAwait(false);
-        var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
-        // After diagnostics and call bindings, so an edit those already refuse keeps its message.
         Func<IMethodSymbol, string> candidateIdentity = new DocumentMethodIdentities().Get;
-        await retainedBindings.VerifyAsync(candidate, retainedEvidence,
-            m => TargetIdentity(m, declarationKeys, candidateIdentity), ct).ConfigureAwait(false);
+        Task VerifyRetainedAsync() => retainedBindings.VerifyAsync(candidate, retainedEvidence,
+            m => TargetIdentity(m, declarationKeys, candidateIdentity), ct);
+        // A use of a record's synthesized member also fails to compile; checking it first names the cause.
+        if (positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
+        var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
+        // Otherwise after diagnostics and call bindings, so an edit those already refuse keeps its message.
+        if (!positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
         // Drop verification-only annotations and unchanged document versions from the public preview.
         var accumulator = solution;
         var changes = new List<FileChangeDto>();
@@ -1494,7 +1510,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
     private static string TargetIdentity(IMethodSymbol method, Dictionary<string, string> originals, Func<IMethodSymbol, string> getSymbolIdentity)
     {
         var canonical = CanonicalDefinition(method);
-        foreach (var reference in canonical.DeclaringSyntaxReferences)
+        // A synthesized member reports the type declaration, whose tag belongs to the primary constructor.
+        foreach (var reference in canonical.IsImplicitlyDeclared ? [] : canonical.DeclaringSyntaxReferences)
         {
             var annotation = reference.GetSyntax().GetAnnotations(DeclarationTag).FirstOrDefault();
             if (annotation?.Data is { } key) return key;
