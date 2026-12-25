@@ -382,6 +382,94 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
     }
 
     [TestMethod]
+    [DataRow("composite")]
+    [DataRow("project")]
+    public async Task ForwardReloadDropsProject_ReportsFailureAndRevertRestores(string route)
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        var project = Services.WorkspaceManager.GetCurrentSolution(id).Projects.Single().FilePath!;
+        var original = await File.ReadAllBytesAsync(project);
+        var version = Services.WorkspaceManager.GetCurrentVersion(id);
+        ApplyResultDto result;
+        if (route == "composite")
+        {
+            var previews = new CompositePreviewStore();
+            var token = previews.Store(id, version, "B", [new CompositeFileMutation(project, "<Project", CompositeFileMutationMode.Edit)]);
+            var service = new CompositeApplyOrchestrator(Services.WorkspaceManager, previews, Services.ChangeTracker,
+                undoService: Services.UndoService);
+            result = await service.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
+        }
+        else
+        {
+            var service = CreateProjectMutation(Services.WorkspaceManager, out var previews);
+            var token = previews.Store(id, project, "<Project", version, "B");
+            result = await service.ApplyProjectMutationAsync(token, CancellationToken.None);
+        }
+
+        Assert.IsFalse(result.Success);
+        CollectionAssert.AreEqual(new[] { project }, result.AppliedFiles.ToArray());
+        StringAssert.Contains(result.Error, "did not load a project");
+        Assert.IsTrue(await Services.UndoService.RevertAsync(id, CancellationToken.None));
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(project));
+        Assert.IsNotEmpty(Services.WorkspaceManager.GetCurrentSolution(id).Projects.Single().DocumentIds);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CompensationReloadDropsProject_RecoveryFollowsWorkspaceApply(bool applied)
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
+        var project = Services.WorkspaceManager.GetCurrentSolution(id).Projects.Single();
+        var projectPath = project.FilePath!;
+        var projectBytes = await File.ReadAllBytesAsync(projectPath);
+        var cat = fixture.GetPath("SampleLib", "Cat.cs");
+        var broken = false;
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager)
+        {
+            Apply = (workspaceId, solution) => applied && Services.WorkspaceManager.TryApplyChanges(workspaceId, solution),
+            Reload = async workspaceId =>
+            {
+                if (!broken)
+                {
+                    broken = true;
+                    await File.WriteAllTextAsync(projectPath, "<Project");
+                }
+                return await Services.WorkspaceManager.ReloadAsync(workspaceId, CancellationToken.None);
+            },
+        };
+        var files = new DiagnosticFileSystem("project") { ProjectPath = projectPath };
+        var (service, token) = await CreateRefactoringAsync(manager, id, [cat], files,
+            solution => solution.AddDocument(DocumentId.CreateNewId(project.Id), "WitnessAdded.cs",
+                SourceText.From("class WitnessAdded {}"), filePath: fixture.GetPath("SampleLib", "WitnessAdded.cs")));
+
+        var result = await service.ApplyRefactoringAsync(token, "rename_apply", CancellationToken.None);
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual("Failed to apply changes to the workspace.", result.Error);
+        Assert.IsTrue(broken, "The compensating reload must have run.");
+        Assert.AreEqual(applied, files.ProjectFault, "Only an accepted apply reaches the SDK project restore.");
+        if (applied)
+        {
+            Assert.AreEqual("Refactoring B", Services.UndoService.GetLastOperation(id)?.Description);
+            Assert.IsFalse(await Services.UndoService.RevertAsync(id, CancellationToken.None),
+                "A recovery reload that still loses the project must stay retryable.");
+            await File.WriteAllBytesAsync(projectPath, projectBytes);
+            Assert.IsTrue(await Services.UndoService.RevertAsync(id, CancellationToken.None));
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(projectPath, projectBytes);
+            await RequirePriorUndoAsync(id, prior);
+        }
+    }
+
+    [TestMethod]
     [DataRow("owned")]
     [DataRow("prefix")]
     [DataRow("reload-foreign")]

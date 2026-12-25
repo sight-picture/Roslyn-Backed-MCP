@@ -58,6 +58,7 @@ internal sealed class DocumentSetPersistenceService
             // document paths before the first snapshot or write, including imported files.
             WorkspacePhysicalPathGuard.EnsureChangedDocumentPathsArePhysical(currentSolution, modifiedSolution);
             persistenceState = await CreatePersistenceStateAsync(
+                workspaceId,
                 currentSolution,
                 modifiedSolution,
                 solutionChanges,
@@ -110,6 +111,7 @@ internal sealed class DocumentSetPersistenceService
     }
 
     private async Task<DocumentSetPersistenceState> CreatePersistenceStateAsync(
+        string workspaceId,
         Solution currentSolution,
         Solution modifiedSolution,
         SolutionChanges solutionChanges,
@@ -147,7 +149,8 @@ internal sealed class DocumentSetPersistenceService
                 .SelectMany(change => change.GetRemovedDocuments())
                 .Select(id => currentSolution.GetDocument(id)?.FilePath)
                 .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(path => Path.GetFullPath(path!)));
+                .Select(path => Path.GetFullPath(path!)),
+            WorkspaceProjectLoss.LoadedProjectFiles(_workspace.GetStatus(workspaceId)));
     }
 
     private async Task PersistCoreAsync(
@@ -913,9 +916,16 @@ internal sealed class DocumentSetPersistenceService
         }
 
         var reloadFailed = false;
+        var lostProject = false;
         try
         {
-            await _workspace.ReloadAsync(workspaceId, CancellationToken.None).ConfigureAwait(false);
+            var status = await _workspace.ReloadAsync(workspaceId, CancellationToken.None).ConfigureAwait(false);
+            if (WorkspaceProjectLoss.FindLostProject(status, persistenceState.LoadedProjectFiles) is { } projectFile)
+            {
+                lostProject = true;
+                _logger.LogWarning("Rollback reload for {WorkspaceId} did not load project {ProjectFile}.",
+                    workspaceId, projectFile);
+            }
         }
         catch (Exception ex)
         {
@@ -956,7 +966,7 @@ internal sealed class DocumentSetPersistenceService
         }
 
         reportRecovery?.Invoke(new RollbackRecovery(ownedResiduals, persistenceState.HasForeignPaths,
-            persistenceState.WorkspaceApplied && reloadFailed));
+            persistenceState.WorkspaceApplied && (reloadFailed || lostProject)));
 
         if (rollbackFailures.Count == 0)
         {
@@ -1003,8 +1013,10 @@ internal sealed class DocumentSetPersistenceService
         IReadOnlyDictionary<string, CsprojSemanticEquality.ProjectFileSnapshot> allCsprojSnapshots,
         IReadOnlyDictionary<string, FileMutationSnapshot> fileSnapshots,
         IReadOnlyList<ProjectReferenceMutationRenderer.Mutation> projectFileMutations,
-        IEnumerable<string> removedDocumentPaths)
+        IEnumerable<string> removedDocumentPaths,
+        IReadOnlyList<string> loadedProjectFiles)
     {
+        public IReadOnlyList<string> LoadedProjectFiles { get; } = loadedProjectFiles;
         private readonly HashSet<string> _overwritablePaths = new(removedDocumentPaths, FileSystemPath.Comparer);
         private readonly Dictionary<string, List<FileMutationSnapshot>> _ownedPostStates =
             new(FileSystemPath.Comparer);
