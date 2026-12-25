@@ -1,6 +1,6 @@
 # never-restored-implicit-project-restore-flag — Report restore-required for a never-restored project with only implicit packages
 
-**row:** `never-restored-implicit-project-restore-flag` · **pri:** `Medium` · **size:** `M` · **verified:** `f45968955835e274198140aeebccec47e9ec31c1`
+**row:** `never-restored-implicit-project-restore-flag` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -15,3 +15,7 @@
 ## Evidence
 
 - Trigger: load before the first restore. Harm: status does not ask for a restore and auto-restore is skipped, then compile_check reports errors. P2, L2, origin pre-existing, I-row I5. By reading, not reproduced; a load diagnostic may cover it.
+
+## Notes
+
+Unselected 2026-12-25: the complete fix must follow inherited references (A->B->C shapes that compile today), and its 5.x class is uncertain. Trigger to revisit: operator ruling or the next major.

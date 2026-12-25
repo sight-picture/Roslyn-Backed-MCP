@@ -52,7 +52,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | [composite-batch-final-diff-composition](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2105) (shipped, PR #2105) | Medium / M | — | Review the complete initial-to-final composite delta |
 | [extract-and-wire-same-file-composition](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2030) (shipped, PR #2030) | Medium / M | — | Compose DI edits on the extracted snapshot |
 | `cross-project-interface-reference-binding` (shipped, #1910) | High / M | — | Bind generated interface uses to the generated symbol |
-| [cross-project-interface-generic-type-parameters](../items/cross-project-interface-generic-type-parameters.md) | Medium / M | — | Preserve generic parameters in extracted interfaces |
+| cross-project-interface-generic-type-parameters (closed) | Medium / M | — | Preserve generic parameters in extracted interfaces |
 | [cross-project-interface-signature-dependencies](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2030) (shipped, PR #2030) | High / M | — | Validate emitted interface signature dependencies |
 | `extract-and-wire-semantic-registration-rewrite` (closed) | Medium / M | — | Rewrite bound DI registrations semantically |
 | `file-move-namespace-text-encoding` (shipped, PR 1862) | High / S | — | Preserve encoding during moved namespace rewrites |

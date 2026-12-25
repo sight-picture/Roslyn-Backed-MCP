@@ -16,3 +16,7 @@
 
 - Native verification against an exact `403de745` archive executed 1 originally, 0 from the compiling preview, and 0 from reparsed applied source. `BuildInvocation` reads all outer captures before evaluating the moved expression.
 - The in-progress lexical fix enabled `Pair(v => v + 1, update(), number)`. Its native proof executed 2 originally and 1 in both preview and applied source. The baseline generated an invalid reference to `v`, so the wrong result becomes newly reachable with lexical-boundary work.
+
+## Notes
+
+Parked 2026-12-25 after three cold plan reviews found new I4 gaps. Choice: (A, recommended) allow refusing shared captures read before an effect, or (B) require evaluation-order analysis. shared-expression-capture-lexical-boundary waits behind this row.

@@ -1,6 +1,6 @@
 # workspace-drift-check-misses-new-and-preserved-mtime-files — Detect new files and timestamp-preserving edits in workspace_drift_check
 
-**row:** `workspace-drift-check-misses-new-and-preserved-mtime-files` · **pri:** `Medium` · **size:** `M` · **verified:** `b4e670709bd864894c93295dbb601e3e25f3a449`
+**row:** `workspace-drift-check-misses-new-and-preserved-mtime-files` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -18,3 +18,7 @@
 
 - Impact: the tool answers `noop` while the workspace is stale, P2. Reach L2. Origin pre-existing. Route: I5.
 - Read from source at `b4e67070`; no test run. Sketched in PR #2421.
+
+## Notes
+
+Parked 2026-12-25. Complete design is 4 PRs (test double, reload, drift, unwatched load inputs), over the file budget. Choice: A approve all four; B ship three and file the fourth (recommended); C defer. Residual: exact revert on FAT/exFAT within one load.
