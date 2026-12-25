@@ -547,13 +547,8 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         await File.WriteAllTextAsync(path, source);
         var workspaceId = await workspace.LoadAsync();
 
-        var lines = source.Replace("\r\n", "\n").Split('\n');
-        var line = Array.FindIndex(lines, text => text.Contains(expression, StringComparison.Ordinal));
-        var column = lines[line].IndexOf(expression, StringComparison.Ordinal) + 1;
-        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-            ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
-                workspaceId, path, line + 1, column, line + 1, column + expression.Length,
-                "Helper", "private", allowCrossFile: false, CancellationToken.None));
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewFirstAsync(workspaceId, path, source, expression, "Helper", "private"));
 
         StringAssert.Contains(refusal.Message, message);
         FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
@@ -633,13 +628,19 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         await File.WriteAllTextAsync(path, owner);
         if (other is not null)
             await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "SharedNameOther.cs"), other);
-        await workspace.LoadAsync();
+        var workspaceId = await workspace.LoadAsync();
+        return await PreviewFirstAsync(workspaceId, path, owner, expression, helperName, accessibility);
+    }
 
-        var lines = owner.Replace("\r\n", "\n").Split('\n');
+    // Selects the first occurrence of `expression` in `source`, the text written to `path`.
+    private static Task<RefactoringPreviewDto> PreviewFirstAsync(
+        string workspaceId, string path, string source, string expression, string helperName, string accessibility)
+    {
+        var lines = source.Replace("\r\n", "\n").Split('\n');
         var line = Array.FindIndex(lines, text => text.Contains(expression, StringComparison.Ordinal));
         var column = lines[line].IndexOf(expression, StringComparison.Ordinal) + 1;
-        return await ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
-            workspace.WorkspaceId, path, line + 1, column, line + 1, column + expression.Length,
+        return ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
+            workspaceId, path, line + 1, column, line + 1, column + expression.Length,
             helperName, accessibility, allowCrossFile: false, CancellationToken.None);
     }
 
