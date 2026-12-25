@@ -438,6 +438,25 @@ public sealed class WorkspaceDriftServiceTests : IsolatedWorkspaceTestBase
         CollectionAssert.AreEqual(present ? [] : new[] { fixture.Source }, result.FilesDrifted.ToArray());
     }
 
+    /// <summary>The workspace dropped the document with the file, so the removal is not drift.</summary>
+    [TestMethod]
+    public async Task CheckDriftAsync_DocumentDeletedByServerApply_ReturnsNotStale()
+    {
+        await RunWithDriftProjectAsync(async (fixture, id) =>
+        {
+            var preview = await FileOperationService.PreviewDeleteFileAsync(
+                id, new DeleteFileDto(fixture.Source), CancellationToken.None);
+            var applied = await RefactoringService.ApplyRefactoringAsync(
+                preview.PreviewToken, "test_apply", CancellationToken.None);
+            Assert.IsTrue(applied.Success, applied.Error);
+            Assert.IsFalse(File.Exists(fixture.Source), "Precondition: the apply deletes the file.");
+
+            var result = await WorkspaceDriftService.CheckDriftAsync(id, CancellationToken.None);
+
+            AssertNoDrift(result);
+        });
+    }
+
     private static void AssertNoDrift(WorkspaceDriftResult result)
     {
         Assert.AreEqual(0, result.FilesDrifted.Count, $"Drifted: [{string.Join(", ", result.FilesDrifted)}]");
