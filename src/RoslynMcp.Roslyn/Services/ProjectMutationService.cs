@@ -506,8 +506,10 @@ public sealed class ProjectMutationService : IProjectMutationService
         var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath!;
         var packagesPropsPath = policy.BaseFile(loadedPath)
             ?? throw MissingPackagesProps(workspaceId);
+        var exemptFile = CentralPackagePolicy.SelfEnabledFile(
+            MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath));
         await CentralPackagePolicy.RequireMayOpenAsync(
-            _validatePath, workspaceId, packagesPropsPath, loadedPath, ct).ConfigureAwait(false);
+            _validatePath, workspaceId, packagesPropsPath, exemptFile, ct).ConfigureAwait(false);
 
         return await PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
         {
@@ -541,19 +543,20 @@ public sealed class ProjectMutationService : IProjectMutationService
         var owners = CentralPackagePolicy.Owners(policy.Projects, request.PackageId);
         var warnings = policy.UnevaluatedWarnings.ToList();
 
-        if (owners.Count == 1 && await policy.IsEditableAsync(
-                _validatePath, workspaceId, owners[0], request.PackageId, loadedPath, ct).ConfigureAwait(false))
-        {
-            return await PreviewCentralRemovalAsync(
-                policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
-        }
-
         // Whether the authored nearest file alone declares the id: the only input that could get a token
         // from it, and so the only one that now gets guidance instead.
         var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
         var declaredInNearest = nearest is not null &&
             MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest) &&
             MsBuildMetadataHelper.ContainsCentralPackageVersion(nearest, request.PackageId);
+
+        if (owners.Count == 1 && await policy.IsEditableAsync(
+                _validatePath, workspaceId, owners[0], request.PackageId, loadedPath,
+                declaredInNearest ? nearest : null, ct).ConfigureAwait(false))
+        {
+            return await PreviewCentralRemovalAsync(
+                policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
+        }
 
         if (owners.Count > 0 && declaredInNearest)
         {

@@ -193,6 +193,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         CancellationToken ct)
     {
         var loadedPath = status.LoadedPath!;
+        var exemptFile = CentralPackagePolicy.SelfEnabledFile(nearest);
         var targets = policy.Projects
             .Where(evaluation => evaluation.IsCentral && editedProjects.Contains(evaluation.ProjectFilePath))
             .ToArray();
@@ -328,7 +329,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             }
 
             await CentralPackagePolicy.RequireMayOpenAsync(
-                _validatePath, workspaceId, addTarget, loadedPath, ct).ConfigureAwait(false);
+                _validatePath, workspaceId, addTarget, exemptFile, ct).ConfigureAwait(false);
             // An inactive declaration already there would be rewritten without becoming visible.
             var targetDocument = await OpenAsync(addTarget).ConfigureAwait(false);
             return CentralPackagePolicy.LiteralDeclarations(targetDocument, newPackageId).Any()
@@ -343,10 +344,10 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             await IsEditableAsync(owners[0], packageId).ConfigureAwait(false);
 
         Task<bool> IsEditableAsync(string owner, string packageId) =>
-            policy.IsEditableAsync(_validatePath, workspaceId, owner, packageId, loadedPath, ct);
+            policy.IsEditableAsync(_validatePath, workspaceId, owner, packageId, loadedPath, exemptFile, ct);
 
         Task<bool> MayOpenAsync(string file) =>
-            CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, file, loadedPath, ct);
+            CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, file, exemptFile, ct);
 
         PublicInvalidOperationException UnsafeNewVersion() => new(
             $"Package '{newPackageId}' cannot be given central version '{newVersion}' safely: the projects being migrated " +

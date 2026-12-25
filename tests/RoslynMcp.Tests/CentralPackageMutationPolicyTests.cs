@@ -349,6 +349,55 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
+    // Breaks when a props file above the root that does not itself enable CPM is read for edits or scanned.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task MigratePackage_Props_Above_The_Sanctioned_Root_Are_Not_Scanned_Or_Edited(bool declaredAbove)
+    {
+        await using var fixture = await CpmTree.CreateAsync("repo/App/App.csproj", AboveRootProps("Old.Package", declaredAbove));
+        var orchestrator = new PackageMigrationOrchestrator(
+            WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"));
+        Task<RefactoringPreviewDto> PreviewAsync() => orchestrator.PreviewMigratePackageAsync(
+            fixture.Id, "Old.Package", "New.Package", "2.5.0", CancellationToken.None);
+
+        if (declaredAbove)
+        {
+            var refusal = await Assert.ThrowsExactlyAsync<ArgumentException>(PreviewAsync);
+            StringAssert.Contains(refusal.Message, "sanctioned-root boundary");
+            return;
+        }
+
+        var preview = await PreviewAsync();
+
+        Assert.IsFalse(Warnings(preview).Contains("Outside.csproj", StringComparison.Ordinal), Warnings(preview));
+        StringAssert.Contains(Warnings(preview), "were searched only under");
+    }
+
+    // Breaks when remove diffs a declaring file above the root that never got a token from the raw read.
+    [TestMethod]
+    public async Task RemoveCentralVersion_Declaration_Above_The_Root_Without_Its_Own_Policy_Is_Not_Edited()
+    {
+        await using var fixture = await CpmTree.CreateAsync("repo/App/App.csproj", AboveRootProps("Some.Package", declaredAbove: true));
+
+        await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ServiceBoundTo(fixture, "repo")
+            .PreviewRemoveCentralPackageVersionAsync(fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None));
+    }
+
+    // CPM comes from inside the root; the evaluated props file above it declares the id or imports the declaration.
+    private static (string, string)[] AboveRootProps(string packageId, bool declaredAbove)
+    {
+        var versions = Versions((packageId, "1.0.0"));
+        return
+        [
+            ("Directory.Packages.props", Props(declaredAbove ? versions : "<Import Project=\"repo/Versions.props\" />")),
+            ("repo/Versions.props", Props(declaredAbove ? string.Empty : versions)),
+            ("repo/Directory.Build.props", Props(CpmOn)),
+            ("repo/App/App.csproj", Project(references: packageId)),
+            ("Outside/Outside.csproj", Project(references: packageId)),
+        ];
+    }
+
     // Breaks when add_central writes a relocated props file outside the sanctioned root.
     [TestMethod]
     public async Task AddCentralVersion_Relocated_Props_Outside_The_Sanctioned_Root_Are_Refused()

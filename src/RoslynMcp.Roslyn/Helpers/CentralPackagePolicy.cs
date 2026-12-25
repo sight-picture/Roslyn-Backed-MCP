@@ -132,17 +132,24 @@ internal sealed class CentralPackagePolicy
             .ToArray();
 
     /// <summary>
-    /// Whether the tools may open <paramref name="file"/>: it is the nearest
-    /// <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>, or the sanctioned-root check
+    /// <paramref name="nearest"/> when the raw file enables central package management itself, the one
+    /// case in which the tools work on it wherever it is; else <see langword="null"/>.
+    /// </summary>
+    public static string? SelfEnabledFile(string? nearest) =>
+        nearest is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest) ? nearest : null;
+
+    /// <summary>
+    /// Whether the tools may open <paramref name="file"/>: it is <paramref name="exemptFile"/> (the
+    /// nearest <c>Directory.Packages.props</c> the raw read already covers), or the sanctioned-root check
     /// allows it. Evaluation can name files anywhere on disk.
     /// </summary>
     public static async Task<bool> MayOpenAsync(
         SanctionedPathValidator validatePath,
         string workspaceId,
         string file,
-        string loadedPath,
+        string? exemptFile,
         CancellationToken ct) =>
-        IsNearestPackagesProps(file, loadedPath)
+        IsSameFile(file, exemptFile)
         || await validatePath.TryResolveAllowedAsync(workspaceId, file, ct).ConfigureAwait(false) is not null;
 
     /// <summary>As <see cref="MayOpenAsync"/> for a write destination: throws the root-boundary refusal.</summary>
@@ -150,18 +157,17 @@ internal sealed class CentralPackagePolicy
         SanctionedPathValidator validatePath,
         string workspaceId,
         string file,
-        string loadedPath,
+        string? exemptFile,
         CancellationToken ct)
     {
-        if (!IsNearestPackagesProps(file, loadedPath))
+        if (!IsSameFile(file, exemptFile))
         {
             await validatePath(workspaceId, file, ct).ConfigureAwait(false);
         }
     }
 
-    private static bool IsNearestPackagesProps(string file, string loadedPath) =>
-        MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath) is { } nearest &&
-        FileSystemPath.Comparer.Equals(Path.GetFullPath(nearest), Path.GetFullPath(file));
+    private static bool IsSameFile(string file, string? other) =>
+        other is not null && FileSystemPath.Comparer.Equals(Path.GetFullPath(file), Path.GetFullPath(other));
 
     /// <summary>
     /// The one literal <c>PackageVersion</c> element for <paramref name="packageId"/> in an owner file
@@ -176,6 +182,7 @@ internal sealed class CentralPackagePolicy
         string ownerPath,
         string packageId,
         string loadedPath,
+        string? exemptFile,
         CancellationToken ct)
     {
         var owner = Path.GetFullPath(ownerPath);
@@ -200,7 +207,7 @@ internal sealed class CentralPackagePolicy
         var scopesAProject = IsDirectoryScoped(owner) && _projects.Any(project =>
             FileSystemPath.IsStrictDescendant(Path.GetDirectoryName(owner)!, project.ProjectFilePath));
         return (scopesAProject || roots.Any(root => FileSystemPath.IsStrictDescendant(root, owner)))
-            && await MayOpenAsync(validatePath, workspaceId, owner, loadedPath, ct).ConfigureAwait(false)
+            && await MayOpenAsync(validatePath, workspaceId, owner, exemptFile, ct).ConfigureAwait(false)
             && File.Exists(owner)
             && LiteralDeclarations(XmlFileLoader.Load(owner), packageId).Count() == 1;
     }
