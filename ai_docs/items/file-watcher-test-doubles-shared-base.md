@@ -1,21 +1,15 @@
 # file-watcher-test-doubles-shared-base — Share one IFileWatcherService test double base and retire the test-only ClearStale
 
-**row:** `file-watcher-test-doubles-shared-base` · **pri:** `Low` · **size:** `L`
+**row:** `file-watcher-test-doubles-shared-base` · **pri:** `Low` · **size:** `S`
 
 ## Anchors
 
-- `tests/RoslynMcp.Tests/AnalyzerShadowLoaderLifecycleTests.cs:811`
-- `tests/RoslynMcp.Tests/MissingWorkspaceRootRetirementTests.cs:214`
-- `tests/RoslynMcp.Tests/TestInfrastructure/TestServiceContainer.cs:298`
-- `tests/RoslynMcp.Tests/Workspace/WorkspaceForkSourceLifecycleTests.cs:509`
-- `tests/RoslynMcp.Tests/WorkspaceLoadRegistrationCompensationTests.cs:561`
-- `src/RoslynMcp.Roslyn/Services/FileWatcherService.cs:292`
-- `tests/RoslynMcp.Tests/ExternalEditStalenessTests.cs:781`
+- `src/RoslynMcp.Roslyn/Services/FileWatcherService.cs`
+- `tests/RoslynMcp.Tests/ExternalEditStalenessTests.cs`
 
 ## Acceptance
 
-- [ ] An interface change touches one test base instead of five doubles.
-- [ ] The one test caller of `FileWatcherService.ClearStale(string)` uses `ClearStaleIfNoExternalEditSince`, and the test-only method is removed.
+- [ ] The one test caller of `FileWatcherService.ClearStale(string)` uses the production clear method, and the test-only method is removed.
 
 ## Evidence
 
@@ -24,3 +18,7 @@
 ## Context
 
 - The five doubles share a fixture-interface refactor across five files. Split retirement of ClearStale(string) into a production-and-caller row that can land independently.
+
+## Notes
+
+PR 2453 (merged 2026-12-25) delivered the shared DelegatingFileWatcher test double.

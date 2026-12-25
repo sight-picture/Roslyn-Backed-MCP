@@ -22,3 +22,5 @@
 ## Notes
 
 Unselected 2026-12-25: release class of a new warning on stable remove_central is uncertain under 5.x. Choice: a dated exception extending the 2026-12-15 skip-text ruling (recommended), or wait for the next major.
+
+Operator decision 2026-12-25: a dated 5.x exception is granted for the new scan-incomplete / unevaluable-project warning on remove_central_package_version_preview; record it in docs/release-policy.md in the fixing PR.
