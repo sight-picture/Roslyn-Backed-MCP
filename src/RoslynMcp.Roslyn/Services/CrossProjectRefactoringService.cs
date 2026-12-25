@@ -272,7 +272,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var projector = await InterfaceMemberProjector.CreateAsync(sourceDocument, nullableProjection, targetProject, ct).ConfigureAwait(false);
         var destinationGlobalPlainNamespaces = await UsingDirectiveSynthesizer
             .GetProjectGlobalPlainNamespacesAsync(targetProject, ct).ConfigureAwait(false);
-        var interfaceRoot = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
+        var (interfaceRoot, referencedTypes) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, semanticModel, ct);
         var interfaceFilePath = Path.Combine(interfaceDirectory, resolvedInterfaceName + ".cs");
@@ -289,7 +289,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
         var (finished, _, afterRepin) = await AddGeneratedInterfaceAndReferencesAsync(
             solution, sourceDocument, targetProject, typeDeclaration, resolvedInterfaceName,
-            interfaceFilePath, interfaceRoot, nullableProjection, projector.ReferencedTypes, ct).ConfigureAwait(false);
+            interfaceFilePath, interfaceRoot, nullableProjection, referencedTypes, ct).ConfigureAwait(false);
         return (finished, afterRepin);
     }
 
@@ -976,7 +976,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         }
     }
 
-    private static CompilationUnitSyntax CreateInterfaceCompilationUnit(
+    private static (CompilationUnitSyntax Root, IReadOnlyCollection<ITypeSymbol> ReferencedTypes) CreateInterfaceCompilationUnit(
         CompilationUnitSyntax sourceRoot,
         TypeDeclarationSyntax typeDeclaration,
         INamedTypeSymbol typeSymbol,
@@ -989,9 +989,9 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         SemanticModel sourceSemanticModel,
         CancellationToken ct)
     {
-        var interfaceMembers = typeSymbol.GetMembers().Where(InterfaceMemberProjector.IsProjectable).Select(projector.Project).ToList();
+        var projection = projector.Project(typeSymbol.GetMembers().Where(InterfaceMemberProjector.IsProjectable).ToArray());
 
-        if (interfaceMembers.Count == 0)
+        if (projection.Members.Count == 0)
         {
             throw new PublicInvalidOperationException($"Type '{typeSymbol.Name}' does not have public instance members that can be extracted.");
         }
@@ -1007,26 +1007,27 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
         var interfaceDeclaration = SyntaxFactory.InterfaceDeclaration(interfaceName)
             .AddModifiers(accessibilityToken)
-            .WithMembers(SyntaxFactory.List(interfaceMembers));
+            .WithMembers(SyntaxFactory.List(projection.Members));
 
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
-            sourceRoot, typeDeclaration, projector.ReferencedUsingAliases, projector.ReferencedUnqualifiedTypes,
+            sourceRoot, typeDeclaration, projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes,
             sourceSemanticModel, ct);
         var usings = UsingDirectiveSynthesizer.BuildUsingDirectives(
-            sourceUsings, projector.RequiredNamespaces(string.IsNullOrWhiteSpace(namespaceName) ? null : namespaceName),
+            sourceUsings, projection.RequiredNamespaces(string.IsNullOrWhiteSpace(namespaceName) ? null : namespaceName),
             preserveGlobalUsings: isCrossProject,
             destinationGlobalPlainNamespaces: destinationGlobalPlainNamespaces,
             sourceSemanticModel: sourceSemanticModel, ct: ct);
         var cleanUsings = SyntaxFactory.List(usings.Concat(qualifiedNamespaceUsings).Select(u => u.WithoutTrivia()));
         var externs = UsingDirectiveSynthesizer.BuildRequiredExternAliases(
-            sourceRoot, typeDeclaration, interfaceMembers, cleanUsings);
+            sourceRoot, typeDeclaration, projection.Members, cleanUsings);
         var destinationNamespace = ReceivingNamespaceFactory.Create(namespaceName, receivingOptions);
         MemberDeclarationSyntax wrappedMember = destinationNamespace is null
             ? interfaceDeclaration
             : destinationNamespace.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(interfaceDeclaration));
         // Synthesized declarations have no original body layout to preserve.
-        return SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(cleanUsings)
+        var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(cleanUsings)
             .WithMembers(SyntaxFactory.SingletonList(wrappedMember)).NormalizeWhitespace();
+        return (root, projection.ReferencedTypes);
     }
 
     /// <summary>
@@ -1169,7 +1170,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             .GetProjectGlobalPlainNamespacesAsync(targetProject, ct).ConfigureAwait(false);
         var sourceSemanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw InvalidOperationErrors.Internal("Source semantic model is unavailable.");
-        var interfaceRoot = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, interfaceName, namespaceName, isCrossProject,
+        var (interfaceRoot, referencedTypes) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, interfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, sourceSemanticModel, ct);
         var interfaceFilePath = Path.Combine(interfaceDirectory, interfaceName + ".cs");
@@ -1186,7 +1187,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
         return await AddGeneratedInterfaceAndReferencesAsync(
             solution, sourceDocument, targetProject, typeDeclaration, interfaceName,
-            interfaceFilePath, interfaceRoot, nullableProjection, projector.ReferencedTypes, ct).ConfigureAwait(false);
+            interfaceFilePath, interfaceRoot, nullableProjection, referencedTypes, ct).ConfigureAwait(false);
     }
 
     private static async Task<(Solution Solution, DocumentId InterfaceDocumentId, Solution AfterRepin)> AddGeneratedInterfaceAndReferencesAsync(

@@ -57,13 +57,13 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var candidateMembers = SelectCandidateMembers(typeSymbol, memberNames, typeName);
         var nullableProjection = new InterfaceNullableProjection();
         var projector = await InterfaceMemberProjector.CreateAsync(sourceDocument, nullableProjection, sourceDocument.Project, ct).ConfigureAwait(false);
-        var interfaceMembers = candidateMembers.Select(projector.Project).ToList();
+        var projection = projector.Project(candidateMembers);
         // Item #3 — severity-high-fail-produces-code-that-does-not-compi.
         // Text-grepping the synthesized interface for namespace names dropped usings whose last
         // segment did not match the rendered short name (NetworkDocumentation audit §9.1). The
-        // projector records every type each projected member refers to, so the interface file's
+        // projection records every type each projected member refers to, so the interface file's
         // using list comes from those symbols (plus aliases/static usings from the source file).
-        var requiredNamespaces = projector.RequiredNamespaces(
+        var requiredNamespaces = projection.RequiredNamespaces(
             typeSymbol.ContainingNamespace.IsGlobalNamespace ? null : typeSymbol.ContainingNamespace.ToDisplayString());
 
         // Decide alreadyImplements BEFORE the conflict check so a type that already implements an interface of
@@ -87,7 +87,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var interfaceAccessibilityToken = GetAccessibilityToken(typeSymbol.DeclaredAccessibility);
         var interfaceDecl = SyntaxFactory.InterfaceDeclaration(interfaceName)
             .WithModifiers(SyntaxFactory.TokenList(interfaceAccessibilityToken))
-            .WithMembers(SyntaxFactory.List(interfaceMembers));
+            .WithMembers(SyntaxFactory.List(projection.Members));
 
         var destinationGlobalPlainNamespaces = await UsingDirectiveSynthesizer
             .GetProjectGlobalPlainNamespacesAsync(sourceDocument.Project, ct).ConfigureAwait(false);
@@ -95,7 +95,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             ?? throw InvalidOperationErrors.Internal("Source semantic model is unavailable.");
         var interfaceFileRoot = BuildInterfaceFile(
             interfaceDecl, typeDecl, sourceRoot, requiredNamespaces,
-            projector.ReferencedUsingAliases, projector.ReferencedUnqualifiedTypes, destinationGlobalPlainNamespaces,
+            projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes, destinationGlobalPlainNamespaces,
             sourceSemanticModel, ct);
 
         var newSolution = solution;
