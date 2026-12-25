@@ -108,25 +108,23 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
 
     // Breaks when consumers of an owner that is not Directory.Packages.props go unreported.
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task RemoveCentralVersion_Other_Owner_Files_Still_Report_Consumers(bool customPropsPath)
+    [DataRow(null)]
+    [DataRow("eng/X.props")]
+    [DataRow("eng/Directory.Packages.props")]
+    public async Task RemoveCentralVersion_Other_Owner_Files_Still_Report_Consumers(string? relocatedProps)
     {
         var declaration = CpmOn + Versions(("Some.Package", "1.0.0"));
-        (string, string)[] owner = customPropsPath
-            ? [
-                ("Directory.Build.props", Props("<PropertyGroup><DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory)eng/X.props</DirectoryPackagesPropsPath></PropertyGroup>")),
-                ("eng/X.props", Props(declaration)),
-            ]
-            : [("Directory.Build.props", Props(declaration))];
+        (string, string)[] owner = relocatedProps is null
+            ? [("Directory.Build.props", Props(declaration))]
+            : [("Directory.Build.props", RelocateTo(relocatedProps)), (relocatedProps, Props(declaration))];
         await using var fixture = await CpmTree.CreateAsync(
-            customPropsPath ? null : "App/App.csproj",
+            relocatedProps is null ? "App/App.csproj" : null,
             [.. owner, ("App/App.csproj", Project()), ("Outside/Outside.csproj", Project(references: "Some.Package"))]);
 
         var preview = await RemoveAsync(fixture, "Some.Package");
 
         StringAssert.Contains(Warnings(preview), "Outside.csproj");
-        Assert.AreEqual(customPropsPath, Warnings(preview).Contains("were searched only under", StringComparison.Ordinal));
+        Assert.AreEqual(relocatedProps is not null, Warnings(preview).Contains("were searched only under", StringComparison.Ordinal));
     }
 
     // Breaks when an enabled workspace without the id throws instead of answering "not found".
@@ -281,13 +279,30 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(refusal.Message, "different files");
     }
 
-    // Breaks when migration removes an entry whose consumers it could not search for.
+    // Breaks when an opted-out project's props file moves the write away from the one central file.
     [TestMethod]
-    public async Task MigratePackage_Keeps_The_Old_Entry_When_Consumer_Reach_Is_Unknown()
+    public async Task AddCentralVersion_Ignores_The_Props_File_Of_An_Opted_Out_Tree()
     {
         await using var fixture = await CpmTree.CreateAsync(
-            ("Directory.Build.props", Props("<PropertyGroup><DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory)eng/X.props</DirectoryPackagesPropsPath></PropertyGroup>")),
-            ("eng/X.props", Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
+            ("src/Directory.Packages.props", Props(CpmOn)),
+            ("src/App/App.csproj", Project()),
+            ("samples/Directory.Packages.props", Props(string.Empty)),
+            ("samples/Demo/Demo.csproj", Project()));
+
+        await ApplyAsync(await AddCentralAsync(fixture, "Some.Package"));
+
+        Assert.AreEqual(1, fixture.Elements("src/Directory.Packages.props", "PackageVersion").Count());
+    }
+
+    // Breaks when migration removes an entry whose consumers it could not search for.
+    [TestMethod]
+    [DataRow("eng/X.props")]
+    [DataRow("eng/Directory.Packages.props")]
+    public async Task MigratePackage_Keeps_The_Old_Entry_When_Consumer_Reach_Is_Unknown(string relocatedProps)
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("Directory.Build.props", RelocateTo(relocatedProps)),
+            (relocatedProps, Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
             ("App/App.csproj", Project(references: "Old.Package")));
 
         var preview = await MigrateAsync(fixture);
@@ -295,7 +310,7 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
 
         CollectionAssert.AreEquivalent(
             new[] { "Old.Package", "New.Package" },
-            fixture.Elements("eng/X.props", "PackageVersion").Select(element => (string)element.Attribute("Include")!).ToArray());
+            fixture.Elements(relocatedProps, "PackageVersion").Select(element => (string)element.Attribute("Include")!).ToArray());
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
@@ -327,6 +342,9 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         string.Join(Environment.NewLine, preview.Warnings ?? []);
 
     private static string Props(string body) => $"<Project>\n  {body}\n</Project>\n";
+
+    private static string RelocateTo(string propsPath) => Props(
+        $"<PropertyGroup><DirectoryPackagesPropsPath>$(MSBuildThisFileDirectory){propsPath}</DirectoryPackagesPropsPath></PropertyGroup>");
 
     private static string Versions(params (string Id, string Version)[] versions) =>
         "<ItemGroup>" +

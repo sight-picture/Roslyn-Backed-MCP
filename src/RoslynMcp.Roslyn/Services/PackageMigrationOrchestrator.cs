@@ -239,7 +239,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                     $"file(s) outside the loaded workspace: {string.Join(", ", consumers)}. " +
                     "Migrate those files, then remove the old central version.");
             }
-            else if (!CentralPackagePolicy.IsDirectoryScoped(basePath ?? oldDeclaringFile))
+            else if (!policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
             {
                 warnings.Add(
                     $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': consumers were searched only under " +

@@ -492,13 +492,8 @@ public sealed class ProjectMutationService : IProjectMutationService
             throw new PublicInvalidOperationException($"Central package version '{request.PackageId}' already exists.");
         }
 
-        var propsPaths = policy.Projects
-            .Where(evaluation => evaluation.IsCentral && !string.IsNullOrWhiteSpace(evaluation.PropsPath))
-            .Select(evaluation => Path.GetFullPath(evaluation.PropsPath))
-            .Distinct(FileSystemPath.Comparer)
-            .Order(FileSystemPath.Comparer)
-            .ToArray();
-        if (propsPaths.Length > 1)
+        var propsPaths = policy.CentralPropsPaths;
+        if (propsPaths.Count > 1)
         {
             throw new PublicInvalidOperationException(
                 $"Projects in this workspace take central package versions from different files ({string.Join(", ", propsPaths)}). " +
@@ -542,7 +537,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         if (owners.Count == 1 && policy.IsEditable(owners[0], request.PackageId, loadedPath))
         {
             return await PreviewCentralRemovalAsync(
-                workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
+                policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
         }
 
         // Whether the authored nearest file alone declares the id: the only input that could get a token
@@ -579,11 +574,12 @@ public sealed class ProjectMutationService : IProjectMutationService
         EnsureCentralPackageManagementEnabled(nearest);
         return declaredInNearest
             ? await PreviewCentralRemovalAsync(
-                workspaceId, request.PackageId, loadedPath, basePath, nearest, warnings, ct).ConfigureAwait(false)
+                policy, workspaceId, request.PackageId, loadedPath, basePath, nearest, warnings, ct).ConfigureAwait(false)
             : notFound with { Warnings = NullIfEmpty(warnings) };
     }
 
     private Task<RefactoringPreviewDto> PreviewCentralRemovalAsync(
+        CentralPackagePolicy policy,
         string workspaceId,
         string packageId,
         string loadedPath,
@@ -607,7 +603,7 @@ public sealed class ProjectMutationService : IProjectMutationService
                 $"{string.Join(", ", consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed.");
         }
 
-        if (!CentralPackagePolicy.IsDirectoryScoped(basePath ?? declaringFile))
+        if (!policy.IsConsumerReachKnown(basePath ?? declaringFile))
         {
             warnings.Add($"Consumers of '{packageId}' were searched only under " +
                 $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");

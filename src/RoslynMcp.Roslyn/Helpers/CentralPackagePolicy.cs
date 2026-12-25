@@ -92,19 +92,32 @@ internal sealed class CentralPackagePolicy
         return new CentralPackagePolicy(evaluations.ToImmutable(), [.. unevaluated]);
     }
 
+    /// <summary>The distinct <c>DirectoryPackagesPropsPath</c> values of the centrally managed projects.</summary>
+    public IReadOnlyList<string> CentralPropsPaths => DistinctPropsPaths(_projects.Where(project => project.IsCentral));
+
     /// <summary>
-    /// The one evaluated <c>DirectoryPackagesPropsPath</c> that exists, else the nearest
-    /// <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>.
+    /// The one props file of the centrally managed projects (<see langword="null"/> when it does not
+    /// exist). Without exactly one: the one evaluated <c>DirectoryPackagesPropsPath</c> that exists, else
+    /// the nearest <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>.
     /// </summary>
     public string? BaseFile(string? loadedPath)
     {
-        var evaluated = _projects
-            .Where(project => !string.IsNullOrWhiteSpace(project.PropsPath) && File.Exists(project.PropsPath))
+        if (CentralPropsPaths is [var central])
+        {
+            return File.Exists(central) ? central : null;
+        }
+
+        var existing = DistinctPropsPaths(_projects).Where(File.Exists).ToArray();
+        return existing.Length == 1 ? existing[0] : MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+    }
+
+    private static string[] DistinctPropsPaths(IEnumerable<ProjectEvaluation> projects) =>
+        projects
+            .Where(project => !string.IsNullOrWhiteSpace(project.PropsPath))
             .Select(project => Path.GetFullPath(project.PropsPath))
             .Distinct(FileSystemPath.Comparer)
+            .Order(FileSystemPath.Comparer)
             .ToArray();
-        return evaluated.Length == 1 ? evaluated[0] : MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
-    }
 
     /// <summary>The distinct files that authored an active item for <paramref name="packageId"/> in <paramref name="projects"/>.</summary>
     public static IReadOnlyList<string> Owners(IEnumerable<ProjectEvaluation> projects, string packageId) =>
@@ -158,10 +171,23 @@ internal sealed class CentralPackagePolicy
             string.Equals((string?)element.Attribute("Update"), packageId, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// MSBuild scopes <c>Directory.Packages.props</c> and <c>Directory.Build.props</c> to their directory,
-    /// so scanning it reaches every consumer. Any other file can be imported from anywhere.
+    /// Whether scanning the directory of <paramref name="declaringFile"/> reaches every consumer: MSBuild
+    /// scopes the file to that directory, and every evaluated project that takes it sits inside. A
+    /// relocated file, or any other file, can be taken from anywhere.
     /// </summary>
-    public static bool IsDirectoryScoped(string declaringFile)
+    public bool IsConsumerReachKnown(string declaringFile)
+    {
+        var file = Path.GetFullPath(declaringFile);
+        var directory = Path.GetDirectoryName(file)!;
+        return IsDirectoryScoped(file) && _projects
+            .Where(project =>
+                (!string.IsNullOrWhiteSpace(project.PropsPath) &&
+                    FileSystemPath.Comparer.Equals(Path.GetFullPath(project.PropsPath), file)) ||
+                project.PackageVersions.Any(item => FileSystemPath.Comparer.Equals(Path.GetFullPath(item.DefiningFile), file)))
+            .All(project => FileSystemPath.IsStrictDescendant(directory, project.ProjectFilePath));
+    }
+
+    private static bool IsDirectoryScoped(string declaringFile)
     {
         var name = Path.GetFileName(declaringFile);
         return name.Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase)
