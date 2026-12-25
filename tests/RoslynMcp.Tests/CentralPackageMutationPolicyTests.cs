@@ -329,6 +329,26 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
             .PreviewRemoveCentralPackageVersionAsync(fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None));
     }
 
+    // Breaks when an in-root declaration lets the props file above the root have its tree scanned.
+    [TestMethod]
+    public async Task RemoveCentralVersion_Props_Above_The_Sanctioned_Root_Are_Not_Scanned()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [
+                ("Directory.Packages.props", Props(CpmOn + "<Import Project=\"repo/Versions.props\" />")),
+                ("repo/Versions.props", Props(Versions(("Some.Package", "1.0.0")))),
+                ("repo/App/App.csproj", Project()),
+                ("Outside/Outside.csproj", Project(references: "Some.Package")),
+            ]);
+
+        var preview = await ServiceBoundTo(fixture, "repo").PreviewRemoveCentralPackageVersionAsync(
+            fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None);
+
+        Assert.IsFalse(Warnings(preview).Contains("Outside.csproj", StringComparison.Ordinal), Warnings(preview));
+        StringAssert.Contains(Warnings(preview), "were searched only under");
+    }
+
     // Breaks when add_central writes a relocated props file outside the sanctioned root.
     [TestMethod]
     public async Task AddCentralVersion_Relocated_Props_Outside_The_Sanctioned_Root_Are_Refused()

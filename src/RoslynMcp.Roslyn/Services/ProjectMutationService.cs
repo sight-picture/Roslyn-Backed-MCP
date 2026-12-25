@@ -603,7 +603,10 @@ public sealed class ProjectMutationService : IProjectMutationService
         var openable = new List<string>();
         foreach (var candidate in candidates)
         {
-            if (await CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, candidate, loadedPath, ct).ConfigureAwait(false))
+            // The declaring file is already cleared to open. Any other anchor, the nearest props file
+            // included, is scanned only when the sanctioned-root check allows it.
+            if (FileSystemPath.Comparer.Equals(Path.GetFullPath(candidate), Path.GetFullPath(declaringFile))
+                || await _validatePath.TryResolveAllowedAsync(workspaceId, candidate, ct).ConfigureAwait(false) is not null)
             {
                 openable.Add(candidate);
             }
