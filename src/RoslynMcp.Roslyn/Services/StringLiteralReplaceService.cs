@@ -59,7 +59,7 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
 
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var accumulator = solution;
-        var changes = new List<FileChangeDto>();
+        var fileEdits = new List<(string FilePath, string Before, string After)>();
         var totalHits = 0;
 
         foreach (var project in SolutionScopeHelper.EnumerateProjects(solution, scope))
@@ -121,14 +121,11 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
                 var oldText = compilationUnit.ToFullString();
                 var newText = newRoot.ToFullString();
                 accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
-                var docPath = document.FilePath ?? document.Name;
-                changes.Add(new FileChangeDto(
-                    FilePath: docPath,
-                    UnifiedDiff: DiffGenerator.GenerateUnifiedDiff(oldText, newText, docPath)));
+                fileEdits.Add((document.FilePath ?? document.Name, oldText, newText));
             }
         }
 
-        if (changes.Count == 0)
+        if (fileEdits.Count == 0)
         {
             // Structured empty-preview response rather than an exception. Zero matches is a
             // valid outcome for a find-style preview (e.g. the caller is probing whether a
@@ -144,10 +141,12 @@ public sealed class StringLiteralReplaceService : IStringLiteralReplaceService
         }
 
         accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
-        changes = changes.DistinctBy(change => change.FilePath, FileSystemPath.Comparer).ToList();
+        var changes = SolutionDiffHelper.RenderReview(
+            fileEdits.DistinctBy(edit => edit.FilePath, FileSystemPath.Comparer).ToList(),
+            SolutionDiffHelper.NoOmission);
 
         var description = $"Replace {totalHits} string literal(s) across {changes.Count} file(s)";
-        var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
+        var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
 

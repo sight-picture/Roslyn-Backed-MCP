@@ -40,7 +40,7 @@ public sealed class RestructureService : IRestructureService
 
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var accumulator = solution;
-        var changes = new List<FileChangeDto>();
+        var fileEdits = new List<(string FilePath, string Before, string After)>();
         var totalMatches = 0;
 
         foreach (var project in SolutionScopeHelper.EnumerateProjects(solution, scope))
@@ -61,14 +61,11 @@ public sealed class RestructureService : IRestructureService
                 var oldText = root.ToFullString();
 
                 accumulator = await accumulator.WithDocumentContentAsync(document.Id, newText, ct).ConfigureAwait(false);
-                var docPath = document.FilePath ?? document.Name;
-                changes.Add(new FileChangeDto(
-                    FilePath: docPath,
-                    UnifiedDiff: DiffGenerator.GenerateUnifiedDiff(oldText, newText, docPath)));
+                fileEdits.Add((document.FilePath ?? document.Name, oldText, newText));
             }
         }
 
-        if (changes.Count == 0)
+        if (fileEdits.Count == 0)
         {
             throw new InvalidOperationException(
                 $"restructure_preview: no matches found for pattern in scope. " +
@@ -76,10 +73,12 @@ public sealed class RestructureService : IRestructureService
         }
 
         accumulator = await accumulator.PropagateToLinkedOwnersAsync(solution, ct).ConfigureAwait(false);
-        changes = changes.DistinctBy(change => change.FilePath, FileSystemPath.Comparer).ToList();
+        var changes = SolutionDiffHelper.RenderReview(
+            fileEdits.DistinctBy(edit => edit.FilePath, FileSystemPath.Comparer).ToList(),
+            SolutionDiffHelper.NoOmission);
 
         var description = $"Restructure {totalMatches} match(es) across {changes.Count} file(s)";
-        var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description);
+        var token = _previewStore.Store(workspaceId, accumulator, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
 
