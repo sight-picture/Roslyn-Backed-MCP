@@ -57,11 +57,19 @@ internal sealed class SharedExpressionBindings
         {
             ct.ThrowIfCancellationRequested();
             var (left, right) = pair;
-            var copiedCapture = candidate.CapturesAreByValueCopies && IsSameCapture(left, right, candidate);
-            if ((!copiedCapture && left.Kind != right.Kind) || left.IsImplicit != right.IsImplicit ||
-                !SameType(left.Type, right.Type) || !SameOptionalConstant(left.ConstantValue, right.ConstantValue) ||
-                left.ChildOperations.Count != right.ChildOperations.Count ||
-                (!copiedCapture && !MatchesPayload(left, right, candidate, ct)))
+            if (left.IsImplicit != right.IsImplicit ||
+                !SameType(left.Type, right.Type) || !SameOptionalConstant(left.ConstantValue, right.ConstantValue))
+            {
+                return false;
+            }
+
+            // One capture, or one name, needs no further comparison. The two sides can differ in operation shape:
+            // a range variable may be a property of a transparent identifier, and a folded nameof is a literal.
+            if (IsSameCapture(left, right, candidate) || IsSameOuterName(left, right, candidate, ct))
+                continue;
+
+            if (left.Kind != right.Kind || left.ChildOperations.Count != right.ChildOperations.Count ||
+                !MatchesPayload(left, right, candidate, ct))
             {
                 return false;
             }
@@ -230,7 +238,7 @@ internal sealed class SharedExpressionBindings
     private bool MatchesNameOf(IOperation a, IOperation b, SharedExpressionBindings other, CancellationToken ct)
     {
         if (a.Kind != OperationKind.None || b.Kind != OperationKind.None)
-            return a.Kind == b.Kind;
+            return a.Kind == b.Kind || IsSameCapture(a, b, other);
 
         if (a.Syntax is not ExpressionSyntax left || b.Syntax is not ExpressionSyntax right)
             return false;
@@ -318,17 +326,41 @@ internal sealed class SharedExpressionBindings
             : SameSymbol(a, b);
     }
 
+    /// <summary>
+    /// Both sides read the capture in the same slot: any such pair against a helper body, which reads a by-value
+    /// parameter, and two range variables between sites, which the compiler reaches through its own lambdas.
+    /// </summary>
     private bool IsSameCapture(IOperation example, IOperation candidate, SharedExpressionBindings other) =>
-        ReferencedVariable(example) is { } a && ReferencedVariable(candidate) is { } b &&
+        ReferencedVariable(example) is { } a && other.ReferencedVariable(candidate) is { } b &&
+        (other.CapturesAreByValueCopies || (a is IRangeVariableSymbol && b is IRangeVariableSymbol)) &&
         _captureSlots.TryGetValue(a, out var aSlot) && other._captureSlots.TryGetValue(b, out var bSlot) &&
         aSlot == bSlot;
 
-    private static ISymbol? ReferencedVariable(IOperation operation) => operation switch
+    private ISymbol? ReferencedVariable(IOperation operation) => operation switch
     {
+        // A range variable has no operation of its own: the syntax names it, the operation reads what carries it.
+        IParameterReferenceOperation or IPropertyReferenceOperation
+            when operation.Syntax is IdentifierNameSyntax name &&
+                Context.Model.GetSymbolInfo(name).Symbol is IRangeVariableSymbol range => range,
         ILocalReferenceOperation { IsDeclaration: false } local => local.Local,
         IParameterReferenceOperation parameter => parameter.Parameter,
         _ => null,
     };
+
+    /// <summary>
+    /// Two <c>nameof</c>s with the same constant over variables the helper does not receive, or such a
+    /// <c>nameof</c> and the literal the helper body holds instead of it.
+    /// </summary>
+    private bool IsSameOuterName(
+        IOperation example, IOperation candidate, SharedExpressionBindings other, CancellationToken ct) =>
+        example is INameOfOperation &&
+        ((other.CapturesAreByValueCopies && candidate is ILiteralOperation) ||
+            (candidate is INameOfOperation && NamesUncapturedVariable(example, ct) &&
+                other.NamesUncapturedVariable(candidate, ct)));
+
+    private bool NamesUncapturedVariable(IOperation nameOf, CancellationToken ct) =>
+        SharedExpressionUseSite.OuterVariableUses(_expression, Context.Model, ct)
+            .Any(use => nameOf.Syntax.Span.Contains(use.Name.Span) && !_captureSlots.ContainsKey(use.Symbol));
 
     private int? GetDeclarationSlot(ISymbol symbol, CancellationToken ct)
     {

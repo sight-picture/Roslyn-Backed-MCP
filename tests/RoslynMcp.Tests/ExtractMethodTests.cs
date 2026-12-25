@@ -1309,6 +1309,50 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(compileResult.Diagnostics?.Any(d => d.Id == "CS8656") ?? false, diff);
     }
 
+    // A variable named by a keyword keeps its verbatim spelling in the parameter, the argument and the returned local.
+    [TestMethod]
+    [DataRow("public static void Run(int @event)", "System.Console.WriteLine(@event);", "")]
+    [DataRow("public static int Run()", "var @class = 1;", "return @class;")]
+    [DataRow("public static int Run()", "int @class; @class = 1;", "return @class;")]
+    [DataRow("public static int Run(int @class)", "@class = @class + 1;", "return @class;")]
+    [DataRow("public static async System.Threading.Tasks.Task Run(int @await)",
+        "await System.Threading.Tasks.Task.Delay(@await);", "")]
+    // A call site inside a query (here in a lambda body) treats query keywords as keywords.
+    [DataRow("public static object Run(int @where)\n    {\n        return from x in new[] { 1 } select new System.Func<int>(() =>",
+        "System.Console.WriteLine(@where);", "return x; })();")]
+    [DataRow("public static object Run()\n    {\n        return from x in new[] { 1 } select new System.Func<int>(() =>",
+        "var @by = 1;", "return x + @by; })();")]
+    public async Task ExtractMethod_KeywordNamedVariables_StayVerbatimAndCompile(string header, string selected, string rest)
+    {
+        var source = Probe("    " + header, "    {", "        " + selected, "        " + rest, "    }");
+
+        var line = Array.FindIndex(source.Split('\n'), text => text.Trim() == selected) + 1;
+
+        await PreviewFixtureAsync(
+            "Probe.cs", source, startLine: line, startColumn: 9, endLine: line, endColumn: 9 + selected.Length, "Extracted",
+            async (preview, workspaceId, fixturePath) =>
+            {
+                Assert.AreNotEqual(string.Empty, preview.PreviewToken, preview.GuidanceMessage);
+                var applied = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applied.Success, "Apply must succeed.");
+
+                // The in-memory tree holds the generated tokens; only reparsed text shows a lost verbatim prefix.
+                var project = WorkspaceManager.GetCurrentSolution(workspaceId).Projects.Single(p => p.Name == "SampleLib");
+                var compilation = (await project.GetCompilationAsync())!;
+                var tree = compilation.SyntaxTrees.Single(t => t.FilePath == fixturePath);
+                var text = await File.ReadAllTextAsync(fixturePath);
+                var reparsed = compilation.ReplaceSyntaxTree(tree, Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+                    text, (Microsoft.CodeAnalysis.CSharp.CSharpParseOptions)tree.Options, fixturePath));
+                var errors = reparsed.GetDiagnostics()
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error
+                        && d.Location.SourceTree?.FilePath == fixturePath)
+                    .ToList();
+                Assert.AreEqual(0, errors.Count, string.Join("; ", errors) + "\n" + text);
+                return true;
+            });
+    }
+
     private static string Probe(params string[] members) =>
         string.Join('\n', new[] { "namespace SampleLib;", "", "public class Probe", "{" }.Concat(members).Append("}").Append(""));
 

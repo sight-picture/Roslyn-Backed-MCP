@@ -502,7 +502,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         var parameterList = SyntaxFactory.ParameterList(
             SyntaxFactory.SeparatedList(
                 parameters.Select(p =>
-                    SyntaxFactory.Parameter(SyntaxFactory.Identifier(p.Name))
+                    SyntaxFactory.Parameter(IdentifierValidation.CreateVariableIdentifierToken(p.Name))
                         .WithModifiers(p.Modifier.IsKind(SyntaxKind.None) ? default : SyntaxFactory.TokenList(p.Modifier))
                         .WithType(SyntaxFactory.ParseTypeName(
                             p.Type!.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))))));
@@ -528,11 +528,12 @@ public sealed class ExtractMethodService : IExtractMethodService
                             SyntaxFactory.ParseTypeName(flowsOut[0].Type!
                                 .ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)),
                             SyntaxFactory.SingletonSeparatedList(
-                                SyntaxFactory.VariableDeclarator(outName)))));
+                                SyntaxFactory.VariableDeclarator(
+                                    IdentifierValidation.CreateVariableIdentifierToken(outName))))));
             }
             extractedStatements.Add(
                 SyntaxFactory.ReturnStatement(
-                    SyntaxFactory.IdentifierName(outName)
+                    VariableReference(outName)
                         .WithAdditionalAnnotations(returnValueAnnotation)));
         }
 
@@ -569,7 +570,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             SyntaxFactory.SeparatedList(
                 parameters.Select(p =>
                 {
-                    ExpressionSyntax value = SyntaxFactory.IdentifierName(p.Name);
+                    ExpressionSyntax value = VariableReference(p.Name);
                     if (p.SuppressNullArgument)
                         value = SyntaxFactory.PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value);
                     return SyntaxFactory.Argument(value).WithRefKindKeyword(p.Modifier);
@@ -594,7 +595,7 @@ public sealed class ExtractMethodService : IExtractMethodService
                     SyntaxFactory.VariableDeclaration(
                         SyntaxFactory.IdentifierName("var"),
                         SyntaxFactory.SingletonSeparatedList(
-                            SyntaxFactory.VariableDeclarator(outName)
+                            SyntaxFactory.VariableDeclarator(IdentifierValidation.CreateVariableIdentifierToken(outName))
                                 .WithInitializer(SyntaxFactory.EqualsValueClause(callExpression)))));
             }
             else
@@ -602,7 +603,7 @@ public sealed class ExtractMethodService : IExtractMethodService
                 callStatement = SyntaxFactory.ExpressionStatement(
                     SyntaxFactory.AssignmentExpression(
                         SyntaxKind.SimpleAssignmentExpression,
-                        SyntaxFactory.IdentifierName(outName),
+                        VariableReference(outName),
                         callExpression));
             }
         }
@@ -615,7 +616,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         // sits at the correct column inside the enclosing block, but tag the node with
         // Formatter.Annotation so `Formatter.FormatAsync` corrects intra-statement
         // spacing (e.g., the `=` and `,` tokens) per editorconfig.
-        callStatement = callStatement
+        callStatement = IdentifierValidation.EscapeForSite(callStatement, movedStatements[0])
             .WithLeadingTrivia(movedStatements[0].GetLeadingTrivia())
             .WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed)
             .WithAdditionalAnnotations(Formatter.Annotation, callSiteAnnotation);
@@ -873,8 +874,7 @@ public sealed class ExtractMethodService : IExtractMethodService
     /// (for example a parameter declared as <c>@class</c>).
     /// </summary>
     private static IdentifierNameSyntax VariableReference(string name) =>
-        SyntaxFactory.IdentifierName(SyntaxFactory.Identifier(
-            SyntaxFactory.TriviaList(), SyntaxKind.IdentifierToken, "@" + name, name, SyntaxFactory.TriviaList()));
+        SyntaxFactory.IdentifierName(IdentifierValidation.CreateVariableIdentifierToken(name));
 
     // ============================================================================
     // extract_shared_expression_to_helper_preview
@@ -930,10 +930,10 @@ public sealed class ExtractMethodService : IExtractMethodService
         var qualifiedOwner = helperOwner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var ownerTypeSyntax = SyntaxFactory.ParseTypeName(qualifiedOwner);
 
-        // Derive the helper signature from free variables (locals + parameters) referenced by
-        // the example expression. Each free variable becomes an ordered parameter; the expression's
+        // Derive the helper signature from the locals, parameters and range variables the example
+        // expression reads from outside itself. Each free variable becomes an ordered parameter; the expression's
         // inferred type becomes the helper's return type. Order-stable: first appearance wins.
-        var exampleFreeVars = CollectFreeVariables(exampleExpression, exampleModel);
+        var exampleFreeVars = CollectFreeVariables(exampleExpression, exampleModel, ct);
         var exampleTypeInfo = exampleModel.GetTypeInfo(exampleExpression, ct);
         var returnType = exampleTypeInfo.ConvertedType ?? exampleTypeInfo.Type
             ?? throw new InvalidOperationException(
@@ -971,7 +971,9 @@ public sealed class ExtractMethodService : IExtractMethodService
 
         var helperMethod = BuildHelperMethod(
             helperName, accessibilityToken, returnType,
-            AdjustSharedHelperParameters(exampleFreeVars, hits), exampleExpression);
+            AdjustSharedHelperParameters(exampleFreeVars, hits),
+            SharedExpressionUseSite.FoldUncapturedNameOf(
+                exampleExpression, exampleModel, exampleFreeVars.Select(variable => variable.Symbol), ct));
         var ownerExpression = SyntaxFactory.ParseExpression(qualifiedOwner);
 
         // Rewrite hits grouped by document and insert the helper (phase 3), emitting per-file change records.
@@ -983,7 +985,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         // Verify the projected solution before any token exists (see SharedExpressionProjectionVerifier).
         var refusal = await SharedExpressionProjectionVerifier.VerifyAsync(
             solution, accumulator,
-            new ProjectedHelper(exampleDocument, exampleType, exampleExpression, CaptureSymbols),
+            new ProjectedHelper(exampleDocument, exampleType, exampleExpression,
+                (expression, model) => CollectFreeVariables(expression, model, ct).Select(variable => variable.Symbol)),
             hits.Select(h => new ProjectedHit(h.Document, h.Expression, h.Index)).ToList(), ct)
             .ConfigureAwait(false);
         if (refusal is not null) throw new PublicInvalidOperationException(refusal);
@@ -1016,9 +1019,6 @@ public sealed class ExtractMethodService : IExtractMethodService
                 "helper of that name could change the binding of existing code. Choose a different helper name.");
         }
     }
-
-    private static IEnumerable<ISymbol> CaptureSymbols(ExpressionSyntax expression, SemanticModel model) =>
-        CollectFreeVariables(expression, model).Select(variable => variable.Symbol);
 
     /// <summary>
     /// Phase 2 of <see cref="PreviewExtractSharedExpressionToHelperAsync"/>: scan documents in the
@@ -1092,24 +1092,7 @@ public sealed class ExtractMethodService : IExtractMethodService
 
                 ThrowIfUseSiteRefused(useSite, doc, candidate);
 
-                // Semantic-type guard: every free variable must have the same ITypeSymbol as the
-                // example. Matches by position (structural equivalence aligns them 1:1).
-                var candidateFreeVars = CollectFreeVariables(candidate, docModel);
-                if (candidateFreeVars.Count != exampleFreeVars.Count)
-                    throw InvalidOperationErrors.Internal(
-                        $"Structurally-identical match in '{doc.FilePath ?? doc.Name}' has {candidateFreeVars.Count} free variables; " +
-                        $"the example has {exampleFreeVars.Count}. Cannot extract — the capture sets differ.");
-                for (var i = 0; i < candidateFreeVars.Count; i++)
-                {
-                    var a = exampleFreeVars[i].Type;
-                    var b = candidateFreeVars[i].Type;
-                    if (!SymbolEqualityComparer.Default.Equals(a, b))
-                        throw InvalidOperationErrors.Internal(
-                            $"Free-variable semantic-type mismatch at match in '{doc.FilePath ?? doc.Name}': " +
-                            $"example variable '{exampleFreeVars[i].Name}' is '{a?.ToDisplayString() ?? "<null>"}' but " +
-                            $"candidate variable '{candidateFreeVars[i].Name}' is '{b?.ToDisplayString() ?? "<null>"}'. " +
-                            "Cannot synthesize a shared helper with different parameter types.");
-                }
+                var candidateFreeVars = CollectFreeVariables(candidate, docModel, ct);
 
                 // A local name can hide a member even in the helper's own
                 // declaration. Other declarations also need the exact owner.
@@ -1132,8 +1115,11 @@ public sealed class ExtractMethodService : IExtractMethodService
                 }
 
                 var isExample = doc.Id == exampleDocument.Id && candidate.Span == exampleExpression.Span;
-                if (!isExample && !exampleBindings.Matches(new SharedExpressionBindings(
-                        candidate, bindingContext, candidateFreeVars.Select(variable => variable.Symbol), ct), ct))
+                // One helper signature serves every hit: the captures must agree in number and type, in order.
+                if (!isExample && (!candidateFreeVars.Select(variable => variable.Type).SequenceEqual(
+                            exampleFreeVars.Select(variable => variable.Type), SymbolEqualityComparer.Default) ||
+                        !exampleBindings.Matches(new SharedExpressionBindings(
+                            candidate, bindingContext, candidateFreeVars.Select(variable => variable.Symbol), ct), ct)))
                 {
                     throw new PublicInvalidOperationException(
                         "The matching expressions do not have provably equivalent bindings. " +
@@ -1142,7 +1128,9 @@ public sealed class ExtractMethodService : IExtractMethodService
 
                 hits.Add(new ExpressionHit(
                     doc, candidate, candidateFreeVars, needsQualifiedOwner, hits.Count,
-                    CollectEntryFlows(candidate, candidateFreeVars, docModel)));
+                    // Per capture, the flow state where this hit first reads it.
+                    candidateFreeVars.Select(variable =>
+                        docModel.GetTypeInfo(variable.FirstRead, ct).Nullability.FlowState).ToList()));
             }
         }
         return (hits, expressionTreeOccurrences);
@@ -1165,6 +1153,10 @@ public sealed class ExtractMethodService : IExtractMethodService
                 throw new PublicInvalidOperationException(
                     $"The expression at {location} is used where a writable variable or by-reference storage is required, " +
                     "which a value-returning helper cannot provide. Select a different example or narrow the extraction scope.");
+            case SharedExpressionUseSiteKind.DeclarationUsedOutside:
+                throw new PublicInvalidOperationException(
+                    $"The expression at {location} declares a variable that code outside it uses, so the declaration " +
+                    "cannot move into a helper. Select a different example or narrow the extraction scope.");
             case SharedExpressionUseSiteKind.WritesCapturedVariable:
                 throw new PublicInvalidOperationException(
                     $"The expression at {location} writes, or may write (including through a non-readonly call, a reference, " +
@@ -1305,61 +1297,30 @@ public sealed class ExtractMethodService : IExtractMethodService
         return innermost;
     }
 
-    private static List<FreeVariable> CollectFreeVariables(ExpressionSyntax expression, SemanticModel model)
+    /// <summary>
+    /// One helper parameter per variable <paramref name="expression"/> reads from outside itself, in the order of the
+    /// first reference, which is also the order of the arguments at each rewritten site.
+    /// </summary>
+    private static List<FreeVariable> CollectFreeVariables(
+        ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
-        // A "free variable" is a local/parameter symbol that is REFERENCED by the expression but
-        // is DECLARED OUTSIDE the expression's own lexical boundary. Order-preserving by the
-        // syntactic position of the first reference — matches how invocation arguments will be
-        // emitted at each rewrite site.
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var list = new List<FreeVariable>();
-        foreach (var identifier in expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        foreach (var (identifier, symbol) in SharedExpressionUseSite.CapturedUses(expression, model, ct))
         {
-            var symbol = model.GetSymbolInfo(identifier).Symbol;
-            if (symbol is not ILocalSymbol and not IParameterSymbol) continue;
-
-            // `this` parameter is implicit; not a free variable the caller should supply.
-            if (symbol is IParameterSymbol p && p.IsThis) continue;
-
-            var name = symbol.Name;
-            if (!seen.Add(name)) continue;
+            if (!seen.Add(symbol)) continue;
 
             var type = symbol switch
             {
                 ILocalSymbol local => local.Type,
                 IParameterSymbol parameter => parameter.Type,
-                _ => null
+                // A range variable has no type of its own; the reference has it.
+                _ => model.GetTypeInfo(identifier, ct).Type
             };
             if (type is null) continue;
-            list.Add(new FreeVariable(name, type, symbol));
+            list.Add(new FreeVariable(symbol.Name, type, symbol, identifier));
         }
         return list;
-    }
-
-    /// <summary>
-    /// Per free variable of one hit: the flow state at its first evaluated reference in that hit's model.
-    /// </summary>
-    private static IReadOnlyList<NullableFlowState> CollectEntryFlows(
-        ExpressionSyntax expression, IReadOnlyList<FreeVariable> freeVariables, SemanticModel model)
-    {
-        return freeVariables
-            .Select(variable => FirstEvaluatedReferenceFlowState(expression, variable.Symbol, model))
-            .ToList();
-    }
-
-    /// <summary>
-    /// A <c>nameof</c> operand is never evaluated and reads NotNull whatever the flow, so it is skipped.
-    /// A variable with no evaluated reference has no entry state (<see cref="NullableFlowState.None"/>).
-    /// </summary>
-    private static NullableFlowState FirstEvaluatedReferenceFlowState(
-        ExpressionSyntax expression, ISymbol symbol, SemanticModel model)
-    {
-        var reference = expression.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-            .FirstOrDefault(identifier =>
-                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, symbol)
-                && !identifier.Ancestors().OfType<InvocationExpressionSyntax>()
-                    .Any(invocation => model.GetOperation(invocation) is INameOfOperation));
-        return reference is null ? NullableFlowState.None : model.GetTypeInfo(reference).Nullability.FlowState;
     }
 
     /// <summary>
@@ -1403,7 +1364,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         var parameterList = SyntaxFactory.ParameterList(
             SyntaxFactory.SeparatedList(
                 freeVariables.Select(v =>
-                    SyntaxFactory.Parameter(SyntaxFactory.Identifier(v.Name))
+                    SyntaxFactory.Parameter(IdentifierValidation.CreateVariableIdentifierToken(v.Name))
                         .WithType(SyntaxFactory.ParseTypeName(
                             v.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))))));
         // Strip trivia from the expression clone: the helper's body sits on its own line and
@@ -1435,7 +1396,7 @@ public sealed class ExtractMethodService : IExtractMethodService
     {
         var argumentList = SyntaxFactory.ArgumentList(
             SyntaxFactory.SeparatedList(
-                freeVariables.Select(v => SyntaxFactory.Argument(SyntaxFactory.IdentifierName(v.Name)))));
+                freeVariables.Select(v => SyntaxFactory.Argument(VariableReference(v.Name)))));
 
         var name = SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(helperName));
         ExpressionSyntax target = owner is null
@@ -1445,7 +1406,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         // Formatter.Annotation lets `Formatter.FormatAsync` re-flow spacing around commas,
         // parentheses, and (when fully-qualified) dotted member-access chains per editorconfig.
         // The hit annotation lets SharedExpressionProjectionVerifier find the call again after formatting.
-        var invocation = SyntaxFactory.InvocationExpression(target, argumentList)
+        var invocation = IdentifierValidation.EscapeForSite(
+                SyntaxFactory.InvocationExpression(target, argumentList), occurrence)
             .WithAdditionalAnnotations(Formatter.Annotation, SharedExpressionProjectionVerifier.CreateHitAnnotation(hitIndex));
 
         // In an interpolation, the first colon of global:: can be parsed as
@@ -1455,7 +1417,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             : invocation;
     }
 
-    private sealed record FreeVariable(string Name, ITypeSymbol Type, ISymbol Symbol);
+    private sealed record FreeVariable(string Name, ITypeSymbol Type, ISymbol Symbol, IdentifierNameSyntax FirstRead);
 
     private sealed record ExpressionHit(
         Document Document,
