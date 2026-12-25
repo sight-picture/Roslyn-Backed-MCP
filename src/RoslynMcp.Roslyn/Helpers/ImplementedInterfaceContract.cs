@@ -3,15 +3,20 @@ using Microsoft.CodeAnalysis;
 namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
-/// Decides whether a type already implements the contract an interface extraction would generate. The generated interface is
-/// non-generic, so only non-generic interfaces of the requested name can be that contract (<c>IFoo&lt;T&gt;</c> is a different type).
+/// Decides whether a type already implements the contract an interface extraction would generate. Only an interface of the
+/// requested name, constructed with exactly the type parameters the generated one declares, can be that contract
+/// (beside a non-generic <c>IFoo</c>, <c>IFoo&lt;T&gt;</c> is a different type).
 /// </summary>
 internal static class ImplementedInterfaceContract
 {
-    /// <summary>The non-generic interfaces named <paramref name="name"/> that <paramref name="type"/> implements, directly or inherited.</summary>
-    public static IReadOnlyList<INamedTypeSymbol> FindNamed(INamedTypeSymbol type, string name) =>
+    /// <summary>
+    /// The interfaces that <paramref name="type"/> implements, directly or inherited, with the generated one's name,
+    /// <paramref name="name"/>, and type arguments.
+    /// </summary>
+    public static IReadOnlyList<INamedTypeSymbol> FindNamed(INamedTypeSymbol type, string name, InterfaceTypeParameters typeParameters) =>
         type.AllInterfaces
-            .Where(candidate => candidate.Arity == 0 && string.Equals(candidate.Name, name, StringComparison.Ordinal))
+            .Where(candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal) &&
+                candidate.TypeArguments.AsEnumerable().SequenceEqual(typeParameters.Symbols, SymbolEqualityComparer.Default))
             .ToList();
 
     /// <summary>

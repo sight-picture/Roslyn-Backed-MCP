@@ -166,6 +166,10 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         }
 
         var published = await PublishTextChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(published.GetChanges(solution)))
+        {
+            return WorkspaceWritePath.RefusedPreview();
+        }
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, published, ct).ConfigureAwait(false);
         var description = isRelocating
             ? $"Change namespace of '{typeName}' from '{fromNamespace}' to '{toNamespace}' (file -> {Path.GetFileName(resolvedDestinationPath)})"

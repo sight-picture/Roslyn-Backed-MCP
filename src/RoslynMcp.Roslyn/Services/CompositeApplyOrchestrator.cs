@@ -80,6 +80,8 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         // before undo capture or any write, and propagates (it is not an I/O failure).
         await admission.AdmitWriteSet(workspaceId, mutations.Select(m => m.FilePath).ToArray(), ct).ConfigureAwait(false);
 
+        // Read before the first write: the reload afterwards is compared against it.
+        var loadedProjectFiles = WorkspaceProjectLoss.LoadedProjectFiles(_workspace.GetStatus(workspaceId));
         var appliedFiles = new List<string>();
         var publishingCreates = false;
         try
@@ -133,6 +135,7 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
                 workspaceId,
                 appliedFiles,
                 capture,
+                loadedProjectFiles,
                 ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -224,9 +227,10 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         string workspaceId,
         IReadOnlyCollection<string> appliedFiles,
         UndoCaptureId capture,
+        IReadOnlyList<string> loadedProjectFiles,
         CancellationToken ct)
     {
-        await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
+        var status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
         _compositePreviewStore.Invalidate(previewToken);
         var distinctFiles = appliedFiles.Distinct(FileSystemPath.Comparer).ToList();
         _changeTracker?.RecordChange(
@@ -235,6 +239,13 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
             distinctFiles,
             "apply_composite",
             capture);
+        if (WorkspaceProjectLoss.FindLostProject(status, loadedProjectFiles) is { } lostProject)
+        {
+            _logger?.LogWarning("Composite apply reload for {WorkspaceId} did not load project {ProjectFile}.",
+                workspaceId, lostProject);
+            return new ApplyResultDto(false, distinctFiles, WorkspaceProjectLoss.ForwardApplyError);
+        }
+
         return new ApplyResultDto(true, distinctFiles, null);
     }
 

@@ -93,7 +93,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                         "Linked C# documents have divergent content. Reload the workspace and reconcile the linked copies before previewing again.");
 
                 var textChanges = await DiRegistrationBinding.CollectSingleTypeInterfaceWireChangesAsync(
-                    documents, implementationSymbol, generatedInterface.QualifiedName, ct).ConfigureAwait(false);
+                    documents, implementationSymbol, generatedInterface.Symbol, ct).ConfigureAwait(false);
                 if (textChanges.Count == 0) continue;
                 var updatedText = texts[0].WithChanges(textChanges);
                 foreach (var document in documents)
@@ -203,7 +203,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
         throw InvalidOperationErrors.Internal($"Implementation type '{typeName}' could not be resolved for DI registration rewriting.");
     }
 
-    private static async Task<(string QualifiedName, DocumentId DocumentId)> ResolveGeneratedInterfaceAsync(
+    private static async Task<(INamedTypeSymbol Symbol, DocumentId DocumentId)> ResolveGeneratedInterfaceAsync(
         Solution baseline, Solution pending, string interfaceName, CancellationToken ct)
     {
         foreach (var projectChange in pending.GetChanges(baseline).GetProjectChanges())
@@ -216,9 +216,8 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                     .SingleOrDefault(candidate => candidate.Identifier.ValueText == interfaceName);
                 if (declaration is null) continue;
                 var model = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-                var symbol = model?.GetDeclaredSymbol(declaration, ct);
-                if (symbol is not null)
-                    return (symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), document.Id);
+                if (model?.GetDeclaredSymbol(declaration, ct) is INamedTypeSymbol symbol)
+                    return (symbol, document.Id);
             }
         }
 

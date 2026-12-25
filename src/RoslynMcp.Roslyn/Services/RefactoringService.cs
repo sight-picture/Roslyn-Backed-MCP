@@ -384,6 +384,13 @@ public sealed class RefactoringService : IRefactoringService
             return OccupiedDestinationResult();
         }
 
+        // Apply is the backstop for producers without a preview check (code actions, code fixes).
+        if (WorkspaceWritePath.AddsDocumentWrittenElsewhere(preparation.SolutionChanges))
+        {
+            _previewStore.Invalidate(previewToken);
+            return new ApplyResultDto(false, [], WorkspaceWritePath.ApplyRefusal);
+        }
+
         var alreadySatisfied = ReferenceEquals(preparation.ModifiedSolution, currentSolution);
         var preparedUndo = _undoService?.Prepare(
             workspaceId,

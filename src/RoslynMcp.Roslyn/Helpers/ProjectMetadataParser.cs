@@ -430,8 +430,8 @@ internal static class ProjectMetadataParser
     /// <param name="projectFilePath">The absolute path to the .csproj.</param>
     /// <param name="filePath">The absolute path to the file being added.</param>
     /// <returns>
-    /// The relative folder segments from the project directory to the file directory,
-    /// or an empty list when the file lives at project root or when paths are not resolvable.
+    /// The relative folder segments from the project directory to the file directory (one rooted segment when
+    /// no relative form exists), or an empty list when the file lives at project root or when paths are not resolvable.
     /// </returns>
     public static IReadOnlyList<string> ComputeDocumentFolders(string? projectFilePath, string filePath)
     {
@@ -451,6 +451,13 @@ internal static class ProjectMetadataParser
         if (string.Equals(relativeDirectory, ".", StringComparison.Ordinal))
         {
             return [];
+        }
+
+        // Another volume or share has no relative form. One rooted segment still combines back to the directory;
+        // split segments would drop the UNC prefix and land under the project.
+        if (Path.IsPathRooted(relativeDirectory))
+        {
+            return [relativeDirectory];
         }
 
         return relativeDirectory
