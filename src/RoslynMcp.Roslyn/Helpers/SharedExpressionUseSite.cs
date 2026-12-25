@@ -11,12 +11,15 @@ internal enum SharedExpressionUseSiteKind
     /// <summary>A plain value: a value-returning helper call can take its place.</summary>
     Eligible,
 
-    /// <summary>The enclosing syntax needs a variable (assignment target, ref/out/in argument, mutated struct receiver).</summary>
+    /// <summary>
+    /// The enclosing syntax needs a variable (assignment target, ref/out/in argument, mutated struct receiver), or takes
+    /// one in a position not known to copy it.
+    /// </summary>
     StorageRequired,
 
     /// <summary>
-    /// The expression writes, or may write, a local or parameter it declares nowhere: a helper receives it by value,
-    /// so the caller would not see the write.
+    /// The expression writes, or may write, a local or parameter it declares nowhere, or such a variable can change
+    /// between the point a helper would receive it by value and the point the expression reads it.
     /// </summary>
     WritesCapturedVariable,
 
@@ -32,8 +35,8 @@ internal enum SharedExpressionUseSiteKind
 
 /// <summary>
 /// Use-site check for <c>extract_shared_expression_to_helper_preview</c>: a generated helper call is a value, so an
-/// occurrence whose enclosing syntax needs storage cannot be replaced by it, nor can one that writes a variable the
-/// helper would receive by value. Decided from the compiler's own binding of the occurrence, its parents and its
+/// occurrence whose enclosing syntax needs storage cannot be replaced by it, nor can one whose by-value copy of a
+/// local or parameter could differ from the variable. Decided from the compiler's own binding of the occurrence, its parents and its
 /// variables, for the example and for every candidate.
 /// </summary>
 internal static class SharedExpressionUseSite
@@ -41,7 +44,8 @@ internal static class SharedExpressionUseSite
     public static SharedExpressionUseSiteKind Classify(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
         if (IsInExpressionTree(expression, model, ct)) return SharedExpressionUseSiteKind.ExpressionTree;
-        if (RequiresStorage(expression, model, ct)) return SharedExpressionUseSiteKind.StorageRequired;
+        if (RequiresStorage(expression, model, ct) || !IsValueOrCopied(expression, model, ct))
+            return SharedExpressionUseSiteKind.StorageRequired;
         if (WritesCapturedVariable(expression, model, ct)) return SharedExpressionUseSiteKind.WritesCapturedVariable;
         return RequiresConstant(expression, model, ct) ? SharedExpressionUseSiteKind.ConstantRequired : SharedExpressionUseSiteKind.Eligible;
     }
@@ -131,8 +135,81 @@ internal static class SharedExpressionUseSite
     };
 
     /// <summary>
-    /// Whether <paramref name="expression"/> writes a local or parameter declared outside it. Data flow misses writes
-    /// through type-parameter values and some member paths, so <see cref="ExtractMethodSafety.Mutation"/> is asked too.
+    /// Whether the helper's return value can stand for <paramref name="expression"/>: it already is a value, or it is a
+    /// variable in a position that copies it. The compiler takes the address of a variable without any keyword (an
+    /// <c>in</c> argument or operator operand, a struct receiver), so positions not listed here are refused.
+    /// </summary>
+    private static bool IsValueOrCopied(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        if (IsValue(expression, model, ct)) return true;
+
+        var variable = OutermostSameVariable(expression);
+        var type = model.GetTypeInfo(variable, ct).Type;
+        if (type is not null && ExtractMethodSafety.IsInlineArray(type)) return false;
+        if (model.GetConversion(variable, ct) is { IsUserDefined: true, MethodSymbol.Parameters: [{ RefKind: not RefKind.None }] })
+            return false;
+
+        return variable.Parent switch
+        {
+            ArgumentSyntax argument => model.GetOperation(argument, ct) is IArgumentOperation { Parameter.RefKind: RefKind.None },
+            BinaryExpressionSyntax binary => binary.Kind() is SyntaxKind.LogicalAndExpression
+                or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression || IsBuiltInOperator(binary, model, ct),
+            PrefixUnaryExpressionSyntax unary => IsBuiltInOperator(unary, model, ct),
+            AssignmentExpressionSyntax assignment => assignment.Right == variable
+                && (assignment.Kind() is SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression
+                    || IsBuiltInOperator(assignment, model, ct)),
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator } =>
+                model.GetDeclaredSymbol(declarator, ct) is ILocalSymbol,
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax => true,
+            LambdaExpressionSyntax lambda => lambda.ExpressionBody == variable,
+            MemberAccessExpressionSyntax member => member.Expression == variable && type is { IsReferenceType: true },
+            ConditionalAccessExpressionSyntax access => access.Expression == variable && type is { IsReferenceType: true },
+            _ => false,
+        };
+    }
+
+    // Syntax that only ever produces a value. Anything else, including an unbound name, is treated as a variable.
+    private static bool IsValue(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        while (expression is ParenthesizedExpressionSyntax or CheckedExpressionSyntax
+            or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+        {
+            expression = expression switch
+            {
+                ParenthesizedExpressionSyntax parenthesized => parenthesized.Expression,
+                CheckedExpressionSyntax checkedExpression => checkedExpression.Expression,
+                _ => ((PostfixUnaryExpressionSyntax)expression).Operand,
+            };
+        }
+
+        if (model.GetConstantValue(expression, ct).HasValue) return true;
+
+        return expression switch
+        {
+            LiteralExpressionSyntax or BinaryExpressionSyntax or IsPatternExpressionSyntax or RangeExpressionSyntax
+                or CastExpressionSyntax or BaseObjectCreationExpressionSyntax or AnonymousObjectCreationExpressionSyntax
+                or ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax or CollectionExpressionSyntax
+                or TupleExpressionSyntax or WithExpressionSyntax or SwitchExpressionSyntax
+                or InterpolatedStringExpressionSyntax or AnonymousFunctionExpressionSyntax or QueryExpressionSyntax
+                or AwaitExpressionSyntax or TypeOfExpressionSyntax or SizeOfExpressionSyntax or DefaultExpressionSyntax
+                or ConditionalAccessExpressionSyntax => true,
+            PrefixUnaryExpressionSyntax unary => unary.Kind() is not (SyntaxKind.PreIncrementExpression
+                or SyntaxKind.PreDecrementExpression or SyntaxKind.PointerIndirectionExpression),
+            ConditionalExpressionSyntax conditional => conditional.WhenTrue is not RefExpressionSyntax,
+            InvocationExpressionSyntax or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or SimpleNameSyntax =>
+                model.GetSymbolInfo(expression, ct).Symbol
+                    is IMethodSymbol { RefKind: RefKind.None } or IPropertySymbol { RefKind: RefKind.None },
+            _ => false,
+        };
+    }
+
+    private static bool IsBuiltInOperator(ExpressionSyntax operation, SemanticModel model, CancellationToken ct) =>
+        model.GetSymbolInfo(operation, ct).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator };
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> writes a local or parameter declared outside it, or could see such a
+    /// variable differ from the copy a helper receives. Data flow misses writes through type-parameter values and some
+    /// member paths, so <see cref="ExtractMethodSafety.Mutation"/> is asked too.
     /// </summary>
     private static bool WritesCapturedVariable(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
@@ -152,22 +229,54 @@ internal static class SharedExpressionUseSite
             return true;
         }
 
-        // The helper receives each value before the expression runs. Code that runs or writes during it can change a
-        // shared variable, which the original reads afterwards.
         var member = expression.Ancestors().OfType<MemberDeclarationSyntax>().FirstOrDefault();
-        return member is not null && CanRunCodeOrWrite(expression, model, ct)
-            && captured.Any(use => ExtractMethodSafety.SharesStorage(model, member, use.Symbol!, ct));
+        if (member is null) return false;
+        bool Shared(ISymbol variable) => ExtractMethodSafety.SharesStorage(model, member, variable, ct);
+
+        // A closure inside the expression would keep the helper's copy after the call returns, so neither the copy nor
+        // the original may ever change.
+        if (captured.Any(use => IsInsideClosure(use.Name, expression)
+                && (Shared(use.Symbol!) || !ExtractMethodSafety.IsNeverWritten(model, member, use.Symbol!, ct))))
+        {
+            return true;
+        }
+
+        // The helper receives each value before the expression runs. Unless nothing can run or write during it, a
+        // shared variable can change between that copy and the read.
+        return !IsInert(model.GetOperation(expression, ct)) && captured.Any(use => Shared(use.Symbol!));
     }
 
-    // Unknown operations count.
-    private static bool CanRunCodeOrWrite(ExpressionSyntax expression, SemanticModel model, CancellationToken ct) =>
-        model.GetOperation(expression, ct) is not { } root || root.DescendantsAndSelf().Any(operation => operation
-            is IInvocationOperation or IFunctionPointerInvocationOperation or IDynamicInvocationOperation
-            or IObjectCreationOperation or IDynamicObjectCreationOperation
-            or IPropertyReferenceOperation or IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation
-            or IAssignmentOperation or IIncrementOrDecrementOperation or IAwaitOperation or IInterpolatedStringOperation
-            or IBinaryOperation { OperatorMethod: not null } or IUnaryOperation { OperatorMethod: not null }
-            or IConversionOperation { OperatorMethod: not null });
+    private static bool IsInsideClosure(SyntaxNode name, ExpressionSyntax occurrence) =>
+        name.Ancestors().TakeWhile(node => node != occurrence.Parent)
+            .Any(node => node is AnonymousFunctionExpressionSyntax or QueryExpressionSyntax);
+
+    // Only constants, variable reads and built-in operators over scalars run no user code and write nothing. Every
+    // other operation, known or not, counts as running code.
+    private static bool IsInert(IOperation? operation) => operation switch
+    {
+        null => false,
+        { ConstantValue.HasValue: true } => true,
+        ILocalReferenceOperation or IParameterReferenceOperation => true,
+        IUnaryOperation { OperatorMethod: null } unary => IsScalar(unary.Type) && IsInertScalar(unary.Operand),
+        IBinaryOperation { OperatorMethod: null } binary =>
+            IsScalar(binary.Type) && IsInertScalar(binary.LeftOperand) && IsInertScalar(binary.RightOperand),
+        IConversionOperation { OperatorMethod: null } conversion =>
+            IsScalar(conversion.Type) && IsInertScalar(conversion.Operand),
+        _ => false,
+    };
+
+    private static bool IsInertScalar(IOperation operand) =>
+        operand.ConstantValue.HasValue || (IsScalar(operand.Type) && IsInert(operand));
+
+    private static bool IsScalar(ITypeSymbol? type) => type switch
+    {
+        INamedTypeSymbol
+        {
+            OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var underlying],
+        } => IsScalar(underlying),
+        { TypeKind: TypeKind.Enum } => true,
+        _ => type?.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UIntPtr,
+    };
 
     /// <summary>
     /// The outermost expression that still denotes the same variable as <paramref name="expression"/>: parentheses,
