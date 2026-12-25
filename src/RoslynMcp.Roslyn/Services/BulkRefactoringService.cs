@@ -159,7 +159,8 @@ public sealed class BulkRefactoringService : IBulkRefactoringService
 
     private static bool IsNamespaceInScope(SyntaxNode node, SemanticModel model, string namespaceKey)
     {
-        for (var current = model.GetEnclosingSymbol(node.SpanStart)?.ContainingNamespace;
+        var enclosing = model.GetEnclosingSymbol(node.SpanStart);
+        for (var current = enclosing as INamespaceSymbol ?? enclosing?.ContainingNamespace;
              current is not null; current = current.ContainingNamespace)
         {
             if (NamespaceNameIdentity.Of(current) == namespaceKey)
