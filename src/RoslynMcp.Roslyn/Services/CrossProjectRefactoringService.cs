@@ -1011,7 +1011,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
             sourceRoot, typeDeclaration, projection.SourceDeclarations, projection.ReferencedUsingAliases,
-            projection.ReferencedUnqualifiedTypes, sourceSemanticModel, ct);
+            projection.ReceivingAliasNames, projection.ReferencedUnqualifiedTypes, sourceSemanticModel, ct);
         var usings = UsingDirectiveSynthesizer.BuildUsingDirectives(
             sourceUsings, projection.RequiredNamespaces(string.IsNullOrWhiteSpace(namespaceName) ? null : namespaceName),
             preserveGlobalUsings: isCrossProject,

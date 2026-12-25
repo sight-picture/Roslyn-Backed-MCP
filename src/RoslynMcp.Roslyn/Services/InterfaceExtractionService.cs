@@ -95,8 +95,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             ?? throw InvalidOperationErrors.Internal("Source semantic model is unavailable.");
         var interfaceFileRoot = BuildInterfaceFile(
             interfaceDecl, typeDecl, sourceRoot, requiredNamespaces,
-            projection.SourceDeclarations, projection.ReferencedUsingAliases, projection.ReferencedUnqualifiedTypes,
-            destinationGlobalPlainNamespaces,
+            projection.SourceDeclarations, projection.ReferencedUsingAliases, projection.ReceivingAliasNames,
+            projection.ReferencedUnqualifiedTypes, destinationGlobalPlainNamespaces,
             sourceSemanticModel, ct);
 
         var newSolution = solution;
@@ -225,6 +225,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         IReadOnlyCollection<string> requiredNamespaces,
         IReadOnlyCollection<MemberDeclarationSyntax> sourceDeclarations,
         IReadOnlyCollection<UsingDirectiveSyntax> referencedUsingAliases,
+        IReadOnlyCollection<string> receivingAliasNames,
         IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
         IReadOnlyCollection<string> destinationGlobalPlainNamespaces,
         SemanticModel sourceSemanticModel,
@@ -232,7 +233,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
     {
         var namespaceScopes = typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().ToArray();
         var (sourceUsings, qualifiedNamespaceUsings) = UsingDirectiveSynthesizer.SelectVisibleAliasUsings(
-            sourceRoot, typeDecl, sourceDeclarations, referencedUsingAliases, referencedUnqualifiedTypes, sourceSemanticModel, ct);
+            sourceRoot, typeDecl, sourceDeclarations, referencedUsingAliases, receivingAliasNames,
+            referencedUnqualifiedTypes, sourceSemanticModel, ct);
         var usings = UsingDirectiveSynthesizer.BuildUsingDirectives(
             sourceUsings, requiredNamespaces, preserveGlobalUsings: false,
             destinationGlobalPlainNamespaces: destinationGlobalPlainNamespaces,

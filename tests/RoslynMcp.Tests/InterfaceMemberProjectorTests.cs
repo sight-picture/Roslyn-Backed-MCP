@@ -539,6 +539,7 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
                 [return: MN]
                 public partial string? Find(string key) => null;
                 public M Encode() => M.UTF8;
+                public void Name(string value = nameof(M)) { }
                 public void Read(Io::Stream stream, int max = Number.MaxValue) { }
                 public ext::MatrixShared.MarkerAttribute? Qualified() => null;
                 public MarkerAttribute? Imported() => null;
@@ -568,7 +569,11 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         }
         var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
         await File.WriteAllTextAsync(sourcePath, AliasDefinitionSource);
-        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "AliasHost.Other.cs"), AliasOtherPartSource);
+        const string Decoy = "public class M_2 { }";
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "AliasHost.Other.cs"),
+            route == "standalone" ? AliasOtherPartSource + "\nnamespace Contracts { " + Decoy + " }\n" : AliasOtherPartSource);
+        if (route != "standalone")
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Decoy.cs"), "namespace Contracts;\n" + Decoy + "\n");
         await workspace.LoadAsync();
         await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
 
@@ -587,11 +592,61 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
 
         Assert.AreEqual("System.Text.StringBuilder", Method("Build").ReturnType.ToDisplayString(), text);
         Assert.AreEqual("System.Text.Encoding", Method("Encode").ReturnType.ToDisplayString(), text);
+        // `nameof` of a renamed alias keeps the string the source compiled to.
+        Assert.AreEqual("M", Method("Name").Parameters[0].ExplicitDefaultValue, text);
         Assert.AreEqual("MaybeNullAttribute", Method("Find").GetReturnTypeAttributes().Single().AttributeClass!.Name, text);
         Assert.AreEqual("System.IO.Stream", Method("Read").Parameters[0].Type.ToDisplayString(), text);
         Assert.AreEqual(int.MaxValue, Method("Read").Parameters[1].ExplicitDefaultValue, text);
         Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Qualified").ReturnType.ToDisplayString(), text);
         Assert.AreEqual("MatrixShared.MarkerAttribute?", Method("Imported").ReturnType.ToDisplayString(), text);
+    }
+
+    // An alias the destination already declares globally is not repeated (CS1537); any other is emitted for the new
+    // file alone, renamed when the destination gives the name another target. The interface file adds no global using.
+    [TestMethod]
+    [DataRow("file", "global", "System.Text.StringBuilder", null)]
+    [DataRow("root", "global", "System.Text.StringBuilder", null)]
+    [DataRow("root", "local", "System.Text.StringBuilder", null)]
+    [DataRow("file", "global", null, "Txt")]
+    [DataRow("root", "global", null, "Txt")]
+    [DataRow("file", "global", "System.Uri", "Txt_2")]
+    [DataRow("root", "global", "System.Uri", "Txt_2")]
+    [DataRow("root", "local", "System.Uri", "Txt_2")]
+    public async Task A_Source_Alias_Meets_The_Destinations_Global_Aliases(
+        string declaredIn, string scope, string? destinationTarget, string? emittedName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var directive = (scope == "global" ? "global " : "") + "using Txt = System.Text.StringBuilder;\n";
+        if (declaredIn == "file")
+        {
+            var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+            var xml = XDocument.Load(projectPath);
+            xml.Root!.Add(new XElement("ItemGroup", new XElement("Compile", new XAttribute("Include", "Aliases.cs"))));
+            xml.Save(projectPath);
+            await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Aliases.cs"), directive);
+        }
+        if (destinationTarget is not null)
+            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Aliases.cs"), $"global using Txt = {destinationTarget};\n");
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath, (declaredIn == "root" ? directive : "") +
+            "namespace Contracts;\n\npublic class GlobalHost\n{\n    public Txt Build() => new();\n}\n");
+        await workspace.LoadAsync();
+        await AssertCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+
+        var preview = await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "GlobalHost", "IGlobalHost", "Contracts", CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == "Contracts");
+        var text = (await project.Documents.Single(d => d.Name == "IGlobalHost.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IGlobalHost")!;
+        Assert.AreEqual("System.Text.StringBuilder",
+            contract.GetMembers("Build").OfType<IMethodSymbol>().Single().ReturnType.ToDisplayString(), text);
+        Assert.IsFalse(text.Contains("global using", StringComparison.Ordinal), text);
+        if (emittedName is null) Assert.IsFalse(text.Contains("using Txt", StringComparison.Ordinal), text);
+        else StringAssert.Contains(text, $"using {emittedName} = System.Text.StringBuilder;");
     }
 
     private const string DroppedHostSource = """

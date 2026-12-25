@@ -12,7 +12,8 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// move does not use this helper (it copies source usings verbatim via
 /// <c>MovedDeclarationFileWriter</c>). Merges the semantically-required namespaces with the
 /// source file's using block: keeps source-file aliases and static usings, and keeps global
-/// usings only when the receiving project differs (same-project globals are already in scope).
+/// namespace and static imports only when the receiving project differs (same-project globals are
+/// already in scope). A global alias is never copied as global: see <c>SelectVisibleAliasUsings</c>.
 /// Adds plain-<c>using</c> directives for required namespaces that are not already supplied by
 /// a source or destination-project global using, and drops unrelated plain source-file usings.
 /// Copied globals always precede non-global usings (CS8915).
@@ -47,23 +48,27 @@ internal static class UsingDirectiveSynthesizer
     /// <summary>
     /// Lifts the alias directives the projected signatures use, and the alias-qualified imports visible to any declaration
     /// that contributed them: a partial type's members may be written in files other than <paramref name="sourceRoot"/>.
+    /// Every alias is emitted for the interface file alone, and none under a name the receiving project declares globally.
     /// </summary>
     public static (IReadOnlyList<UsingDirectiveSyntax> SourceUsings, IReadOnlyList<UsingDirectiveSyntax> QualifiedNamespaceUsings)
         SelectVisibleAliasUsings(CompilationUnitSyntax sourceRoot, TypeDeclarationSyntax typeDeclaration,
             IReadOnlyCollection<MemberDeclarationSyntax> contributingDeclarations,
-            IReadOnlyCollection<UsingDirectiveSyntax> referencedAliases, IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
+            IReadOnlyCollection<UsingDirectiveSyntax> referencedAliases, IReadOnlyCollection<string> receivingAliasNames,
+            IReadOnlyCollection<ITypeSymbol> referencedUnqualifiedTypes,
             SemanticModel sourceSemanticModel, CancellationToken ct)
     {
         // Another file's comments and conditional directives do not belong in the interface file.
         UsingDirectiveSyntax Lift(UsingDirectiveSyntax directive) =>
             directive.SyntaxTree == sourceRoot.SyntaxTree ? directive : directive.WithoutTrivia();
 
-        // A referenced alias replaces any other source directive that spells the same name.
+        // A referenced alias, or one the receiving project declares globally, replaces any other directive of that name.
         var referencedNames = referencedAliases.Select(directive => directive.Alias!.Name.Identifier.ValueText)
             .ToHashSet(StringComparer.Ordinal);
         var sourceUsings = sourceRoot.Usings
-            .Where(directive => directive.Alias is not { } alias || !referencedNames.Contains(alias.Name.Identifier.ValueText)
-                || referencedAliases.Contains(directive))
+            .Where(directive => directive.Alias is not { } alias || referencedAliases.Contains(directive)
+                || !referencedNames.Contains(alias.Name.Identifier.ValueText)
+                    && !receivingAliasNames.Contains(alias.Name.Identifier.ValueText))
+            .Select(directive => directive.Alias is null ? directive : WithoutGlobalKeyword(directive))
             .Concat(referencedAliases.Except(sourceRoot.Usings).Select(Lift)).ToArray();
 
         var declarations = contributingDeclarations.Prepend<SyntaxNode>(typeDeclaration).ToArray();
@@ -92,6 +97,27 @@ internal static class UsingDirectiveSynthesizer
             .DistinctBy(directive => (directive.StaticKeyword.RawKind, Name: directive.Name!.ToString()))
             .Select(Lift);
         return (sourceUsings, qualifiedNamespaceUsings.ToArray());
+    }
+
+    /// <summary>The directive scoped to the file it is written in; a local directive is returned as it is.</summary>
+    public static UsingDirectiveSyntax WithoutGlobalKeyword(UsingDirectiveSyntax directive) =>
+        IsGlobalUsingDirective(directive) ? directive.WithoutTrivia().WithGlobalKeyword(default) : directive;
+
+    /// <summary>Each global alias a project declares, by name, with its fully qualified target.</summary>
+    public static IReadOnlyDictionary<string, string> GetGlobalAliases(Compilation compilation, CancellationToken ct)
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (tree.GetRoot(ct) is not CompilationUnitSyntax root) continue;
+            foreach (var directive in root.Usings.Where(directive => directive.Alias is not null && IsGlobalUsingDirective(directive)))
+            {
+                if (compilation.GetSemanticModel(tree).GetDeclaredSymbol(directive, ct) is { } alias)
+                    aliases[alias.Name] = alias.Target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            }
+        }
+
+        return aliases;
     }
 
     /// <summary>Whether <paramref name="type"/> is reachable without an extern alias, so a plain using binds it.</summary>

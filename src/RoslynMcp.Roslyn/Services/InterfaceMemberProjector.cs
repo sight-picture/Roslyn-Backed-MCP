@@ -53,10 +53,15 @@ internal sealed class InterfaceMemberProjector
     private readonly InterfaceNullableProjection _nullable;
     private readonly bool _receiverIsSourceAssembly;
     private readonly bool _receiverAllowsUnsafe;
+    private readonly Compilation _receivingCompilation;
+    private readonly IReadOnlyDictionary<string, string> _receivingGlobalAliases;
 
     private InterfaceMemberProjector(
-        Compilation compilation, SyntaxGenerator generator, InterfaceNullableProjection nullable, bool receiverIsSourceAssembly, bool receiverAllowsUnsafe)
+        Compilation compilation, SyntaxGenerator generator, InterfaceNullableProjection nullable, bool receiverIsSourceAssembly,
+        bool receiverAllowsUnsafe, Compilation receivingCompilation, IReadOnlyDictionary<string, string> receivingGlobalAliases)
     {
+        _receivingCompilation = receivingCompilation;
+        _receivingGlobalAliases = receivingGlobalAliases;
         _compilation = compilation;
         _generator = generator;
         _nullable = nullable;
@@ -77,9 +82,12 @@ internal sealed class InterfaceMemberProjector
             ?? throw InvalidOperationErrors.Internal("Semantic model for the interface source document is unavailable.");
         var options = receivingProject.CompilationOptions as CSharpCompilationOptions
             ?? throw InvalidOperationErrors.Internal("The receiving project must have C# compilation options.");
+        var receiving = await receivingProject.GetCompilationAsync(ct).ConfigureAwait(false)
+            ?? throw InvalidOperationErrors.Internal("The receiving project compilation is unavailable.");
         return new InterfaceMemberProjector(
             model.Compilation, SyntaxGenerator.GetGenerator(sourceDocument), nullable,
-            receivingProject.Id == sourceDocument.Project.Id, options.AllowUnsafe);
+            receivingProject.Id == sourceDocument.Project.Id, options.AllowUnsafe,
+            receiving, UsingDirectiveSynthesizer.GetGlobalAliases(receiving, ct));
     }
 
     /// <summary>The members of a type that an extracted interface can carry.</summary>
@@ -93,7 +101,7 @@ internal sealed class InterfaceMemberProjector
     /// </summary>
     internal InterfaceProjection Project(IReadOnlyList<ISymbol> members)
     {
-        var references = new References();
+        var references = new References(_receivingGlobalAliases, [_compilation, _receivingCompilation]);
         var projectedNames = members.Select(member => member.Name).ToHashSet(StringComparer.Ordinal);
         var declarations = members.Select(member => ProjectMember(member, projectedNames, references)).ToArray();
         return new InterfaceProjection(_compilation, declarations, references);
@@ -305,37 +313,76 @@ internal sealed class InterfaceMemberProjector
     /// <summary>What the emitted declarations spell, recorded where each piece is emitted.</summary>
     internal sealed class References
     {
-        private readonly Dictionary<string, (INamespaceOrTypeSymbol Target, UsingDirectiveSyntax Directive)> _aliases =
+        /// <summary>Every name the interface file has taken. A null directive is one the receiving project declares globally.</summary>
+        private readonly Dictionary<string, (string Target, ISymbol? Symbol, UsingDirectiveSyntax? Directive)> _aliases =
             new(StringComparer.Ordinal);
+        private readonly IReadOnlyList<Compilation> _compilations;
+
+        internal References(IReadOnlyDictionary<string, string> receivingGlobalAliases, IReadOnlyList<Compilation> compilations)
+        {
+            foreach (var (name, target) in receivingGlobalAliases) _aliases.Add(name, (target, null, null));
+            ReceivingAliasNames = receivingGlobalAliases.Keys.ToArray();
+            _compilations = compilations;
+        }
+
+        /// <summary>The names the receiving project already declares as global aliases.</summary>
+        internal IReadOnlyCollection<string> ReceivingAliasNames { get; }
 
         /// <summary>The source declarations (every contributing part) whose syntax is emitted.</summary>
         internal List<MemberDeclarationSyntax> Declarations { get; } = [];
         internal List<ITypeSymbol> Types { get; } = [];
-        internal IReadOnlyCollection<UsingDirectiveSyntax> UsingAliases => _aliases.Values.Select(alias => alias.Directive).ToArray();
+        internal IReadOnlyCollection<UsingDirectiveSyntax> UsingAliases =>
+            _aliases.Values.Select(alias => alias.Directive).OfType<UsingDirectiveSyntax>().ToArray();
         internal HashSet<ITypeSymbol> UnqualifiedTypes { get; } = new(SymbolEqualityComparer.Default);
 
         /// <summary>
-        /// Records the using directive that declares <paramref name="alias"/>, as the compiler resolved it for the file that
-        /// wrote the name, and returns the name the interface file spells it by. An alias belongs to one file, so two parts
-        /// may bind the same name to different targets; one interface file cannot, and each further target is renamed.
-        /// An extern alias has no using directive and keeps its name.
+        /// The name the interface file spells <paramref name="alias"/> by. An alias belongs to one file, and two parts, or a
+        /// part and the receiving project, may bind one name to different targets; each further target takes a name that no
+        /// alias, type or namespace has. An extern alias has no using directive and keeps its name.
+        /// </summary>
+        internal string Spelling(IAliasSymbol alias)
+        {
+            if (DirectiveOf(alias) is null) return alias.Name;
+            var target = TargetOf(alias.Target);
+            var name = alias.Name;
+            for (var suffix = 2; ; suffix++)
+            {
+                if (_aliases.TryGetValue(name, out var taken))
+                {
+                    if (taken.Target == target && (taken.Symbol is null || SymbolEqualityComparer.Default.Equals(taken.Symbol, alias.Target)))
+                        return name;
+                }
+                else if (name == alias.Name || !_compilations.Any(compilation => Declares(compilation.GlobalNamespace, name)))
+                {
+                    return name;
+                }
+
+                name = $"{alias.Name}_{suffix}";
+            }
+        }
+
+        /// <summary>
+        /// <see cref="Spelling"/>, and keeps the using directive the compiler resolved <paramref name="alias"/> to, for the
+        /// file that wrote the name, unless the receiving project already declares it.
         /// </summary>
         internal string RecordAlias(IAliasSymbol alias)
         {
-            if (alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not UsingDirectiveSyntax directive) return alias.Name;
-            var name = alias.Name;
-            for (var suffix = 2; _aliases.TryGetValue(name, out var taken); suffix++)
-            {
-                if (SymbolEqualityComparer.Default.Equals(taken.Target, alias.Target) &&
-                    taken.Target.ToDisplayString() == alias.Target.ToDisplayString()) return name;
-                name = $"{alias.Name}_{suffix}";
-            }
-
-            _aliases.Add(name, (alias.Target, name == alias.Name
-                ? directive
-                : directive.WithAlias(directive.Alias!.WithName(SyntaxFactory.IdentifierName(name)))));
+            var name = Spelling(alias);
+            if (DirectiveOf(alias) is not { } directive || _aliases.ContainsKey(name)) return name;
+            var lifted = UsingDirectiveSynthesizer.WithoutGlobalKeyword(directive);
+            _aliases.Add(name, (TargetOf(alias.Target), alias.Target, name == alias.Name
+                ? lifted
+                : lifted.WithAlias(lifted.Alias!.WithName(SyntaxFactory.IdentifierName(name)))));
             return name;
         }
+
+        private static UsingDirectiveSyntax? DirectiveOf(IAliasSymbol alias) =>
+            alias.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as UsingDirectiveSyntax;
+
+        private static string TargetOf(INamespaceOrTypeSymbol target) => target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        private static bool Declares(INamespaceSymbol scope, string name) =>
+            scope.GetMembers(name).Any() || scope.GetNamespaceMembers().Any(child => Declares(child, name));
     }
 
     /// <summary>One declaring part of a member, with the model and qualifier that understand its syntax tree.</summary>
@@ -420,6 +467,8 @@ internal sealed class InterfaceMemberProjector
             expression.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().Any(name =>
             {
                 // A method group under `nameof` binds to no single symbol, only to candidates.
+                // `nameof` of an alias the interface file renames would change its string.
+                if (IsNameOfOperand(name) && model!.GetAliasInfo(name) is { } alias && references.Spelling(alias) != alias.Name) return true;
                 var info = model!.GetSymbolInfo(name);
                 return (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is { } symbol && !ResolvesFromInterface(name, symbol);
             });
@@ -438,6 +487,12 @@ internal sealed class InterfaceMemberProjector
             IMethodSymbol or IEventSymbol => false,
             _ => true,
         };
+
+        private static bool IsNameOfOperand(SimpleNameSyntax name) =>
+            name.Parent is ArgumentSyntax
+            {
+                Parent.Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } },
+            };
 
         private static bool IsQualified(SimpleNameSyntax name) =>
             name.Parent is QualifiedNameSyntax qualified && qualified.Right == name ||
@@ -581,6 +636,8 @@ internal sealed class InterfaceProjection(
         .ToArray();
 
     internal IReadOnlyCollection<UsingDirectiveSyntax> ReferencedUsingAliases { get; } = references.UsingAliases;
+
+    internal IReadOnlyCollection<string> ReceivingAliasNames { get; } = references.ReceivingAliasNames;
 
     /// <summary>The declarations whose files supply the usings and extern aliases the emitted syntax relies on.</summary>
     internal IReadOnlyCollection<MemberDeclarationSyntax> SourceDeclarations { get; } = references.Declarations;
