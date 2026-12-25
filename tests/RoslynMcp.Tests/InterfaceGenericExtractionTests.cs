@@ -342,6 +342,45 @@ public sealed class InterfaceGenericExtractionTests : InterfaceRouteTestBase
     }
 
     [TestMethod]
+    [DataRow("cross-project")]
+    [DataRow("dependency-inversion")]
+    [DataRow("extract-and-wire")]
+    public async Task Class_Constraints_Stay_Oblivious_In_A_Receiver_Without_Nullable_Directives(string route)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = "namespace SampleLib { public class Service { public void Register<TService>() where TService : class { } " +
+            "public void Track<TItem>() where TItem : class, System.IDisposable { } } }";
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "Service.cs", source, "Consumer.cs", PlainConsumer,
+            projectProperties: new Dictionary<string, IReadOnlyDictionary<string, string>>
+            {
+                ["SampleLib"] = new Dictionary<string, string> { ["Nullable"] = "enable" },
+                ["Contracts"] = new Dictionary<string, string> { ["Nullable"] = "disable", ["LangVersion"] = "7.3", ["ImplicitUsings"] = "disable" },
+            });
+
+        var pending = await PreviewAsync(workspace, route, sourcePath, "Service");
+
+        Assert.IsFalse((await DocumentTextAsync(pending, "Contracts", "IService.cs")).Contains("#nullable", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task A_Nested_Type_Of_A_Generic_Source_Needs_No_Nullable_Directive()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string source = "namespace SampleLib; public class Repo<T> { public class Node { } " +
+            "public Node Get() => new(); public System.Collections.Generic.List<Node>? All() => null; }";
+        var sourcePath = await PrepareInterfaceRouteFixtureAsync(workspace, "Repo.cs", source, "Consumer.cs", PlainConsumer,
+            projectProperties: new Dictionary<string, IReadOnlyDictionary<string, string>>
+            {
+                ["SampleLib"] = new Dictionary<string, string> { ["Nullable"] = "enable" },
+            });
+
+        var pending = await PreviewAsync(workspace, "standalone", sourcePath, "Repo");
+
+        var text = await DocumentTextAsync(pending, "SampleLib", "IRepo.cs");
+        Assert.IsFalse(text.Contains("#nullable", StringComparison.Ordinal), text);
+    }
+
+    [TestMethod]
     [DataRow("standalone")]
     [DataRow("cross-project")]
     public async Task A_Constraint_Only_Extern_Alias_Is_Declared(string route)

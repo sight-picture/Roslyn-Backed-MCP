@@ -144,13 +144,13 @@ internal sealed class InterfaceNullableProjection
         if (syntax is NullableTypeSyntax nullable)
         {
             var element = symbol is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } value ? value.TypeArguments[0] : symbol;
-            Children(nullable.ElementType, element, capture);
+            Children(nullable.ElementType, element, qualifier, capture);
             return;
         }
-        Children(syntax, symbol, capture);
+        Children(syntax, symbol, qualifier, capture);
     }
 
-    private static void Children(TypeSyntax syntax, ITypeSymbol symbol, Action<SyntaxToken, ITypeSymbol> capture)
+    private static void Children(TypeSyntax syntax, ITypeSymbol symbol, bool qualifier, Action<SyntaxToken, ITypeSymbol> capture)
     {
         switch (syntax)
         {
@@ -183,15 +183,21 @@ internal sealed class InterfaceNullableProjection
                 if (named.ContainingType is not null) Walk(qualified.Left, named.ContainingType, true, capture);
                 else if (qualified.Left.DescendantNodesAndSelf().OfType<GenericNameSyntax>().Any())
                     throw InvalidOperationErrors.Internal("Generated interface generic qualifier has no source role.");
-                Children(qualified.Right, named, capture);
+                Children(qualified.Right, named, qualifier, capture);
                 return;
             case AliasQualifiedNameSyntax alias:
-                Children(alias.Name, symbol, capture);
+                Children(alias.Name, symbol, qualifier, capture);
                 return;
             case GenericNameSyntax generic when symbol is INamedTypeSymbol named:
                 if (generic.TypeArgumentList.Arguments.Count != named.TypeArguments.Length)
                     throw InvalidOperationErrors.Internal("Generated interface generic arity does not match its source role.");
-                for (var i = 0; i < named.TypeArguments.Length; i++) Walk(generic.TypeArgumentList.Arguments[i], named.TypeArguments[i], false, capture);
+                for (var i = 0; i < named.TypeArguments.Length; i++)
+                {
+                    // A containing type's own type parameter, as in the `Repo<T>.Node` a member of `Repo<T>` calls `Node`, is
+                    // written by no source declaration and has no annotation context to carry over.
+                    if (qualifier && IsUnwritten(named.TypeArguments[i])) continue;
+                    Walk(generic.TypeArgumentList.Arguments[i], named.TypeArguments[i], false, capture);
+                }
                 return;
             case IdentifierNameSyntax or PredefinedTypeSyntax:
                 return;
@@ -216,13 +222,20 @@ internal sealed class InterfaceNullableProjection
         var baselineText = constructedRoot.ToFullString();
         if ((await receivingDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString() != baselineText)
             throw InvalidOperationErrors.Internal("Generated interface text does not match its construction mapping.");
+        // A receiver older than C# 8 cannot carry a #nullable directive. An unannotated slot in a constraint clause is left
+        // oblivious there instead of forcing one; an annotated slot writes `?`, which the language check refuses.
+        var directives = ((CSharpParseOptions?)receivingDocument.Project.ParseOptions)?.LanguageVersion >= LanguageVersion.CSharp8;
         var slots = _slots.Select(slot =>
         {
             var token = constructedRoot.GetAnnotatedTokens(slot.Annotation).SingleOrDefault();
             if (token.RawKind == 0 || token.Span.Length == 0 || baselineText.Substring(token.SpanStart, token.Span.Length) != token.Text)
                 throw InvalidOperationErrors.Internal("Generated interface type slot mapping is incomplete.");
-            return (Token: token, Enabled: slot.Type.NullableAnnotation != NullableAnnotation.None);
-        }).ToArray();
+            return (Token: token, slot.Type.NullableAnnotation);
+        })
+            .Where(slot => directives || slot.NullableAnnotation != NullableAnnotation.NotAnnotated ||
+                slot.Token.Parent?.FirstAncestorOrSelf<TypeParameterConstraintClauseSyntax>() is null)
+            .Select(slot => (slot.Token, Enabled: slot.NullableAnnotation != NullableAnnotation.None))
+            .ToArray();
         var solution = receivingDocument.Project.Solution;
         var baseline = receivingDocument;
         var model = await baseline.GetSemanticModelAsync(ct).ConfigureAwait(false) ?? throw InvalidOperationErrors.Internal("Generated interface semantic context is unavailable.");
@@ -312,17 +325,25 @@ internal sealed class InterfaceNullableProjection
         };
     }
 
-    private static string NullableShape(ITypeSymbol type)
+    private static bool IsUnwritten(ITypeSymbol argument) =>
+        argument is ITypeParameterSymbol { NullableAnnotation: NullableAnnotation.None };
+
+    private static string NullableShape(ITypeSymbol type, bool qualifier = false)
     {
+        // A bare type parameter qualifying a nested type means the same whether or not its context annotates it.
+        if (qualifier && type is ITypeParameterSymbol { NullableAnnotation: not NullableAnnotation.Annotated }) return "";
         var children = type switch
         {
             IArrayTypeSymbol array => [array.ElementType],
             IPointerTypeSymbol pointer => [pointer.PointedAtType],
             IFunctionPointerTypeSymbol function => function.Signature.Parameters.Select(p => p.Type).Prepend(function.Signature.ReturnType).ToArray(),
-            INamedTypeSymbol named => named.TypeArguments.Concat(named.ContainingType is null ? [] : [named.ContainingType]).ToArray(),
+            INamedTypeSymbol named => named.TypeArguments.ToArray(),
             _ => Array.Empty<ITypeSymbol>(),
         };
-        return type.NullableAnnotation + "[" + string.Join(",", children.Select(NullableShape)) + "]";
+        var shapes = children.Select(child => NullableShape(child, qualifier));
+        if (type is INamedTypeSymbol { ContainingType: { } containing })
+            shapes = shapes.Append(NullableShape(containing, qualifier: true));
+        return type.NullableAnnotation + "[" + string.Join(",", shapes) + "]";
     }
 
     /// <summary>
