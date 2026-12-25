@@ -58,6 +58,9 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
     // An explicit `in` modifier needs a variable too (CS8156 for a call); only an implicit by-in argument takes a value.
     [DataRow("in argument keyword", "ValueContextTarget.Field",
         "public static int Read() { return ValueContextTarget.Field; }\n    public static int Write() { return ValueContextTarget.Peek(in ValueContextTarget.Field); }")]
+    // Passed by reference without a keyword: a callee that writes the field while reading it sees the write.
+    [DataRow("implicit in argument", "ValueContextTarget.Field",
+        "public static int Read() { return ValueContextTarget.Field; }\n    public static int Write() { return ValueContextTarget.Peek(ValueContextTarget.Field); }")]
     // Compiles and silently mutates a copy: a non-readonly mutating member on a struct storage receiver.
     [DataRow("mutating struct receiver", "ValueContextTarget.Count",
         "public static ValueCounter Read() { return ValueContextTarget.Count; }\n    public static void Write() { ValueContextTarget.Count.Increment(); }")]
@@ -101,6 +104,122 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
                 FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
             });
         }
+    }
+
+    // Each row consumes the variable where the compiler takes its address without a keyword.
+    [TestMethod]
+    [DataRow("Field", "Go(Field)")]
+    [DataRow("Field", "(Explicit)Field")]
+    [DataRow("Field", "Take(Field)")]
+    [DataRow("Total", "Total + 1")]
+    [DataRow("Field", "Field.Read()")]
+    public async Task VariableTakenByReference_RefusesBeforeToken(string expression, string consumer)
+    {
+        var source = $$"""
+            public struct Number { public int V; public static int operator +(in Number a, int b) => a.V + b; }
+            public struct Explicit { public static explicit operator Explicit(in int x) => default; }
+            public struct Implicit { public static implicit operator Implicit(in int x) => default; }
+            public static class Extensions { public static int Read(this in int x) => x; }
+            public static class ByReference
+            {
+                static int Field;
+                static Number Total;
+                static int Go(in int x) => x;
+                static int Take(Implicit x) => 0;
+                public static object A() => {{consumer}};
+                public static object B() => {{consumer}};
+            }
+            """;
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+                () => PreviewAsync(workspaceId, path, source, expression, 0));
+            StringAssert.Contains(error.PublicMessage, WritableMessage, error.PublicMessage);
+            FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
+        });
+    }
+
+    // A buffer used as a pointer lets code write the struct the helper would already have copied.
+    [TestMethod]
+    public async Task DecayedFixedBuffer_RefusesBeforeToken()
+    {
+        const string expression = "Write(p) + h.Items[0]";
+        const string source = """
+            public static unsafe class Decayed
+            {
+                struct Holder { public fixed int Items[1]; }
+                static int Write(int* p) { p[0] = 5; return 0; }
+                public static int A() { var h = new Holder(); int* p = h.Items; var r = Write(p) + h.Items[0]; return r; }
+                public static int B() { var h = new Holder(); int* p = h.Items; var r = Write(p) + h.Items[0]; return r; }
+            }
+            """;
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+                () => PreviewAsync(workspaceId, path, source, expression, 0));
+            StringAssert.Contains(error.PublicMessage, "may write", error.PublicMessage);
+            FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
+        });
+    }
+
+    // `ph->Items` lives in the pointee, so it does not make the pointer `ph` itself shared.
+    [TestMethod]
+    public async Task BufferReachedThroughPointer_LeavesThePointerPrivate()
+    {
+        const string expression = "Read(ph) + 1";
+        const string source = """
+            public static unsafe class Arrow
+            {
+                internal struct Holder { public fixed int Items[1]; }
+                static int Read(Holder* h) => h->Items[0];
+                public static int A() { var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items; return Read(ph) + 1; } }
+                public static int B() { var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items; return Read(ph) + 1; } }
+                public static int Run() => A() * 100 + B();
+            }
+            """;
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var json = await PreviewAsync(workspaceId, path, source, expression, 0);
+            using var preview = JsonDocument.Parse(json);
+            var token = preview.RootElement.GetProperty("previewToken").GetString()!;
+            Assert.AreEqual(101, await RunAsync(PreviewStore.Retrieve(token)!.Value.ModifiedSolution, "Arrow"));
+        });
+    }
+
+    // Private captures around effects, closures over never-written variables, and positions that copy a variable.
+    [TestMethod]
+    [DataRow("int n = 1; return {0};", "Pair(n, Bump())")]
+    [DataRow("int n = 1; return {0};", "new System.Func<int>(() => n)()")]
+    [DataRow("return System.Math.Abs({0});", "Field")]
+    [DataRow("return {0} + 1;", "Field")]
+    [DataRow("return {0};", "Field")]
+    [DataRow("int x = {0}; return x;", "Field")]
+    [DataRow("int x; x = {0}; return x;", "Field")]
+    [DataRow("return {0}.Length;", "Text")]
+    public async Task PrivateCaptureAndCopyingPosition_PreviewKeepsBehavior(string body, string expression)
+    {
+        var member = body.Replace("{0}", expression, StringComparison.Ordinal);
+        var source = $$"""
+            public static class Copies
+            {
+                static int Field = 3;
+                static string Text = "ab";
+                static int Calls;
+                static int Bump() => ++Calls;
+                static int Pair(int a, int b) => a * 10 + b;
+                static int A() { {{member}} }
+                static int B() { {{member}} }
+                public static int Run() => A() * 100 + B();
+            }
+            """;
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var expected = await RunAsync(WorkspaceManager.GetCurrentSolution(workspaceId), "Copies");
+            var json = await PreviewAsync(workspaceId, path, source, expression, 0);
+            using var preview = JsonDocument.Parse(json);
+            var token = preview.RootElement.GetProperty("previewToken").GetString()!;
+            Assert.AreEqual(expected, await RunAsync(PreviewStore.Retrieve(token)!.Value.ModifiedSolution, "Copies"));
+        });
     }
 
     // The helper takes a local or parameter by value, so a write the expression makes to it would be lost.
@@ -296,26 +415,26 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
             public static class ReadRunner
             {
                 public static int One() { int a = ValueContextTarget.Field; return a; }
-                public static int Two() { return ValueContextTarget.Peek(ValueContextTarget.Field); }
+                public static int Two() { return System.Math.Abs(ValueContextTarget.Field); }
                 public static int Run() => One() + Two();
             }
             """;
         await WithWorkspaceAsync(source, async (workspaceId, path) =>
         {
-            Assert.AreEqual(81, await RunAsync(WorkspaceManager.GetCurrentSolution(workspaceId), "ReadRunner"));
+            Assert.AreEqual(80, await RunAsync(WorkspaceManager.GetCurrentSolution(workspaceId), "ReadRunner"));
             var json = await PreviewAsync(workspaceId, path, source, "ValueContextTarget.Field", 0);
             using var preview = JsonDocument.Parse(json);
             var token = preview.RootElement.GetProperty("previewToken").GetString()!;
             var pending = PreviewStore.Retrieve(token);
             Assert.IsNotNull(pending);
-            StringAssert.Contains((await GetDocumentTextAsync(pending.Value.ModifiedSolution, path)), "ValueContextTarget.Peek(SharedValue())");
-            Assert.AreEqual(81, await RunAsync(pending.Value.ModifiedSolution, "ReadRunner"));
+            StringAssert.Contains((await GetDocumentTextAsync(pending.Value.ModifiedSolution, path)), "System.Math.Abs(SharedValue())");
+            Assert.AreEqual(80, await RunAsync(pending.Value.ModifiedSolution, "ReadRunner"));
 
             var appliedJson = await ApplyWithVerifyTool.ApplyWithVerify(
                 WorkspaceExecutionGate, ApplyUndoWorkflowService, PreviewStore, token);
             using var applied = JsonDocument.Parse(appliedJson);
             Assert.AreEqual("applied", applied.RootElement.GetProperty("status").GetString(), appliedJson);
-            Assert.AreEqual(81, await RunAsync(WorkspaceManager.GetCurrentSolution(workspaceId), "ReadRunner"));
+            Assert.AreEqual(80, await RunAsync(WorkspaceManager.GetCurrentSolution(workspaceId), "ReadRunner"));
         });
     }
 

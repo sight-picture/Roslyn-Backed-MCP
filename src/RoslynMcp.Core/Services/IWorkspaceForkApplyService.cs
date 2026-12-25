@@ -7,6 +7,7 @@ namespace RoslynMcp.Core.Services;
 /// </summary>
 public interface IWorkspaceForkApplyService
 {
+    /// <param name="force">Replay the preview even when its reviewed diff was truncated.</param>
     Task<WorkspaceForkApplyResultDto> ApplyAsync(
         string workspaceId,
         string previewToken,
@@ -14,5 +15,6 @@ public interface IWorkspaceForkApplyService
         bool runTests,
         string? testFilter,
         string? forkName,
+        bool force,
         CancellationToken ct);
 }

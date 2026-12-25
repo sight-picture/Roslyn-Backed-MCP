@@ -89,12 +89,13 @@ public static class ScaffoldingTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by scaffold_type_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_type_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_type_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.
@@ -320,12 +321,13 @@ public static class ScaffoldingTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by scaffold_test_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_test_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_test_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

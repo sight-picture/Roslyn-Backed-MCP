@@ -470,7 +470,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
         }
 
         internal Task<WorkspaceForkApplyResultDto> Start() => Provider.GetRequiredService<IWorkspaceForkApplyService>()
-            .ApplyAsync(SourceId, Token, "keep", false, null, "lifecycle", Caller.Token);
+            .ApplyAsync(SourceId, Token, "keep", false, null, "lifecycle", force: false, Caller.Token);
 
         internal async Task ReapAsync(Task operation)
         {

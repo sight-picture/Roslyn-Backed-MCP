@@ -1,5 +1,12 @@
+using System.Reflection;
+using Microsoft.CodeAnalysis.Text;
+using ModelContextProtocol.Server;
 using RoslynMcp.Core.Models;
+using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
+using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Tests;
 
@@ -11,7 +18,7 @@ namespace RoslynMcp.Tests;
 /// to apply a tagged preview unless the caller passes force=true.
 /// </summary>
 [TestClass]
-public sealed class TruncatedPreviewApplyGateTests : TestBase
+public sealed class TruncatedPreviewApplyGateTests : IsolatedWorkspaceTestBase
 {
     [ClassInitialize]
     public static void ClassInit(TestContext _)
@@ -105,6 +112,160 @@ public sealed class TruncatedPreviewApplyGateTests : TestBase
             Assert.IsFalse(
                 result.Error.Contains("truncated", StringComparison.OrdinalIgnoreCase),
                 $"Non-truncated preview must not hit the truncation gate. Error was: {result.Error}");
+        }
+    }
+
+    /// <summary>
+    /// Pins the tool surface to the refusal text: every route that applies a solution preview
+    /// token accepts the advised `force` option, defaults it to false and forwards it.
+    /// </summary>
+    [TestMethod]
+    public async Task Every_Token_Apply_Route_Forwards_Force()
+    {
+        var routes = typeof(ApplyWithVerifyTool).Assembly.GetTypes()
+            .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            .Where(method => method.GetCustomAttribute<McpServerToolAttribute>() is { Name: not "apply_with_verify" }
+                && method.GetParameters().Any(parameter => parameter.ParameterType == typeof(IPreviewStore)))
+            .ToArray();
+        Assert.HasCount(19, routes);
+
+        foreach (var route in routes)
+        {
+            var name = route.GetCustomAttribute<McpServerToolAttribute>()!.Name!;
+            var force = route.GetParameters().SingleOrDefault(parameter => parameter.Name == "force");
+            Assert.IsNotNull(force, $"{name} must accept force.");
+            Assert.AreEqual(false, force.DefaultValue, $"{name} must refuse a truncated preview by default.");
+            StringAssert.Contains(force.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description, "truncated", name);
+
+            foreach (var requested in new[] { false, true })
+            {
+                var service = new RecordingApplyRefactoringService("A.cs");
+                var arguments = route.GetParameters().Select(parameter => (object?)(parameter.Name switch
+                {
+                    "force" => requested,
+                    "previewToken" => "tok",
+                    _ when parameter.ParameterType == typeof(IWorkspaceExecutionGate) => new ForwardingDispatchGate(),
+                    _ when parameter.ParameterType == typeof(IRefactoringService) => service,
+                    _ when parameter.ParameterType == typeof(IPreviewStore) => new DispatchPreviewStore("tok", "ws"),
+                    _ when parameter.ParameterType == typeof(CancellationToken) => CancellationToken.None,
+                    _ => throw new AssertFailedException($"{name} has an unexpected parameter '{parameter.Name}'."),
+                })).ToArray();
+
+                await (Task<string>)route.Invoke(null, arguments)!;
+
+                Assert.AreEqual(requested, service.LastForce, $"{name} must forward force={requested}.");
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ApplyWithVerify_And_ForkApply_Tools_Forward_Force(bool requested)
+    {
+        var workflow = new ForceRecordingWorkflow();
+        var fork = new ForceRecordingForkApply();
+
+        _ = await ApplyWithVerifyTool.ApplyWithVerify(
+            new ForwardingDispatchGate(), workflow, new DispatchPreviewStore("tok", "ws"), "tok",
+            force: requested, ct: CancellationToken.None);
+        _ = await ValidationBundleTools.WorkspaceForkApply(fork, "ws", "tok", force: requested, ct: CancellationToken.None);
+
+        Assert.AreEqual(requested, workflow.LastForce, "apply_with_verify must forward force.");
+        Assert.AreEqual(requested, fork.LastForce, "workspace_fork_apply must forward force.");
+    }
+
+    [TestMethod]
+    public async Task ApplyWithVerify_Honors_Force()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var (token, path) = await StoreDogEditAsync(workspace.WorkspaceId, diffTruncated: true);
+        var before = await File.ReadAllTextAsync(path);
+
+        var refused = await ApplyUndoWorkflowService.ApplyWithVerifyAsync(
+            token, rollbackOnError: false, force: false, CancellationToken.None);
+
+        Assert.IsInstanceOfType<ApplyVerifyOutcome.ApplyFailed>(refused);
+        StringAssert.Contains(((ApplyVerifyOutcome.ApplyFailed)refused).Error, "force: true");
+        Assert.AreEqual(before, await File.ReadAllTextAsync(path), "A refused apply must not write.");
+
+        var forced = await ApplyUndoWorkflowService.ApplyWithVerifyAsync(
+            token, rollbackOnError: false, force: true, CancellationToken.None);
+
+        Assert.IsNotInstanceOfType<ApplyVerifyOutcome.ApplyFailed>(forced);
+        StringAssert.Contains(await File.ReadAllTextAsync(path), "// truncated-review edit");
+    }
+
+    /// <summary>`force` overrides the truncated review only, never token or rebase checks.</summary>
+    [TestMethod]
+    [DataRow("spent")]
+    [DataRow("target-removed")]
+    public async Task Force_Does_Not_Revive_A_Spent_Or_Conflicting_Token(string state)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var (token, path) = await StoreDogEditAsync(workspace.WorkspaceId, diffTruncated: true);
+
+        if (state == "spent")
+        {
+            var first = await RefactoringService.ApplyRefactoringAsync(token, "test_apply", force: true, CancellationToken.None);
+            Assert.IsTrue(first.Success, first.Error);
+        }
+        else
+        {
+            var current = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+            var removal = PreviewStore.Store(
+                workspace.WorkspaceId,
+                current.RemoveDocument(current.GetDocumentIdsWithFilePath(path).Single()),
+                WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId),
+                "remove the reviewed target",
+                diffTruncated: false);
+            var removed = await RefactoringService.ApplyRefactoringAsync(removal, "test_apply", CancellationToken.None);
+            Assert.IsTrue(removed.Success, removed.Error);
+        }
+
+        var result = await RefactoringService.ApplyRefactoringAsync(token, "test_apply", force: true, CancellationToken.None);
+
+        Assert.IsFalse(result.Success, $"force must not apply a {state} token.");
+        Assert.AreEqual(state == "spent", File.Exists(path), "The refused apply must not recreate or remove the file.");
+    }
+
+    private static async Task<(string Token, string Path)> StoreDogEditAsync(string workspaceId, bool diffTruncated)
+    {
+        var solution = WorkspaceManager.GetCurrentSolution(workspaceId);
+        var dog = solution.Projects.SelectMany(project => project.Documents).Single(document => document.Name == "Dog.cs");
+        var text = (await dog.GetTextAsync(CancellationToken.None)).ToString();
+        var token = PreviewStore.Store(
+            workspaceId,
+            solution.WithDocumentText(dog.Id, SourceText.From(text + "\n// truncated-review edit\n")),
+            WorkspaceManager.GetCurrentVersion(workspaceId),
+            "truncated review probe",
+            diffTruncated);
+        return (token, dog.FilePath!);
+    }
+
+    private sealed class ForceRecordingWorkflow : IApplyUndoWorkflowService
+    {
+        public bool? LastForce { get; private set; }
+
+        public Task<ApplyVerifyOutcome> ApplyWithVerifyAsync(string previewToken, bool rollbackOnError, bool force, CancellationToken ct)
+        {
+            LastForce = force;
+            return Task.FromResult<ApplyVerifyOutcome>(new ApplyVerifyOutcome.ApplyFailed("recorded"));
+        }
+
+        public Task<SequenceRevertOutcome> RevertBySequenceAsync(string workspaceId, int sequenceNumber, CancellationToken ct)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class ForceRecordingForkApply : IWorkspaceForkApplyService
+    {
+        public bool? LastForce { get; private set; }
+
+        public Task<WorkspaceForkApplyResultDto> ApplyAsync(string workspaceId, string previewToken, string retention,
+            bool runTests, string? testFilter, string? forkName, bool force, CancellationToken ct)
+        {
+            LastForce = force;
+            return Task.FromResult<WorkspaceForkApplyResultDto>(null!);
         }
     }
 

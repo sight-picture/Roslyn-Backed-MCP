@@ -52,12 +52,13 @@ public static class FixAllTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by fix_all_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "fix_all_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "fix_all_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

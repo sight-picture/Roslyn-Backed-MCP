@@ -53,12 +53,13 @@ public static class BulkRefactoringTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by bulk_replace_type_preview or replace_invocation_preview")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "bulk_replace_type_apply", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "bulk_replace_type_apply", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

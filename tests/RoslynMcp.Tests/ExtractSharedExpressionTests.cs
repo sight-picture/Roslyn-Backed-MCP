@@ -506,12 +506,52 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
     // The helper's argument is read before the expression runs, so a write through the alias or closure is lost.
     [DataRow("var s = new System.Span<int>(ref n);", "Set(s) + n")]
     [DataRow("System.Func<int> set = () => { n = 5; return 0; };", "set() + n")]
-    public async Task ExtractSharedExpression_CapturedStorageChangedWhileEvaluating_IsRefused(string setup, string expression)
-    {
-        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
-            () => PreviewSharedAsync(StorageProbe(setup, expression), null, expression, "Helper", "private"));
+    // Code that no operation list names still runs: a concatenation's ToString and an implicit index's members.
+    [DataRow("var w = new Writer(() => n = 5);", "\"\" + w + n")]
+    [DataRow("var w = new Writer(() => n = 5);", "w[^1] + n")]
+    // A C# 14 `extension(ref int)` receiver writes without any keyword at the call.
+    [DataRow("System.Func<int> set = () => n.Bump();", "set() + n")]
+    public Task ExtractSharedExpression_CapturedStorageChangedWhileEvaluating_IsRefused(string setup, string expression) =>
+        AssertSharedRefusedAsync(StorageProbe(setup, expression), expression, "receive by value");
 
-        StringAssert.Contains(refusal.Message, "receive by value");
+    [TestMethod]
+    // The helper's copy would stay in the closure after a later write.
+    [DataRow("", "n = 2;")]
+    // Refused without an ordering analysis, although this write is over before the lambda exists.
+    [DataRow("n = 3;", "")]
+    public Task ExtractSharedExpression_ClosureCaptureOfWrittenVariable_IsRefused(string before, string after)
+    {
+        const string expression = "new System.Func<int>(() => n)";
+        var source = $$"""
+            namespace SampleLib;
+            public static class Owner
+            {
+                public static int Run()
+                {
+                    int n = 1;
+                    {{before}}
+                    var a = {{expression}};
+                    var b = {{expression}};
+                    {{after}}
+                    return a() + b();
+                }
+            }
+            """;
+        return AssertSharedRefusedAsync(source, expression, "receive by value");
+    }
+
+    private static async Task AssertSharedRefusedAsync(string source, string expression, string message)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "SharedNameProbe.cs");
+        await File.WriteAllTextAsync(path, source);
+        var workspaceId = await workspace.LoadAsync();
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PreviewFirstAsync(workspaceId, path, source, expression, "Helper", "private"));
+
+        StringAssert.Contains(refusal.Message, message);
+        FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
     }
 
     [TestMethod]
@@ -562,7 +602,20 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
                 {{setup}}
                 var a = {{expression}};
                 var b = {{expression}};
-                return a + b;
+                return ("" + a + b).Length;
+            }
+        }
+        public sealed class Writer(System.Func<int> write)
+        {
+            public int Length { get { write(); return 1; } }
+            public int this[int index] => index;
+            public override string ToString() { write(); return ""; }
+        }
+        public static class Extensions
+        {
+            extension(ref int value)
+            {
+                public int Bump() => value++;
             }
         }
         """;
@@ -575,13 +628,19 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         await File.WriteAllTextAsync(path, owner);
         if (other is not null)
             await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "SharedNameOther.cs"), other);
-        await workspace.LoadAsync();
+        var workspaceId = await workspace.LoadAsync();
+        return await PreviewFirstAsync(workspaceId, path, owner, expression, helperName, accessibility);
+    }
 
-        var lines = owner.Replace("\r\n", "\n").Split('\n');
+    // Selects the first occurrence of `expression` in `source`, the text written to `path`.
+    private static Task<RefactoringPreviewDto> PreviewFirstAsync(
+        string workspaceId, string path, string source, string expression, string helperName, string accessibility)
+    {
+        var lines = source.Replace("\r\n", "\n").Split('\n');
         var line = Array.FindIndex(lines, text => text.Contains(expression, StringComparison.Ordinal));
         var column = lines[line].IndexOf(expression, StringComparison.Ordinal) + 1;
-        return await ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
-            workspace.WorkspaceId, path, line + 1, column, line + 1, column + expression.Length,
+        return ExtractMethodService.PreviewExtractSharedExpressionToHelperAsync(
+            workspaceId, path, line + 1, column, line + 1, column + expression.Length,
             helperName, accessibility, allowCrossFile: false, CancellationToken.None);
     }
 

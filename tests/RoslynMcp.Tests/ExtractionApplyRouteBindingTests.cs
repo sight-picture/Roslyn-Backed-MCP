@@ -34,13 +34,13 @@ public sealed class ExtractionApplyRouteBindingTests
         (string RouteName, Func<IWorkspaceExecutionGate, IRefactoringService, IPreviewStore, Task<string>> Invoke)[] routes =
         [
             ("extract_method_apply",
-                (gate, svc, store) => ExtractMethodTools.ApplyExtractMethod(gate, svc, store, "tok-xroute", CancellationToken.None)),
+                (gate, svc, store) => ExtractMethodTools.ApplyExtractMethod(gate, svc, store, "tok-xroute", force: false, CancellationToken.None)),
             ("extract_interface_apply",
-                (gate, svc, store) => InterfaceExtractionTools.ApplyExtractInterface(gate, svc, store, "tok-xroute", CancellationToken.None)),
+                (gate, svc, store) => InterfaceExtractionTools.ApplyExtractInterface(gate, svc, store, "tok-xroute", force: false, CancellationToken.None)),
             ("extract_type_apply",
-                (gate, svc, store) => TypeExtractionTools.ApplyExtractType(gate, svc, store, "tok-xroute", CancellationToken.None)),
+                (gate, svc, store) => TypeExtractionTools.ApplyExtractType(gate, svc, store, "tok-xroute", force: false, CancellationToken.None)),
             ("move_type_to_file_apply",
-                (gate, svc, store) => TypeMoveTools.ApplyMoveTypeToFile(gate, svc, store, "tok-xroute", CancellationToken.None)),
+                (gate, svc, store) => TypeMoveTools.ApplyMoveTypeToFile(gate, svc, store, "tok-xroute", force: false, CancellationToken.None)),
         ];
 
         foreach (var (routeName, invoke) in routes)
@@ -76,10 +76,10 @@ public sealed class ExtractionApplyRouteBindingTests
     {
         Func<IWorkspaceExecutionGate, IRefactoringService, IPreviewStore, Task<string>>[] routes =
         [
-            (gate, svc, store) => ExtractMethodTools.ApplyExtractMethod(gate, svc, store, "tok-untagged", CancellationToken.None),
-            (gate, svc, store) => InterfaceExtractionTools.ApplyExtractInterface(gate, svc, store, "tok-untagged", CancellationToken.None),
-            (gate, svc, store) => TypeExtractionTools.ApplyExtractType(gate, svc, store, "tok-untagged", CancellationToken.None),
-            (gate, svc, store) => TypeMoveTools.ApplyMoveTypeToFile(gate, svc, store, "tok-untagged", CancellationToken.None),
+            (gate, svc, store) => ExtractMethodTools.ApplyExtractMethod(gate, svc, store, "tok-untagged", force: false, CancellationToken.None),
+            (gate, svc, store) => InterfaceExtractionTools.ApplyExtractInterface(gate, svc, store, "tok-untagged", force: false, CancellationToken.None),
+            (gate, svc, store) => TypeExtractionTools.ApplyExtractType(gate, svc, store, "tok-untagged", force: false, CancellationToken.None),
+            (gate, svc, store) => TypeMoveTools.ApplyMoveTypeToFile(gate, svc, store, "tok-untagged", force: false, CancellationToken.None),
         ];
 
         foreach (var invoke in routes)
@@ -109,7 +109,7 @@ public sealed class ExtractionApplyRouteBindingTests
             Kind = PreviewKind.ExtractMethod,
         };
 
-        _ = await ExtractMethodTools.ApplyExtractMethod(gate, service, store, "tok-em", CancellationToken.None);
+        _ = await ExtractMethodTools.ApplyExtractMethod(gate, service, store, "tok-em", force: false, CancellationToken.None);
 
         Assert.AreEqual(1, service.ApplyCallCount, "A same-family token must redeem unchanged.");
     }

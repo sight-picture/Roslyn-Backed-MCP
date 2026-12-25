@@ -66,6 +66,10 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// </remarks>
 internal static class ToolDispatch
 {
+    /// <summary>Shared description of the <c>force</c> parameter on every tool that applies a solution preview token.</summary>
+    public const string ForceApplyDescription =
+        "Apply even when the preview diff was truncated. Default false. Does not override stale-token, path or conflict refusals.";
+
     /// <summary>
     /// Narrows an optional workspace id after read-path auto-resolution. The middleware
     /// normally fills the value; this guard provides a structured corrective error when no

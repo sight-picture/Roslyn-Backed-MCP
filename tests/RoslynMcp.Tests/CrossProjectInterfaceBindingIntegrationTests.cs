@@ -297,12 +297,16 @@ public sealed class CrossProjectInterfaceBindingIntegrationTests : IsolatedWorks
         var sourcePath = workspace.GetPath("SampleLib", "EchoService.cs");
         var consumerPath = workspace.GetPath("SampleApp", "EchoConsumer.cs");
         await PrepareNestedDependencyInversionAsync(workspace);
+        // The added project has no assets. workspace_load's own restore is best-effort, so restore here, where a
+        // failure reports the dotnet exit code and output.
+        await RestoreWorkspaceAsync(workspace);
 
         await using var harness = await ProductionParityMcpHarness.CreateAsync("nested-dependency-inversion", "2026-07-28",
             services => services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] }));
         var manager = harness.Server.Services!.GetRequiredService<IWorkspaceManager>();
         var loaded = await CallAsync("workspace_load", new() { ["path"] = workspace.SolutionPath });
         Assert.IsTrue(loaded["isLoaded"]!.GetValue<bool>(), loaded.ToJsonString());
+        Assert.IsFalse(loaded["restoreRequired"]!.GetValue<bool>(), loaded.ToJsonString());
         var workspaceId = loaded["workspaceId"]!.GetValue<string>();
 
         var preview = await CallAsync("dependency_inversion_preview", new()

@@ -51,7 +51,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         const string sentinel = "PRIVATE-FORK-RETENTION";
         await using var service = CreateForkApplyService(CreateValidationService());
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => service.ApplyAsync(
-            sentinel, sentinel, sentinel, false, null, null, CancellationToken.None));
+            sentinel, sentinel, sentinel, false, null, null, force: false, CancellationToken.None));
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
         using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
@@ -69,7 +69,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var token = await StoreDogPreviewAsync(owner.WorkspaceId, source => source.Replace("Woof", "ForkWoof", StringComparison.Ordinal));
         await using var service = CreateForkApplyService(CreateValidationService());
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => service.ApplyAsync(
-            other.WorkspaceId, token, "keep", false, null, null, CancellationToken.None));
+            other.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None));
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
         using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
         var json = envelope.RootElement.GetRawText();
@@ -636,7 +636,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
             false,
             null,
             null,
-            CancellationToken.None));
+            force: false, CancellationToken.None));
 
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
         using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
@@ -694,7 +694,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    [DataRow("truncated", "narrower scope")]
+    [DataRow("truncated", "call workspace_fork_apply again with `force: true`")]
     [DataRow("outside-root", "outside the source workspace directory")]
     public async Task WorkspaceForkApply_PreviewRefusal_ReachesCallerWithRecoveryGuidance(
         string refusal,
@@ -728,6 +728,31 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(message.Contains(outsideDirectory, StringComparison.OrdinalIgnoreCase), message);
     }
 
+    /// <summary>The option the truncated-preview refusal advises replays the preview into the fork.</summary>
+    [TestMethod]
+    public async Task WorkspaceForkApply_TruncatedPreview_ReplaysWithForce()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var dog = solution.Projects.SelectMany(project => project.Documents).Single(document => document.Name == "Dog.cs");
+        var text = (await dog.GetTextAsync(CancellationToken.None)).ToString();
+        var token = PreviewStore.Store(
+            workspace.WorkspaceId,
+            solution.WithDocumentText(dog.Id, SourceText.From(text.Replace("Woof", "ForkWoof", StringComparison.Ordinal))),
+            WorkspaceManager.GetCurrentVersion(workspace.WorkspaceId),
+            "workspace_fork_apply truncated replay",
+            diffTruncated: true);
+        await using var service = CreateForkApplyService(CreateValidationService());
+
+        var result = await service.ApplyAsync(
+            workspace.WorkspaceId, token, "drop-always", false, null, null, force: true, CancellationToken.None);
+
+        Assert.IsTrue(result.Success);
+        Assert.IsTrue(result.AppliedFiles.Any(path => path.EndsWith("Dog.cs", StringComparison.Ordinal)),
+            string.Join(", ", result.AppliedFiles));
+        Assert.AreEqual(text, await File.ReadAllTextAsync(dog.FilePath!), "A fork apply must not write the source.");
+    }
+
     /// <summary>
     /// Runs a fork apply that must refuse and returns the decoded wire message. Decoding matters:
     /// the raw envelope escapes backslashes, so a Windows path would never match it.
@@ -737,7 +762,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         await using var service = CreateForkApplyService(CreateValidationService());
 
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.ApplyAsync(
-            workspace.WorkspaceId, token, "keep", false, null, null, CancellationToken.None));
+            workspace.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None));
 
         using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());

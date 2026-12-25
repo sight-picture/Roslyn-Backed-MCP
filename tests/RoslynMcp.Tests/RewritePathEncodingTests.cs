@@ -135,7 +135,7 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
         var preview = await PreviewMultiTargetAsync(workspaceId);
         Assert.ContainsSingle(preview.Changes.Where(change => change.FilePath.EndsWith("MultiTargetArgs.cs")));
         var outcome = await Services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
-            preview.PreviewToken, rollbackOnError: true, CancellationToken.None);
+            preview.PreviewToken, rollbackOnError: true, force: false, CancellationToken.None);
 
         AssertApplied(outcome);
         var dtoPath = Directory.GetFiles(directory, "MultiTargetArgs.cs", SearchOption.AllDirectories).Single();
@@ -230,7 +230,7 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
             CancellationToken.None);
         Assert.ContainsSingle(preview.Changes.Where(change => change.FilePath == sharedPath));
         var outcome = await Services.ApplyUndoWorkflowService.ApplyWithVerifyAsync(
-            preview.PreviewToken, rollbackOnError: true, CancellationToken.None);
+            preview.PreviewToken, rollbackOnError: true, force: false, CancellationToken.None);
 
         AssertApplied(outcome);
         var solution = Services.WorkspaceManager.GetCurrentSolution(workspaceId);

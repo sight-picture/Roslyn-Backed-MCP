@@ -436,7 +436,7 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
                     RefactoringService,
                     PreviewStore,
                     result.PreviewToken,
-                    CancellationToken.None));
+                    force: false, CancellationToken.None));
             StringAssert.Contains(wrongRoute.Message, "extract_type_apply");
             StringAssert.Contains(wrongRoute.Message, "extract_method_apply");
         }

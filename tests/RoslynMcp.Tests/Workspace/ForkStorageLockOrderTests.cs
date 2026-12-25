@@ -73,7 +73,7 @@ public sealed class ForkStorageLockOrderTests
             loader.PauseNewPath = afterCopy;
             gate.SourceId = loaded.WorkspaceId;
             apply = provider.GetRequiredService<IWorkspaceForkApplyService>().ApplyAsync(loaded.WorkspaceId,
-                token, "keep", false, null, "next", forkCancellation.Token);
+                token, "keep", false, null, "next", force: false, forkCancellation.Token);
             if (afterCopy)
                 await loader.Entered.Task.WaitAsync(timeout.Token);
             else
