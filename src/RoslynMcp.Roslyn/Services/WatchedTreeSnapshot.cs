@@ -33,7 +33,12 @@ internal sealed class WatchedTreeSnapshot
     internal bool HasUnreadableDirectory => _unreadableDirectories.Count > 0;
 
     /// <summary>Reads, stamps and hashes the tracked files and their directories.</summary>
-    internal static WatchedTreeSnapshot Capture(string rootDirectory, CancellationToken ct)
+    internal static WatchedTreeSnapshot Capture(string rootDirectory, CancellationToken ct) =>
+        Capture(rootDirectory, ct, static _ => { });
+
+    // Test seam: enteringDirectory runs after a directory was discovered and before it is read.
+    internal static WatchedTreeSnapshot Capture(
+        string rootDirectory, CancellationToken ct, Action<string> enteringDirectory)
     {
         var snapshot = new WatchedTreeSnapshot();
         var pending = new Stack<string>();
@@ -41,6 +46,7 @@ internal sealed class WatchedTreeSnapshot
         while (pending.TryPop(out var directory))
         {
             ct.ThrowIfCancellationRequested();
+            enteringDirectory(directory);
             snapshot.CaptureDirectory(rootDirectory, directory, pending, ct);
         }
 
@@ -91,6 +97,11 @@ internal sealed class WatchedTreeSnapshot
             }
 
             _directories[directory] = state;
+        }
+        catch (DirectoryNotFoundException) when (directory != rootDirectory)
+        {
+            // Removed or renamed since its parent listed it, so its files are simply absent. The
+            // parent was stamped before that listing, so Matches still sees the removal.
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

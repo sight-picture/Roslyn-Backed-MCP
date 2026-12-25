@@ -691,6 +691,188 @@ public sealed class ExternalEditStalenessTests : IsolatedWorkspaceTestBase
 }
 
 /// <summary>
+/// Direct (no real OS file events) unit coverage of the
+/// <see cref="IFileWatcherService.WaitForStaleAsync"/> ↔ <see cref="FileWatcherService.ClearStale"/>
+/// concurrency seam in <see cref="FileWatcherService"/>. A caller parks on
+/// <c>WaitForStaleAsync</c> waiting for a not-yet-stale workspace to flip; a concurrent
+/// <c>ClearStale</c> (e.g. a reload settling) re-arms the internal signal. The parked awaiter
+/// MUST be released deterministically — the re-arm cancels the pending stale-wait — rather than
+/// being stranded on the now-orphaned <see cref="System.Threading.Tasks.TaskCompletionSource"/>
+/// until the caller's own <see cref="System.Threading.CancellationToken"/> deadline elapses.
+/// </summary>
+[TestClass]
+public sealed class FileWatcherClearStaleAwaiterTests
+{
+    [TestMethod]
+    public async Task WorkspaceRootInsideWorktrees_TrackedEditStillMarksStale()
+    {
+        var tempParent = Path.Combine(Path.GetTempPath(), $"rmcp-fw-root-{Guid.NewGuid():N}");
+        var worktreeRoot = Path.Combine(tempParent, ".worktrees", "agent-1");
+        Directory.CreateDirectory(worktreeRoot);
+        var workspacePath = Path.Combine(worktreeRoot, "Sentinel.slnx");
+        await File.WriteAllTextAsync(workspacePath, "<Solution />", CancellationToken.None);
+
+        try
+        {
+            using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance);
+            const string workspaceId = "ws-inside-worktree";
+            watcher.Watch(workspaceId, workspacePath);
+
+            var trackedPath = Path.Combine(worktreeRoot, "Tracked.cs");
+            await File.WriteAllTextAsync(
+                trackedPath,
+                "namespace WorktreeProbe; internal sealed class Tracked { }",
+                CancellationToken.None);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await watcher.WaitForStaleAsync(workspaceId, timeout.Token).ConfigureAwait(false);
+            Assert.IsTrue(watcher.IsStale(workspaceId),
+                "The worktree root's ancestry must not suppress events for files inside that workspace.");
+            Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(workspaceId));
+        }
+        finally
+        {
+            Directory.Delete(tempParent, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Regression for <c>filewatcher-waitforstale-clearstale-stranded-awaiter</c>: an awaiter parked
+    /// on <see cref="FileWatcherService.WaitForStaleAsync"/> for a non-stale entry must be released
+    /// when <see cref="FileWatcherService.ClearStale"/> re-arms the signal, instead of hanging on
+    /// the replaced <see cref="System.Threading.Tasks.TaskCompletionSource"/> until its own
+    /// cancellation deadline.
+    ///
+    /// Pre-fix this fails: <c>ClearStale</c> swapped in a fresh TCS without completing the outgoing
+    /// one, so the parked task stayed pending forever. Post-fix the re-arm cancels the outgoing TCS
+    /// — the contractually-documented outcome for an abandoned stale-wait.
+    ///
+    /// The assertion is deliberately timer-free. <c>ClearStale</c> calls
+    /// <c>TaskCompletionSource.TrySetCanceled()</c> on the calling thread under the entry's reason
+    /// lock, and a TCS's task state transitions synchronously with that call — the
+    /// <c>RunContinuationsAsynchronously</c> flag defers only the scheduling of registered
+    /// continuations, never the <c>IsCompleted</c>/<c>IsCanceled</c> property reads. So this test
+    /// reads that state directly the instant <c>ClearStale</c> returns instead of awaiting a
+    /// wall-clock bound; the old bounded await was a thread-pool-scheduling dependency and the
+    /// cause of the registered flake (see <c>ai_docs/known-flakes.md</c> history), not a defect in
+    /// <see cref="FileWatcherService"/>.
+    ///
+    /// <see cref="CancellationToken.None"/> at the park site is load-bearing for that: with a
+    /// cancelable token <c>WaitForStaleAsync</c> hands back a <c>Task.WaitAsync</c> wrapper that
+    /// resolves via a thread-pool continuation, whose state genuinely lags the underlying signal.
+    /// </summary>
+    [TestMethod]
+    public async Task ClearStale_ReleasesAwaiterParkedOnPriorSignal_RatherThanStrandingIt()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"rmcp-fw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        // FileWatcherService.Watch derives the watched directory from the parent of the supplied
+        // path, so point it at a sentinel file inside the temp dir. The file need not exist — only
+        // its parent directory must, which Watch verifies before registering the entry.
+        var workspacePath = Path.Combine(tempDir, "Sentinel.slnx");
+
+        var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance);
+        await FixtureCleanupScope.RunAsync(async () =>
+        {
+            const string workspaceId = "ws-clearstale-awaiter";
+            watcher.Watch(workspaceId, workspacePath);
+
+            Assert.IsFalse(
+                watcher.IsStale(workspaceId),
+                "Precondition: a freshly-watched entry is not stale, so WaitForStaleAsync parks.");
+
+            // Park on the current signal. CancellationToken.None is deliberate: it makes
+            // WaitForStaleAsync return the raw signal task rather than a Task.WaitAsync wrapper, so
+            // the task's state flips synchronously inside ClearStale and is assertable without any
+            // timer. Passing a cancelable token here would reintroduce the scheduling race.
+            var parked = watcher.WaitForStaleAsync(workspaceId, CancellationToken.None);
+            Assert.IsFalse(
+                parked.IsCompleted,
+                "Precondition: the awaiter is genuinely parked (entry is not stale yet).");
+
+            // ClearStale re-arms the signal. The outgoing TCS the awaiter holds must be
+            // completed/canceled by this call, synchronously, before it returns.
+            watcher.ClearStale(workspaceId);
+
+            // Pass/fail is decided here, by a synchronous state read with no scheduling dependency.
+            Assert.IsTrue(
+                parked.IsCompleted,
+                "ClearStale must resolve the awaiter parked on the prior signal synchronously, " +
+                "before it returns; the task was still pending, so the outgoing " +
+                "TaskCompletionSource was replaced without being completed/canceled (the " +
+                "stranded-awaiter regression).");
+            Assert.IsTrue(
+                parked.IsCanceled,
+                "A re-arm (ClearStale) abandons the pending stale-wait, so the awaiter should be " +
+                "canceled — not completed-as-stale, which would be a spurious wakeup since the " +
+                "entry is now clean (IsStale=false, StaleReason=null).");
+
+            // Non-gating hang-guard. The assertions above already decided the outcome, so on a
+            // passing run this completes instantly; it stays to observe the task (an unexpected
+            // fault surfaces here instead of going unobserved) and, being bounded, can only ever
+            // fail the run rather than hang it.
+            try
+            {
+                await parked.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected path: the re-arm canceled the abandoned stale-wait.
+            }
+        }, () => CleanupWatchedRootAsync(watcher.Dispose,
+            () => TestFixtureFileSystem.DeleteDirectoryIfExists(tempDir)));
+    }
+
+    private static ValueTask CleanupWatchedRootAsync(Action disposeWatcher, Action deleteRoot) =>
+        CleanupFailureCollector.RunAsync(
+            "Failed to dispose a fixture watcher or delete its owned root.",
+            CleanupFailureCollector.FromAction(disposeWatcher),
+            CleanupFailureCollector.FromAction(deleteRoot));
+
+    [TestMethod]
+    public async Task WatchedRootCleanup_DisposesWatcherBeforeDeletingRoot()
+    {
+        var order = new List<string>();
+        await CleanupWatchedRootAsync(
+            () => order.Add("dispose"),
+            () =>
+            {
+                CollectionAssert.AreEqual(new[] { "dispose" }, order);
+                order.Add("delete");
+            });
+        CollectionAssert.AreEqual(new[] { "dispose", "delete" }, order);
+    }
+
+    [TestMethod]
+    public async Task WatchedRootCleanup_AttemptsDeletionAfterWatcherDisposalFails()
+    {
+        var deleted = false;
+        var failure = await Assert.ThrowsExactlyAsync<AggregateException>(async () =>
+            await CleanupWatchedRootAsync(
+                () => throw new IOException("watcher disposal failed"),
+                () => deleted = true));
+
+        Assert.IsTrue(deleted);
+        Assert.IsInstanceOfType<IOException>(failure.InnerExceptions.Single());
+    }
+
+    [TestMethod]
+    public async Task WatchedRootCleanup_FailureSurvivesFixtureScope()
+    {
+        var deleted = false;
+        var failure = await Assert.ThrowsExactlyAsync<AggregateException>(() =>
+            FixtureCleanupScope.RunAsync(
+                () => Task.CompletedTask,
+                () => CleanupWatchedRootAsync(
+                    () => throw new IOException("watcher disposal failed"),
+                    () => deleted = true)));
+
+        Assert.IsTrue(deleted);
+        Assert.IsInstanceOfType<AggregateException>(failure.InnerExceptions.Single());
+    }
+}
+
+/// <summary>
 /// Direct (no real OS file events) unit coverage of
 /// <see cref="IFileWatcherService.ClearStaleIfLoadInputsUnchanged"/>
 /// (<c>reload-clearstale-swallows-midreload-watcher-event</c>): a reload must not wipe an

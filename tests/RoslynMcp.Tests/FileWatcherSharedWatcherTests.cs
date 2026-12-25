@@ -733,6 +733,39 @@ public sealed class FileWatcherSharedWatcherTests
         });
     }
 
+    /// <summary>
+    /// A directory removed while a capture walks the tree is a removal the comparison sees, not a
+    /// directory it could not read.
+    /// </summary>
+    [TestMethod]
+    public void Capture_DirectoryRemovedDuringWalk_IsSkipped()
+    {
+        var root = NewTempRoot();
+        try
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, "sub")).FullName;
+            var source = Path.Combine(directory, "Gone.cs");
+            File.WriteAllText(source, "class Gone { }");
+            var baseline = WatchedTreeSnapshot.Capture(root, CancellationToken.None);
+            // Old enough that the removal moves it whatever the time resolution.
+            Directory.SetLastWriteTimeUtc(root, DateTime.UtcNow.AddHours(-1));
+
+            var current = WatchedTreeSnapshot.Capture(root, CancellationToken.None, entering =>
+            {
+                if (entering == directory)
+                    Directory.Delete(directory, recursive: true);
+            });
+
+            Assert.IsFalse(current.HasUnreadableDirectory);
+            CollectionAssert.AreEqual(new[] { source }, current.ChangedPathsSince(baseline).ToArray());
+            Assert.IsFalse(current.Matches(source), "The directory was still there when its parent was stamped.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>Without a comparison the overflow counts as lost coverage, which only a rearm lifts.</summary>
     [TestMethod]
     [DataRow("no-baseline")]
