@@ -314,6 +314,11 @@ public sealed class UndoFileOperationsTests : IsolatedWorkspaceTestBase
             Effects++;
             return File.WriteAllBytesAsync(path, bytes, ct);
         }
+        public Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct)
+        {
+            Effects++;
+            return PhysicalDocumentSetFileSystem.Instance.CreateNewBytesAsync(path, bytes, refused, ct);
+        }
         public Task WriteAllTextAsync(string path, string content, CancellationToken ct)
         {
             Effects++;
@@ -864,6 +869,97 @@ public sealed class UndoFileOperationsTests : IsolatedWorkspaceTestBase
         }
     }
 
+    public enum ForeignCreation
+    {
+        BeforeSnapshot,
+        AfterSnapshot,
+        AfterSnapshotWithIdenticalBytes,
+        ReplacementWhoseFileIsMissing,
+    }
+
+    [TestMethod]
+    [DataRow(ForeignCreation.BeforeSnapshot)]
+    [DataRow(ForeignCreation.AfterSnapshot)]
+    [DataRow(ForeignCreation.AfterSnapshotWithIdenticalBytes)]
+    [DataRow(ForeignCreation.ReplacementWhoseFileIsMissing)]
+    public async Task DocumentSetPersistence_DestinationCreatedByAnotherWriter_IsPreserved(ForeignCreation creation)
+    {
+        var scenario = await LoadPersistenceScenarioAsync(addContractsProject: false);
+        try
+        {
+            var projectDirectory = Path.GetDirectoryName(scenario.SampleLib.FilePath!)!;
+            var replacement = creation == ForeignCreation.ReplacementWhoseFileIsMissing;
+            var ownPath = Path.Combine(projectDirectory, "OwnershipAdditionA.cs");
+            var foreignName = replacement ? scenario.Cat.Name : "OwnershipAdditionB.cs";
+            var foreignPath = replacement ? scenario.Cat.FilePath! : Path.Combine(projectDirectory, foreignName);
+            const string foreignText = "namespace SampleLib; public class OwnershipAdditionB { }";
+            var foreignBytes = creation == ForeignCreation.AfterSnapshotWithIdenticalBytes
+                ? Encoding.UTF8.GetBytes(foreignText)
+                : ExternalBytes;
+            var modified = replacement ? scenario.Current.RemoveDocument(scenario.Cat.Id) : scenario.Current;
+            modified = modified
+                .AddDocument(
+                    DocumentId.CreateNewId(scenario.SampleLib.Id), "OwnershipAdditionA.cs",
+                    SourceText.From("namespace SampleLib; public class OwnershipAdditionA { }"), filePath: ownPath)
+                .AddDocument(
+                    DocumentId.CreateNewId(scenario.SampleLib.Id), foreignName,
+                    SourceText.From(foreignText), filePath: foreignPath);
+            if (replacement)
+                File.Delete(foreignPath);
+            var fileSystem = new FaultInjectingFileSystem();
+            var writes = new List<string>();
+            fileSystem.BeforeWriteText = path =>
+            {
+                writes.Add(path);
+                if (creation != ForeignCreation.BeforeSnapshot && writes.Count == 2)
+                    File.WriteAllBytes(foreignPath, foreignBytes);
+            };
+            if (creation == ForeignCreation.BeforeSnapshot)
+                await File.WriteAllBytesAsync(foreignPath, foreignBytes);
+
+            var result = await PersistAsync(scenario, modified, fileSystem);
+
+            CollectionAssert.AreEqual(new[] { ownPath, foreignPath }, writes,
+                "The operation's own document must be written before the contested one.");
+            Assert.IsFalse(result.Success);
+            CollectionAssert.AreEqual(foreignBytes, await File.ReadAllBytesAsync(foreignPath));
+            Assert.IsFalse(File.Exists(ownPath), "The operation's own earlier creation must be rolled back.");
+        }
+        finally
+        {
+            scenario.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public async Task DocumentSetPersistence_RemoveAndAddSamePath_Succeeds()
+    {
+        var scenario = await LoadPersistenceScenarioAsync(addContractsProject: false);
+        try
+        {
+            var path = scenario.Dog.FilePath!;
+            const string text = "namespace SampleLib; public class Dog { public int Replaced => 1; }";
+            var modified = scenario.Current
+                .RemoveDocument(scenario.Dog.Id)
+                .AddDocument(
+                    DocumentId.CreateNewId(scenario.SampleLib.Id), scenario.Dog.Name,
+                    SourceText.From(text), folders: scenario.Dog.Folders, filePath: path);
+
+            var result = await PersistAsync(scenario, modified, new FaultInjectingFileSystem());
+
+            Assert.IsTrue(result.Success);
+            Assert.AreEqual(text, await File.ReadAllTextAsync(path));
+            var document = WorkspaceManager.GetCurrentSolution(scenario.WorkspaceId).Projects
+                .SelectMany(project => project.Documents)
+                .Single(candidate => string.Equals(candidate.FilePath, path, StringComparison.OrdinalIgnoreCase));
+            Assert.AreEqual(text, (await document.GetTextAsync()).ToString());
+        }
+        finally
+        {
+            scenario.Dispose();
+        }
+    }
+
     [TestMethod]
     public async Task DocumentSetPersistence_UnreadablePartialFile_PreservedAndConflictReported()
     {
@@ -1078,6 +1174,13 @@ public sealed class UndoFileOperationsTests : IsolatedWorkspaceTestBase
             AfterWriteText?.Invoke(path);
         }
 
+        public async Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct)
+        {
+            BeforeWriteText?.Invoke(path);
+            await PhysicalDocumentSetFileSystem.Instance.CreateNewBytesAsync(path, bytes, refused, ct).ConfigureAwait(false);
+            AfterWriteText?.Invoke(path);
+        }
+
         private static bool SamePath(string left, string right) =>
             string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
     }
@@ -1126,6 +1229,8 @@ public sealed class UndoFileOperationsTests : IsolatedWorkspaceTestBase
 
         public Task WriteAllBytesAsync(string path, byte[] bytes, CancellationToken ct) =>
             File.WriteAllBytesAsync(path, bytes, ct);
+        public Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct) =>
+            PhysicalDocumentSetFileSystem.Instance.CreateNewBytesAsync(path, bytes, refused, ct);
         public Task WriteAllTextAsync(string path, string content, CancellationToken ct) =>
             File.WriteAllTextAsync(path, content, ct);
     }

@@ -48,6 +48,30 @@ public sealed class BulkReplaceImportSpellingTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    [DataRow("public interface IG<T> { }\npublic class POld { }\npublic class PNew { }\nclass C : IG<POld> { public void M(POld x) { } }\n")]
+    [DataRow("namespace N { public interface IG<T> { } public class POld { } public class PNew { } class C : IG<POld> { public void M(POld x) { } } }\n")]
+    public async Task DoesNotAddImportForTypeArgumentInBaseListInTheTypesNamespace(string source)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "BaseListConsumer.cs");
+        await File.WriteAllTextAsync(path, source);
+        var id = await workspace.LoadAsync(CancellationToken.None);
+        var preview = await BulkRefactoringService.PreviewBulkReplaceTypeAsync(
+            id, "POld", "PNew", "parameters", CancellationToken.None);
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken));
+        var modified = PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+        var document = modified.Projects.SelectMany(p => p.Documents)
+            .Single(d => string.Equals(d.FilePath, path, StringComparison.OrdinalIgnoreCase));
+        var text = (await document.GetTextAsync()).ToString();
+        Assert.AreEqual(0, ((CompilationUnitSyntax)CSharpSyntaxTree.ParseText(text).GetRoot()).Usings.Count, text);
+        StringAssert.Contains(text, "IG<PNew>");
+        var compilation = await document.Project.GetCompilationAsync();
+        Assert.IsNotNull(compilation);
+        var errors = compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+        Assert.AreEqual(0, errors.Length, string.Join(Environment.NewLine, errors.Select(d => d.ToString())));
+    }
+
+    [TestMethod]
     [DataRow("namespace Bulk.NewNs; public class Consumer { public void M(OldType x) { } }", false)]
     [DataRow("namespace Bulk { namespace NewNs { public class Consumer { public void M(OldType x) { } } } }", false)]
     [DataRow("namespace Bulk.NewNs.Child { public class Consumer { public void M(OldType x) { } } }", false)]

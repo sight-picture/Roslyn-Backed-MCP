@@ -619,6 +619,56 @@ public sealed class SuppressionServiceTests
     }
 
     [TestMethod]
+    public async Task VerifyPragmaSuppressesAsync_WhenDiagnosticIsOnALaterPage_ReportsItFiring()
+    {
+        // 201 diagnostics in the file: the queried one (line 201) is past the first 200-row page.
+        const int diagnosticLine = 201;
+        var filePath = Path.Combine(Path.GetTempPath(), "suppression-later-page-" + Guid.NewGuid().ToString("N") + ".cs");
+        await File.WriteAllTextAsync(
+            filePath,
+            string.Concat(Enumerable.Range(1, diagnosticLine).Select(i => "// line " + i + "\n")),
+            CancellationToken.None).ConfigureAwait(false);
+
+        try
+        {
+            using var workspace = new AdhocWorkspace();
+            var compileCheck = new StubCompileCheckService
+            {
+                OnCheck = (_, options, _) =>
+                {
+                    var all = Enumerable.Range(1, diagnosticLine)
+                        .Select(line => new DiagnosticDto(
+                            line == diagnosticLine ? "CS0219" : "CS9000",
+                            "message",
+                            "Warning",
+                            "Compiler",
+                            filePath,
+                            new LocationDto(filePath, line, 1, line, 2, null, null)))
+                        .ToList();
+                    var page = all.Skip(options.Offset).Take(options.Limit).ToList();
+                    return Task.FromResult(new CompileCheckDto(
+                        true, 0, 0, all.Count, page.Count, options.Offset, options.Limit,
+                        options.Offset + page.Count < all.Count, page, 0, CompletedProjects: 1, TotalProjects: 1));
+                }
+            };
+            var sut = new SuppressionService(
+                new StubEditorConfig(),
+                new StubEditService(),
+                new StubWorkspaceManager(true, workspace.CurrentSolution),
+                compileCheck);
+
+            var result = await sut.VerifyPragmaSuppressesAsync("ws", filePath, diagnosticLine, "CS0219", CancellationToken.None)
+                .ConfigureAwait(false);
+
+            Assert.IsTrue(result.DiagnosticFiresAtLine == true, result.DiagnosticFiresAtLineUnavailableReason);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    [TestMethod]
     public async Task VerifyPragmaSuppressesAsync_WhenConfirmationServicesUnavailable_ReturnsBoundedConfirmationReason()
     {
         var filePath = Path.Combine(Path.GetTempPath(), "suppression-no-confirmation-services-" + Guid.NewGuid().ToString("N") + ".cs");

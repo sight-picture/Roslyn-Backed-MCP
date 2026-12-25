@@ -723,6 +723,9 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             await File.WriteAllBytesAsync(path, bytes, ct);
         }
 
+        public Task CreateNewBytesAsync(string path, byte[] bytes, Action refused, CancellationToken ct) =>
+            PhysicalDocumentSetFileSystem.Instance.CreateNewBytesAsync(path, bytes, refused, ct);
+
         public async Task WriteAllTextAsync(string path, string content, CancellationToken ct)
         {
             if (outcome == "project")
