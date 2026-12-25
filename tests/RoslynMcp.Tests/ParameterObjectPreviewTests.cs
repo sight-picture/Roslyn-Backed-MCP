@@ -1267,7 +1267,7 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
                     Services.RefactoringService,
                     Services.PreviewStore,
                     rename.PreviewToken!,
-                    CancellationToken.None));
+                    force: false, CancellationToken.None));
 
             StringAssert.Contains(ex.Message, "rename_preview",
                 "error must name the token's actual producer");

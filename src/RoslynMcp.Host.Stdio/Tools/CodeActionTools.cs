@@ -82,12 +82,13 @@ public static class CodeActionTools
         IRefactoringService refactoringService,
         IPreviewStore previewStore,
         [Description("The preview token returned by preview_code_action")] string previewToken,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
         => ToolDispatch.ApplyByTokenAsync(
             gate,
             previewStore,
             previewToken,
-            c => refactoringService.ApplyRefactoringAsync(previewToken, "apply_code_action", c),
+            c => refactoringService.ApplyRefactoringAsync(previewToken, "apply_code_action", force, c),
             ct,
             // preview-token-apply-route-provenance: bind this route to its producer family so a
             // token minted by a different *_preview is refused before any workspace mutation.

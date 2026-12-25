@@ -107,14 +107,14 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
         {
             if (mode.StartsWith("deny-", StringComparison.Ordinal))
             {
-                await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "identity", timeout.Token));
+                await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "identity", force: false, timeout.Token));
                 Assert.IsFalse(Directory.Exists(Path.Combine(source.RootPath, ".roslynmcp")), "Boundary refusal must precede pool creation, sweep and copy.");
                 Assert.AreSame(solution, WorkspaceManager.GetCurrentSolution(source.WorkspaceId));
                 Assert.IsNotNull(store.Retrieve(token));
             }
             else
             {
-                result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "identity", timeout.Token);
+                result = await service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "identity", force: false, timeout.Token);
                 Assert.IsTrue(result.Success);
                 Assert.AreEqual(authorized[^1], result.ForkPath, "Use the exact canonical destination returned by authorization.");
                 Assert.AreEqual(mode == "canonical" ? canonical : pool, Path.GetDirectoryName(result.ForkPath));
@@ -135,7 +135,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
                         var nextSolution = WorkspaceManager.GetCurrentSolution(previous.ForkWorkspaceId);
                         var nextToken = store.Store(previous.ForkWorkspaceId, nextSolution, nextSolution, WorkspaceManager.GetCurrentVersion(previous.ForkWorkspaceId),
                             generation + " canonical generation", false, RoslynMcp.Core.Models.PreviewKind.Unspecified);
-                        var next = await service.ApplyAsync(previous.ForkWorkspaceId, nextToken, "keep", false, null, generation, timeout.Token);
+                        var next = await service.ApplyAsync(previous.ForkWorkspaceId, nextToken, "keep", false, null, generation, force: false, timeout.Token);
                         Assert.IsTrue(next.Success);
                         Assert.IsNotNull(next.ForkWorkspaceId);
                         subsequentIds.Add(next.ForkWorkspaceId);
@@ -215,7 +215,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
                 var token = current == loaded.WorkspaceId ? originalPreview.PreviewToken
                     : store.Store(current, solution, solution, manager.GetCurrentVersion(current), generation, false,
                         RoslynMcp.Core.Models.PreviewKind.Unspecified);
-                var next = await service.ApplyAsync(current, token, "keep", false, null, generation, timeout.Token);
+                var next = await service.ApplyAsync(current, token, "keep", false, null, generation, force: false, timeout.Token);
                 Assert.IsTrue(next.Success);
                 Assert.IsNotNull(next.ForkWorkspaceId);
                 ids.Add(next.ForkWorkspaceId);
@@ -240,7 +240,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
             CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(Path.Combine(root, "Entry.cs")));
             Assert.IsFalse(manager.IsStale(loaded.WorkspaceId), "Generated fork files cannot make their unchanged original source externally stale.");
             await RoslynMcp.Host.Stdio.Tools.RefactoringTools.ApplyRename(gate, refactoring, store,
-                originalPreview.PreviewToken, timeout.Token);
+                originalPreview.PreviewToken, force: false, timeout.Token);
             StringAssert.Contains(File.ReadAllText(Path.Combine(root, "Entry.cs")), "RenamedEntry");
             var reverted = await gate.RunWriteAsync(loaded.WorkspaceId,
                 ct => undo.RevertAsync(loaded.WorkspaceId, ct), timeout.Token, applyStalenessPolicy: false);
@@ -283,7 +283,7 @@ public sealed class ForkStorageBoundaryTests : IsolatedWorkspaceTestBase
                 ForkStorageFixtureBoundary.ValidateAsync, Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkspaceForkApplyService>.Instance,
                 WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
             var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-                service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "refused", timeout.Token));
+                service.ApplyAsync(source.WorkspaceId, token, "keep", false, null, "refused", force: false, timeout.Token));
             StringAssert.Contains(refusal.Message, "outside retained fork ownership");
             CollectionAssert.AreEquivalent(before.Keys.ToArray(), Directory.GetFiles(owner, "*", SearchOption.AllDirectories));
             foreach (var (path, bytes) in before) CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));

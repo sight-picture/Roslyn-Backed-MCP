@@ -134,8 +134,13 @@ internal class RecordingApplyRefactoringService : IRefactoringService
         return Task.FromResult(new ApplyResultDto(true, new[] { _appliedFile }, null));
     }
 
+    public bool? LastForce { get; private set; }
+
     public virtual Task<ApplyResultDto> ApplyRefactoringAsync(string previewToken, string toolName, bool force, CancellationToken ct)
-        => ApplyRefactoringAsync(previewToken, toolName, ct);
+    {
+        LastForce = force;
+        return ApplyRefactoringAsync(previewToken, toolName, ct);
+    }
 
     public Task<RefactoringPreviewDto> PreviewRenameAsync(string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
         => throw new NotSupportedException();

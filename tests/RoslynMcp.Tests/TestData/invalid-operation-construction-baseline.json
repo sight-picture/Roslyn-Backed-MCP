@@ -163,7 +163,7 @@
   },
   {
     "Path": "src/RoslynMcp.Host.Stdio/Tools/ApplyWithVerifyTool.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Tools.ApplyWithVerifyTool.ApplyWithVerify(RoslynMcp.Core.Services.IWorkspaceExecutionGate,RoslynMcp.Roslyn.Services.IApplyUndoWorkflowService,RoslynMcp.Roslyn.Contracts.IPreviewStore,System.String,System.Boolean,System.Threading.CancellationToken)",
+    "Member": "M:RoslynMcp.Host.Stdio.Tools.ApplyWithVerifyTool.ApplyWithVerify(RoslynMcp.Core.Services.IWorkspaceExecutionGate,RoslynMcp.Roslyn.Services.IApplyUndoWorkflowService,RoslynMcp.Roslyn.Contracts.IPreviewStore,System.String,System.Boolean,System.Boolean,System.Threading.CancellationToken)",
     "Fingerprint": "84D4F7DB5FD501B80231CCC354C3AA43881D03C6408C303947F71FAEF8CDF51E",
     "Count": 1
   },

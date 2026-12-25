@@ -125,11 +125,12 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         bool runTests,
         string? testFilter,
         string? forkName,
+        bool force,
         CancellationToken ct)
     {
         var normalizedRetention = NormalizeRetention(retention);
         return RunOwnedOperationAsync(token => _retainSource(workspaceId,
-            sourceToken => ApplyCoreAsync(workspaceId, previewToken, normalizedRetention, runTests, testFilter, forkName, sourceToken), token), ct);
+            sourceToken => ApplyCoreAsync(workspaceId, previewToken, normalizedRetention, runTests, testFilter, forkName, force, sourceToken), token), ct);
     }
 
     private async Task<WorkspaceForkApplyResultDto> RunOwnedOperationAsync(
@@ -187,7 +188,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
 
     private async Task<WorkspaceForkApplyResultDto> ApplyCoreAsync(
         string workspaceId, string previewToken, string normalizedRetention, bool runTests,
-        string? testFilter, string? forkName, CancellationToken ct)
+        string? testFilter, string? forkName, bool force, CancellationToken ct)
     {
         var source = GetRequiredSourceContext(workspaceId);
         string? forkWorkspaceId = null;
@@ -238,7 +239,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                     while (Directory.Exists(candidate) || File.Exists(candidate))
                         candidate = await AuthorizeExactDestinationAsync(workspaceId, pool,
                             initialCandidate + "-" + (++ordinal).ToString(CultureInfo.InvariantCulture), source, c).ConfigureAwait(false);
-                    var preview = RetrieveValidatedPreview(previewToken, workspaceId);
+                    var preview = RetrieveValidatedPreview(previewToken, workspaceId, force);
                     Directory.CreateDirectory(pool);
                     SweepExpiredForks(pool, ResolveForkTtlHours(), DateTimeOffset.UtcNow, _reserveStorageDeletion, _logger);
                     var path = candidate;
@@ -302,7 +303,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         }
     }
 
-    private ValidatedPreview RetrieveValidatedPreview(string previewToken, string workspaceId)
+    private ValidatedPreview RetrieveValidatedPreview(string previewToken, string workspaceId, bool force)
     {
         var entry = _previewStore.Retrieve(previewToken);
         if (entry is null)
@@ -323,10 +324,10 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
             throw new PreviewTokenStaleException(previewToken,
                 "The fork preview was created for an earlier source workspace version. Recreate the preview before retrying.");
 
-        if (entry.Value.DiffTruncated)
+        if (entry.Value.DiffTruncated && !force)
         {
             throw new PublicInvalidOperationException(
-                "Refusing to fork-apply a truncated preview because the reviewed diff is incomplete. Re-run the preview with a narrower scope before calling workspace_fork_apply.");
+                "Refusing to fork-apply a truncated preview because the reviewed diff is incomplete. Re-run the preview with a narrower scope before calling workspace_fork_apply, or call workspace_fork_apply again with `force: true` to replay it without a complete review.");
         }
 
         EnsurePreviewDocumentPathsReplayable(entry.Value.OriginalSolution, entry.Value.ModifiedSolution);

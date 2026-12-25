@@ -88,6 +88,7 @@ public static class ValidationBundleTools
         [Description("When true, runs related tests discovered by validate_workspace. If testFilter is supplied, runs that explicit filter instead.")] bool runTests = false,
         [Description("Optional explicit dotnet test filter to run against the fork when runTests=true.")] string? testFilter = null,
         [Description("Optional stable suffix for the fork directory. Sanitized by the server.")] string? forkName = null,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
     {
         var result = await forkApplyService.ApplyAsync(
@@ -97,6 +98,7 @@ public static class ValidationBundleTools
             runTests,
             testFilter,
             forkName,
+            force,
             ct).ConfigureAwait(false);
         return JsonSerializer.Serialize(result, JsonDefaults.Indented);
     }

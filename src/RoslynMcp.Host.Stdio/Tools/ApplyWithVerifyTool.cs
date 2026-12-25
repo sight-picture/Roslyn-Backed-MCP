@@ -41,6 +41,7 @@ public static class ApplyWithVerifyTool
         IPreviewStore previewStore,
         [Description("The preview token returned by an *_preview tool")] string previewToken,
         [Description("If true (default), revert via revert_last_apply on new compile errors or when the result cannot be compiled; a baseline that cannot be compiled refuses the apply.")] bool rollbackOnError = true,
+        [Description(ToolDispatch.ForceApplyDescription)] bool force = false,
         CancellationToken ct = default)
     {
         var workspaceId = previewStore.PeekWorkspaceId(previewToken)
@@ -51,7 +52,7 @@ public static class ApplyWithVerifyTool
         return gate.RunWriteAsync(workspaceId, async c =>
         {
             await ToolDispatch.RevalidateChangedPathsAsync(previewStore, previewToken, workspaceId, c).ConfigureAwait(false);
-            var outcome = await workflowService.ApplyWithVerifyAsync(previewToken, rollbackOnError, c).ConfigureAwait(false);
+            var outcome = await workflowService.ApplyWithVerifyAsync(previewToken, rollbackOnError, force, c).ConfigureAwait(false);
 
             return outcome switch
             {

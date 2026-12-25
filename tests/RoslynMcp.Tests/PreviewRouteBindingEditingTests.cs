@@ -39,7 +39,7 @@ public sealed class PreviewRouteBindingEditingTests
         };
 
         var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
-            MultiFileEditTools.ApplyMultiFilePreview(gate, refactoring, store, "tok-mfe-x", CancellationToken.None));
+            MultiFileEditTools.ApplyMultiFilePreview(gate, refactoring, store, "tok-mfe-x", force: false, CancellationToken.None));
 
         Assert.AreEqual(0, refactoring.ApplyCallCount,
             "The provenance guard must refuse the apply BEFORE the service call runs.");
@@ -62,7 +62,7 @@ public sealed class PreviewRouteBindingEditingTests
         };
 
         var result = await MultiFileEditTools.ApplyMultiFilePreview(
-            gate, refactoring, store, "tok-mfe-ok", CancellationToken.None);
+            gate, refactoring, store, "tok-mfe-ok", force: false, CancellationToken.None);
 
         Assert.AreEqual(1, refactoring.ApplyCallCount);
         StringAssert.Contains(result, "MultiFile.cs");
@@ -77,7 +77,7 @@ public sealed class PreviewRouteBindingEditingTests
         var store = new DispatchPreviewStore(token: "tok-mfe-untagged", workspaceId: "ws-mfe-ut");
 
         var result = await MultiFileEditTools.ApplyMultiFilePreview(
-            gate, refactoring, store, "tok-mfe-untagged", CancellationToken.None);
+            gate, refactoring, store, "tok-mfe-untagged", force: false, CancellationToken.None);
 
         Assert.AreEqual(1, refactoring.ApplyCallCount,
             "Unspecified means 'no provenance claim' and must keep redeeming on a bound route.");
@@ -99,7 +99,7 @@ public sealed class PreviewRouteBindingEditingTests
         };
 
         var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
-            CodeActionTools.ApplyCodeAction(gate, refactoring, store, "tok-ca-x", CancellationToken.None));
+            CodeActionTools.ApplyCodeAction(gate, refactoring, store, "tok-ca-x", force: false, CancellationToken.None));
 
         Assert.AreEqual(0, refactoring.ApplyCallCount,
             "The provenance guard must refuse the apply BEFORE the service call runs.");
@@ -122,7 +122,7 @@ public sealed class PreviewRouteBindingEditingTests
         };
 
         var result = await CodeActionTools.ApplyCodeAction(
-            gate, refactoring, store, "tok-ca-ok", CancellationToken.None);
+            gate, refactoring, store, "tok-ca-ok", force: false, CancellationToken.None);
 
         Assert.AreEqual(1, refactoring.ApplyCallCount);
         StringAssert.Contains(result, "MultiFile.cs");
@@ -136,7 +136,7 @@ public sealed class PreviewRouteBindingEditingTests
         var store = new DispatchPreviewStore(token: "tok-ca-untagged", workspaceId: "ws-ca-ut");
 
         var result = await CodeActionTools.ApplyCodeAction(
-            gate, refactoring, store, "tok-ca-untagged", CancellationToken.None);
+            gate, refactoring, store, "tok-ca-untagged", force: false, CancellationToken.None);
 
         Assert.AreEqual(1, refactoring.ApplyCallCount,
             "Unspecified means 'no provenance claim' and must keep redeeming on a bound route.");
