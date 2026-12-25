@@ -25,50 +25,53 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
     {
         var status = await _workspace.GetStatusAsync(workspaceId, ct).ConfigureAwait(false);
         var workspaceVersion = _workspace.GetCurrentVersion(workspaceId);
-        var packagesPropsPath = MsBuildMetadataHelper.FindDirectoryPackagesProps(status.LoadedPath);
-        var usesCentralPackageManagement = packagesPropsPath is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(packagesPropsPath);
+        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(status.LoadedPath);
+        var nearestIsCentral = nearest is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest);
         var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
         var warnings = new List<string>();
 
-        foreach (var project in status.Projects)
+        var referencing = new List<(string FilePath, string Name)>();
+        foreach (var project in status.Projects.DistinctBy(project => project.FilePath, FileSystemPath.Comparer))
         {
-            if (string.IsNullOrWhiteSpace(project.FilePath) || !File.Exists(project.FilePath))
+            if (!string.IsNullOrWhiteSpace(project.FilePath) && File.Exists(project.FilePath) &&
+                await ReferencesAsync(project.FilePath, oldPackageId, ct).ConfigureAwait(false))
             {
-                continue;
+                referencing.Add((Path.GetFullPath(project.FilePath), project.Name));
             }
-
-            await BuildPackageReferenceEditAsync(
-                project.FilePath, project.Name, oldPackageId, newPackageId, newVersion,
-                usesCentralPackageManagement, edits, warnings, ct).ConfigureAwait(false);
         }
 
-        // migrate-package-preview-no-op-silent-mutation: only touch Directory.Packages.props when
-        // at least one project actually referenced oldPackageId. Pre-fix, BuildCentralVersionEditAsync
-        // was invoked unconditionally whenever CPM was enabled — even with zero project hits — and
-        // its UpsertCentralPackageVersion call would add a <PackageVersion> entry for newPackageId,
-        // contributing a mutation that bypassed the no-op guard below and silently mutated the
-        // manifest. Gating on edits.Count > 0 ensures the InvalidOperationException at line 52
-        // fires for the no-op case (the correct failure mode).
-        if (edits.Count > 0 && usesCentralPackageManagement && packagesPropsPath is not null && File.Exists(packagesPropsPath))
+        // migrate-package-preview-no-op-silent-mutation: nothing is evaluated or edited unless a project
+        // references oldPackageId; a central edit alone would silently mutate the manifest.
+        if (referencing.Count > 0)
         {
-            // migrate-package-removes-shared-central-version: projects outside the loaded workspace
-            // were not rewritten above, so they still reference oldPackageId and rely on its central
-            // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
-            // restore with NU1010) and tell the operator which files still need migrating.
-            var outOfWorkspaceConsumers = CentralPackageConsumerScanner.FindConsumers(
-                packagesPropsPath, oldPackageId, status.Projects.Select(project => project.FilePath));
-            if (outOfWorkspaceConsumers.Count > 0)
+            var policy = CentralPackagePolicy.Evaluate(
+                _workspace, workspaceId, CentralPackagePolicy.RoslynProjects(_workspace, workspaceId), ct);
+            warnings.AddRange(policy.UnevaluatedWarnings);
+
+            var editedCentral = new HashSet<string>(FileSystemPath.Comparer);
+            foreach (var (filePath, name) in referencing)
             {
-                warnings.Add(
-                    $"Kept central PackageVersion '{oldPackageId}' in '{packagesPropsPath}' because it is still referenced by " +
-                    $"file(s) outside the loaded workspace: {string.Join(", ", outOfWorkspaceConsumers)}. " +
-                    "Migrate those files, then remove the old central version.");
+                var evaluations = policy.Projects
+                    .Where(evaluation => FileSystemPath.Comparer.Equals(evaluation.ProjectFilePath, filePath))
+                    .ToArray();
+                var isCentral = evaluations.Any(evaluation => evaluation.IsCentral) ||
+                    ((evaluations.Length == 0 || policy.UnevaluatedPaths.Contains(filePath, FileSystemPath.Comparer)) && nearestIsCentral);
+
+                var editCount = edits.Count;
+                await BuildPackageReferenceEditAsync(
+                    filePath, name, oldPackageId, newPackageId, newVersion, isCentral, edits, warnings, ct).ConfigureAwait(false);
+                if (isCentral && edits.Count > editCount)
+                {
+                    editedCentral.Add(filePath);
+                }
             }
 
-            await BuildCentralVersionEditAsync(
-                packagesPropsPath, oldPackageId, newPackageId, newVersion,
-                keepOldCentralVersion: outOfWorkspaceConsumers.Count > 0,
-                edits, ct).ConfigureAwait(false);
+            if (editedCentral.Count > 0)
+            {
+                await BuildCentralVersionEditsAsync(
+                    policy, editedCentral, status, nearest, oldPackageId, newPackageId, newVersion,
+                    edits, warnings, ct).ConfigureAwait(false);
+            }
         }
 
         if (edits.Count == 0)
@@ -164,38 +167,166 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         }
     }
 
-    private static async Task BuildCentralVersionEditAsync(
-        string packagesPropsPath,
+    private static async Task<bool> ReferencesAsync(string projectFilePath, string packageId, CancellationToken ct)
+    {
+        var content = await File.ReadAllTextAsync(projectFilePath, ct).ConfigureAwait(false);
+        return XDocument.Parse(content).Descendants("PackageReference").Any(element =>
+            string.Equals((string?)element.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async Task BuildCentralVersionEditsAsync(
+        CentralPackagePolicy policy,
+        IReadOnlySet<string> editedProjects,
+        WorkspaceStatusDto status,
+        string? nearest,
         string oldPackageId,
         string newPackageId,
         string newVersion,
-        bool keepOldCentralVersion,
         List<CompositeSolutionMutationPlanner.FileEdit> edits,
+        List<string> warnings,
         CancellationToken ct)
     {
-        var originalPropsContent = await File.ReadAllTextAsync(packagesPropsPath, ct).ConfigureAwait(false);
-        var propsDocument = XDocument.Parse(originalPropsContent, LoadOptions.PreserveWhitespace);
+        var loadedPath = status.LoadedPath!;
+        var targets = policy.Projects
+            .Where(evaluation => evaluation.IsCentral && editedProjects.Contains(evaluation.ProjectFilePath))
+            .ToArray();
+        var documents = new Dictionary<string, (string Original, XDocument Document)>(FileSystemPath.Comparer);
 
-        var oldCentralVersion = propsDocument.Descendants("PackageVersion")
-            .FirstOrDefault(element => string.Equals((string?)element.Attribute("Include"), oldPackageId, StringComparison.OrdinalIgnoreCase));
-        if (oldCentralVersion is not null && !keepOldCentralVersion)
+        async Task<XDocument> OpenAsync(string path)
         {
-            OrchestrationMsBuildXml.RemoveElementCleanly(oldCentralVersion);
+            if (!documents.TryGetValue(path, out var entry))
+            {
+                var content = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+                documents[path] = entry = (content, XDocument.Parse(content, LoadOptions.PreserveWhitespace));
+            }
+
+            return entry.Document;
         }
 
-        UpsertCentralPackageVersion(propsDocument, newPackageId, newVersion);
+        // With no edited project evaluated, only the authored nearest file is known.
+        var basePath = targets.Length == 0 ? nearest : policy.BaseFile(loadedPath);
+        var newTarget = targets.Length == 0
+            ? nearest!
+            : await ResolveNewVersionTargetAsync().ConfigureAwait(false);
 
-        var updatedPropsContent = OrchestrationMsBuildXml.FormatProjectXml(propsDocument, originalPropsContent);
-        if (!string.Equals(originalPropsContent, updatedPropsContent, StringComparison.Ordinal))
+        var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
+        var oldDeclaringFile = oldOwners.Count == 1 ? oldOwners[0] : basePath;
+        var removable = oldOwners.Count == 0 ||
+            (oldOwners.Count == 1 && policy.IsEditable(oldOwners[0], oldPackageId, loadedPath));
+        if (!removable)
         {
-            edits.Add(new(new(packagesPropsPath, updatedPropsContent, CompositeFileMutationMode.Edit), originalPropsContent));
+            warnings.Add(
+                $"Kept central PackageVersion '{oldPackageId}': its declaration in {string.Join(", ", oldOwners)} " +
+                "cannot be removed safely. Remove it manually once no project references it.");
         }
+        else if (oldDeclaringFile is not null)
+        {
+            // migrate-package-removes-shared-central-version: projects outside the loaded workspace
+            // were not rewritten, so they still reference oldPackageId and rely on its central
+            // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
+            // restore with NU1010) and tell the operator which files still need migrating.
+            var anchors = CentralPackagePolicy.ScanAnchors(loadedPath, basePath, oldDeclaringFile);
+            var consumers = anchors
+                .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(
+                    anchor, oldPackageId, status.Projects.Select(project => project.FilePath)))
+                .Distinct(FileSystemPath.Comparer)
+                .Order(FileSystemPath.Comparer)
+                .ToArray();
+            if (consumers.Length > 0)
+            {
+                warnings.Add(
+                    $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}' because it is still referenced by " +
+                    $"file(s) outside the loaded workspace: {string.Join(", ", consumers)}. " +
+                    "Migrate those files, then remove the old central version.");
+            }
+            else if (!CentralPackagePolicy.IsDirectoryScoped(basePath ?? oldDeclaringFile))
+            {
+                warnings.Add(
+                    $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': consumers were searched only under " +
+                    $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");
+            }
+            else
+            {
+                var document = await OpenAsync(oldDeclaringFile).ConfigureAwait(false);
+                var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>
+                    string.Equals((string?)candidate.Attribute("Include"), oldPackageId, StringComparison.OrdinalIgnoreCase));
+                if (element is not null)
+                {
+                    OrchestrationMsBuildXml.RemoveElementCleanly(element);
+                }
+            }
+        }
+
+        UpsertCentralPackageVersion(await OpenAsync(newTarget).ConfigureAwait(false), newPackageId, newVersion);
+
+        foreach (var (path, (original, document)) in documents)
+        {
+            var updated = OrchestrationMsBuildXml.FormatProjectXml(document, original);
+            if (!string.Equals(original, updated, StringComparison.Ordinal))
+            {
+                edits.Add(new(new(path, updated, CompositeFileMutationMode.Edit), original));
+            }
+        }
+
+        // The one file whose declaration of newPackageId every edited central project will see.
+        async Task<string> ResolveNewVersionTargetAsync()
+        {
+            var newOwners = CentralPackagePolicy.Owners(targets, newPackageId);
+            if (newOwners.Count > 0)
+            {
+                if (IsSoleEditableOwner(newOwners, newPackageId))
+                {
+                    var document = await OpenAsync(newOwners[0]).ConfigureAwait(false);
+                    var authored = (string?)CentralPackagePolicy.LiteralDeclarations(document, newPackageId).Single().Attribute("Version");
+                    // Setting Version there changes nothing when another declaration or a property decides it.
+                    if (targets.SelectMany(target => target.PackageVersions)
+                        .Where(item => string.Equals(item.Include, newPackageId, StringComparison.OrdinalIgnoreCase))
+                        .All(item => string.Equals(item.Version, authored, StringComparison.Ordinal)))
+                    {
+                        return newOwners[0];
+                    }
+                }
+
+                throw UnsafeNewVersion();
+            }
+
+            var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
+            string addTarget;
+            if (IsSoleEditableOwner(oldOwners, oldPackageId))
+            {
+                addTarget = oldOwners[0];
+            }
+            else if (basePath is not null && targets.All(target => !string.IsNullOrWhiteSpace(target.PropsPath) &&
+                         FileSystemPath.Comparer.Equals(Path.GetFullPath(target.PropsPath), basePath)))
+            {
+                addTarget = basePath;
+            }
+            else
+            {
+                throw UnsafeNewVersion();
+            }
+
+            // An inactive declaration already there would be rewritten without becoming visible.
+            var targetDocument = await OpenAsync(addTarget).ConfigureAwait(false);
+            return CentralPackagePolicy.LiteralDeclarations(targetDocument, newPackageId).Any()
+                ? throw UnsafeNewVersion()
+                : addTarget;
+        }
+
+        // Every target sees the id, all from the same file, and that file may be edited.
+        bool IsSoleEditableOwner(IReadOnlyList<string> owners, string packageId) =>
+            owners.Count == 1 &&
+            targets.All(target => CentralPackagePolicy.Owners([target], packageId).Count == 1) &&
+            policy.IsEditable(owners[0], packageId, loadedPath);
+
+        PublicInvalidOperationException UnsafeNewVersion() => new(
+            $"Package '{newPackageId}' cannot be given central version '{newVersion}' safely: the projects being migrated " +
+            "do not share one editable central declaration. Edit the central package file(s) directly.");
     }
 
     private static void UpsertCentralPackageVersion(XDocument propsDocument, string packageId, string newVersion)
     {
-        var existing = propsDocument.Descendants("PackageVersion")
-            .FirstOrDefault(element => string.Equals((string?)element.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase));
+        var existing = CentralPackagePolicy.LiteralDeclarations(propsDocument, packageId).FirstOrDefault();
         if (existing is null)
         {
             var itemGroup = OrchestrationMsBuildXml.GetOrCreateItemGroup(propsDocument, "PackageVersion");

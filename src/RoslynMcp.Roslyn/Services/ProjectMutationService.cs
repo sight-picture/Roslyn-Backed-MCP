@@ -54,9 +54,6 @@ public sealed class ProjectMutationService : IProjectMutationService
     {
         var project = ResolveProject(workspaceId, request.ProjectName);
         var warnings = new List<string>();
-        var packagesPropsPath = ResolveDirectoryPackagesPropsPath(workspaceId);
-        var usesCentralPackageManagement = packagesPropsPath is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(packagesPropsPath);
-
         // add-package-reference-preview-cpm-duplicate-detection: Probe the evaluated
         // PackageReference item graph so we catch packages injected via
         // Directory.Build.props / Directory.Packages.props / SDK imports. The XDocument
@@ -74,6 +71,27 @@ public sealed class ProjectMutationService : IProjectMutationService
                 "No changes needed.");
         }
 
+        // Only the target's own policy decides its reference; other projects may opt differently.
+        var policy = CentralPackagePolicy.Evaluate(
+            _workspace, workspaceId, CentralPackagePolicy.RoslynProjects(_workspace, workspaceId, project), ct);
+        bool usesCentralPackageManagement;
+        bool hasCentralVersion;
+        if (!policy.AnyCentral && (policy.Projects.IsEmpty || !policy.UnevaluatedPaths.IsEmpty))
+        {
+            // The target could not be evaluated: decide from the authored Directory.Packages.props.
+            var packagesPropsPath = ResolveDirectoryPackagesPropsPath(workspaceId);
+            usesCentralPackageManagement = packagesPropsPath is not null &&
+                MsBuildMetadataHelper.IsCentralPackageManagementEnabled(packagesPropsPath);
+            hasCentralVersion = packagesPropsPath is not null &&
+                MsBuildMetadataHelper.ContainsCentralPackageVersion(packagesPropsPath, request.PackageId);
+        }
+        else
+        {
+            usesCentralPackageManagement = policy.AnyCentral;
+            hasCentralVersion = policy.Projects.Any(evaluation => evaluation.PackageVersions.Any(item =>
+                string.Equals(item.Include, request.PackageId, StringComparison.OrdinalIgnoreCase)));
+        }
+
         return await PreviewProjectMutationAsync(workspaceId, project, document =>
         {
             if (document.Descendants("PackageReference").Any(element =>
@@ -87,8 +105,7 @@ public sealed class ProjectMutationService : IProjectMutationService
 
             if (usesCentralPackageManagement)
             {
-                if (packagesPropsPath is null ||
-                    !MsBuildMetadataHelper.ContainsCentralPackageVersion(packagesPropsPath, request.PackageId))
+                if (!hasCentralVersion)
                 {
                     warnings.Add($"Central package management is enabled. Add '{request.PackageId}' to Directory.Packages.props before building or applying a central package version preview.");
                 }
@@ -468,17 +485,37 @@ public sealed class ProjectMutationService : IProjectMutationService
 
     public Task<RefactoringPreviewDto> PreviewAddCentralPackageVersionAsync(string workspaceId, AddCentralPackageVersionDto request, CancellationToken ct)
     {
-        var packagesPropsPath = ResolveDirectoryPackagesPropsPath(workspaceId)
-            ?? throw new FileNotFoundException(
-                $"Directory.Packages.props was not found for the loaded workspace " +
-                $"(searched from '{_workspace.GetStatus(workspaceId).LoadedPath}'). " +
-                "To use central package management, create a Directory.Packages.props file at the solution root " +
-                "with <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>.");
+        var policy = CentralPackagePolicy.Evaluate(
+            _workspace, workspaceId, CentralPackagePolicy.RoslynProjects(_workspace, workspaceId), ct);
+        if (CentralPackagePolicy.Owners(policy.Projects, request.PackageId).Count > 0)
+        {
+            throw new PublicInvalidOperationException($"Central package version '{request.PackageId}' already exists.");
+        }
+
+        var propsPaths = policy.Projects
+            .Where(evaluation => evaluation.IsCentral && !string.IsNullOrWhiteSpace(evaluation.PropsPath))
+            .Select(evaluation => Path.GetFullPath(evaluation.PropsPath))
+            .Distinct(FileSystemPath.Comparer)
+            .Order(FileSystemPath.Comparer)
+            .ToArray();
+        if (propsPaths.Length > 1)
+        {
+            throw new PublicInvalidOperationException(
+                $"Projects in this workspace take central package versions from different files ({string.Join(", ", propsPaths)}). " +
+                "Add the version to the file the target projects import.");
+        }
+
+        var packagesPropsPath = policy.BaseFile(_workspace.GetStatus(workspaceId).LoadedPath)
+            ?? throw MissingPackagesProps(workspaceId);
 
         return PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
         {
-            EnsureCentralPackageManagementEnabled(packagesPropsPath);
+            if (!policy.AnyCentral)
+            {
+                EnsureCentralPackageManagementEnabled(packagesPropsPath);
+            }
 
+            // Evaluated owners miss an entry whose condition is currently false.
             if (document.Descendants("PackageVersion").Any(element =>
                     string.Equals((string?)element.Attribute("Include"), request.PackageId, StringComparison.OrdinalIgnoreCase)))
             {
@@ -490,48 +527,108 @@ public sealed class ProjectMutationService : IProjectMutationService
                 new XAttribute("Include", request.PackageId),
                 new XAttribute("Version", request.Version));
             OrchestrationMsBuildXml.AddChildElementPreservingIndentation(itemGroup, packageVersion);
-        }, $"Add central package version '{request.PackageId}'", ct);
+        }, $"Add central package version '{request.PackageId}'", ct, NullIfEmpty(policy.UnevaluatedWarnings.ToList()));
     }
 
     public async Task<RefactoringPreviewDto> PreviewRemoveCentralPackageVersionAsync(string workspaceId, RemoveCentralPackageVersionDto request, CancellationToken ct)
     {
-        var packagesPropsPath = ResolveDirectoryPackagesPropsPath(workspaceId)
-            ?? throw new FileNotFoundException(
-                $"Directory.Packages.props was not found for the loaded workspace " +
-                $"(searched from '{_workspace.GetStatus(workspaceId).LoadedPath}'). " +
-                "To use central package management, create a Directory.Packages.props file at the solution root " +
-                "with <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>.");
+        var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath!;
+        var policy = CentralPackagePolicy.Evaluate(
+            _workspace, workspaceId, CentralPackagePolicy.RoslynProjects(_workspace, workspaceId), ct);
+        var basePath = policy.BaseFile(loadedPath);
+        var owners = CentralPackagePolicy.Owners(policy.Projects, request.PackageId);
+        var warnings = policy.UnevaluatedWarnings.ToList();
 
-        // remove-preview-family-invalidoperation-for-missing-items: pre-check absent item upfront
-        // and return a structured empty preview instead of throwing.
-        EnsureCentralPackageManagementEnabled(packagesPropsPath);
-        var probeContent = await File.ReadAllTextAsync(packagesPropsPath, ct).ConfigureAwait(false);
-        var probeDoc = XDocument.Parse(probeContent, LoadOptions.PreserveWhitespace);
-        var hasPackageVersion = probeDoc.Descendants("PackageVersion").Any(candidate =>
-            string.Equals((string?)candidate.Attribute("Include"), request.PackageId, StringComparison.OrdinalIgnoreCase));
-        if (!hasPackageVersion)
+        if (owners.Count == 1 && policy.IsEditable(owners[0], request.PackageId, loadedPath))
         {
-            return EmptyPreview($"No changes — central package version '{request.PackageId}' was not found.");
+            return await PreviewCentralRemovalAsync(
+                workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
         }
 
+        // Whether the authored nearest file alone declares the id: the only input that could get a token
+        // from it, and so the only one that now gets guidance instead.
+        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+        var declaredInNearest = nearest is not null &&
+            MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest) &&
+            MsBuildMetadataHelper.ContainsCentralPackageVersion(nearest, request.PackageId);
+
+        if (owners.Count > 0 && declaredInNearest)
+        {
+            return EmptyPreview($"No changes — central package version '{request.PackageId}' was not removed.") with
+            {
+                Warnings = NullIfEmpty(warnings),
+                GuidanceMessage =
+                    $"The active declaration of '{request.PackageId}' is in {string.Join(", ", owners)} and this tool cannot " +
+                    "remove it safely. Edit the file(s) directly.",
+            };
+        }
+
+        var notFound = EmptyPreview($"No changes — central package version '{request.PackageId}' was not found.");
+        if (owners.Count == 0 && !declaredInNearest && policy.AnyCentral)
+        {
+            return notFound with { Warnings = NullIfEmpty(warnings) };
+        }
+
+        // remove-preview-family-invalidoperation-for-missing-items: an absent item is a structured
+        // empty preview, not a throw.
+        if (nearest is null)
+        {
+            throw MissingPackagesProps(workspaceId);
+        }
+
+        EnsureCentralPackageManagementEnabled(nearest);
+        return declaredInNearest
+            ? await PreviewCentralRemovalAsync(
+                workspaceId, request.PackageId, loadedPath, basePath, nearest, warnings, ct).ConfigureAwait(false)
+            : notFound with { Warnings = NullIfEmpty(warnings) };
+    }
+
+    private Task<RefactoringPreviewDto> PreviewCentralRemovalAsync(
+        string workspaceId,
+        string packageId,
+        string loadedPath,
+        string? basePath,
+        string declaringFile,
+        List<string> warnings,
+        CancellationToken ct)
+    {
         // migrate-package-removes-shared-central-version: the removal is explicit operator intent, so it
         // is still emitted, but any file that still references the package (in or outside the loaded
         // workspace) will fail restore with NU1010 — name them so the operator can decide.
-        var consumers = CentralPackageConsumerScanner.FindConsumers(packagesPropsPath, request.PackageId);
-        IReadOnlyList<string>? warnings = consumers.Count == 0
-            ? null
-            : [$"Central package version '{request.PackageId}' is still referenced by {consumers.Count} file(s): " +
-               $"{string.Join(", ", consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed."];
-
-        return await PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
+        var anchors = CentralPackagePolicy.ScanAnchors(loadedPath, basePath, declaringFile);
+        var consumers = anchors
+            .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(anchor, packageId))
+            .Distinct(FileSystemPath.Comparer)
+            .Order(FileSystemPath.Comparer)
+            .ToArray();
+        if (consumers.Length > 0)
         {
-            EnsureCentralPackageManagementEnabled(packagesPropsPath);
+            warnings.Add($"Central package version '{packageId}' is still referenced by {consumers.Length} file(s): " +
+                $"{string.Join(", ", consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed.");
+        }
 
-            var element = document.Descendants("PackageVersion").First(candidate =>
-                string.Equals((string?)candidate.Attribute("Include"), request.PackageId, StringComparison.OrdinalIgnoreCase));
+        if (!CentralPackagePolicy.IsDirectoryScoped(basePath ?? declaringFile))
+        {
+            warnings.Add($"Consumers of '{packageId}' were searched only under " +
+                $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");
+        }
+
+        return PreviewXmlFileMutationAsync(workspaceId, declaringFile, document =>
+        {
+            var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>
+                    string.Equals((string?)candidate.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase))
+                ?? CentralPackagePolicy.LiteralDeclarations(document, packageId).First();
             OrchestrationMsBuildXml.RemoveElementCleanly(element);
-        }, $"Remove central package version '{request.PackageId}'", ct, warnings).ConfigureAwait(false);
+        }, $"Remove central package version '{packageId}'", ct, NullIfEmpty(warnings));
     }
+
+    private FileNotFoundException MissingPackagesProps(string workspaceId) => new(
+        $"Directory.Packages.props was not found for the loaded workspace " +
+        $"(searched from '{_workspace.GetStatus(workspaceId).LoadedPath}'). " +
+        "To use central package management, create a Directory.Packages.props file at the solution root " +
+        "with <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>.");
+
+    private static IReadOnlyList<string>? NullIfEmpty(List<string> warnings) => warnings.Count == 0 ? null : warnings;
 
     public async Task<ApplyResultDto> ApplyProjectMutationAsync(string previewToken, bool force, CancellationToken ct)
     {

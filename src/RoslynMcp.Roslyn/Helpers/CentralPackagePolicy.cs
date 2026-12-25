@@ -1,0 +1,189 @@
+using System.Collections.Immutable;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using RoslynMcp.Core.Models;
+using RoslynMcp.Roslyn.Contracts;
+
+namespace RoslynMcp.Roslyn.Helpers;
+
+/// <summary>
+/// The evaluated central package management policy of a set of projects: which of them manage
+/// versions centrally, and which file authored each active <c>PackageVersion</c> item.
+/// </summary>
+internal sealed class CentralPackagePolicy
+{
+    private readonly ImmutableArray<ProjectEvaluation> _projects;
+
+    private CentralPackagePolicy(ImmutableArray<ProjectEvaluation> projects, ImmutableArray<string> unevaluatedPaths)
+    {
+        _projects = projects;
+        UnevaluatedPaths = unevaluatedPaths;
+    }
+
+    /// <summary>One evaluated project and target framework.</summary>
+    internal sealed record ProjectEvaluation(
+        string ProjectFilePath,
+        bool IsCentral,
+        string PropsPath,
+        string NuGetPackageRoot,
+        ImmutableArray<MsBuildMetadataHelper.EvaluatedBuildItem> PackageVersions);
+
+    public ImmutableArray<ProjectEvaluation> Projects => _projects;
+
+    public ImmutableArray<string> UnevaluatedPaths { get; }
+
+    public bool AnyCentral => _projects.Any(project => project.IsCentral);
+
+    public IEnumerable<string> UnevaluatedWarnings => UnevaluatedPaths.Select(path =>
+        $"Project '{Path.GetFileNameWithoutExtension(path)}' could not be evaluated; central package ownership was not checked for it.");
+
+    /// <summary>The evaluation context the workspace loaded <paramref name="project"/> with.</summary>
+    public static MsBuildProjectContext ResolveContext(IWorkspaceManager workspace, string workspaceId, Project project) =>
+        workspace.GetProjectEvaluationContext(workspaceId, project.Id)
+        ?? MsBuildProjectContext.FromWorkspaceAndProject(
+            MsBuildMetadataHelper.GetWorkspaceGlobalProperties(project.Solution.Workspace),
+            project);
+
+    public static CentralPackagePolicy Evaluate(
+        IWorkspaceManager workspace,
+        string workspaceId,
+        IEnumerable<Project> projects,
+        CancellationToken ct)
+    {
+        var evaluations = ImmutableArray.CreateBuilder<ProjectEvaluation>();
+        var unevaluated = new SortedSet<string>(FileSystemPath.Comparer);
+        MsBuildMetadataHelper.SharedEvaluation? shared = null;
+        try
+        {
+            foreach (var project in projects)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(project.FilePath))
+                {
+                    continue;
+                }
+
+                var context = ResolveContext(workspace, workspaceId, project);
+                shared ??= new MsBuildMetadataHelper.SharedEvaluation(context.WorkspaceGlobalProperties);
+                try
+                {
+                    var metadata = shared.ReadMetadataWithGlobals(
+                        project.FilePath,
+                        new Dictionary<string, string>(context.EffectiveGlobalProperties, StringComparer.OrdinalIgnoreCase),
+                        ["ManagePackageVersionsCentrally", "DirectoryPackagesPropsPath", "NuGetPackageRoot"]);
+                    evaluations.Add(new ProjectEvaluation(
+                        Path.GetFullPath(project.FilePath),
+                        string.Equals(metadata.Properties["ManagePackageVersionsCentrally"], "true", StringComparison.OrdinalIgnoreCase),
+                        metadata.Properties["DirectoryPackagesPropsPath"],
+                        metadata.Properties["NuGetPackageRoot"],
+                        metadata.PackageVersions));
+                }
+                catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
+                {
+                    unevaluated.Add(Path.GetFullPath(project.FilePath));
+                }
+            }
+        }
+        finally
+        {
+            shared?.Dispose();
+        }
+
+        return new CentralPackagePolicy(evaluations.ToImmutable(), [.. unevaluated]);
+    }
+
+    /// <summary>
+    /// The one evaluated <c>DirectoryPackagesPropsPath</c> that exists, else the nearest
+    /// <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>.
+    /// </summary>
+    public string? BaseFile(string? loadedPath)
+    {
+        var evaluated = _projects
+            .Where(project => !string.IsNullOrWhiteSpace(project.PropsPath) && File.Exists(project.PropsPath))
+            .Select(project => Path.GetFullPath(project.PropsPath))
+            .Distinct(FileSystemPath.Comparer)
+            .ToArray();
+        return evaluated.Length == 1 ? evaluated[0] : MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+    }
+
+    /// <summary>The distinct files that authored an active item for <paramref name="packageId"/> in <paramref name="projects"/>.</summary>
+    public static IReadOnlyList<string> Owners(IEnumerable<ProjectEvaluation> projects, string packageId) =>
+        projects
+            .Where(project => project.IsCentral)
+            .SelectMany(project => project.PackageVersions)
+            .Where(item => string.Equals(item.Include, packageId, StringComparison.OrdinalIgnoreCase))
+            .Select(item => Path.GetFullPath(item.DefiningFile))
+            .Distinct(FileSystemPath.Comparer)
+            .Order(FileSystemPath.Comparer)
+            .ToArray();
+
+    /// <summary>
+    /// The one literal <c>PackageVersion</c> element for <paramref name="packageId"/> in an owner file
+    /// these tools may edit, or <see langword="false"/> when the declaration is unsupported. Editable is a
+    /// <c>.props</c>/<c>.targets</c> file outside the package folder that declares the id exactly once with
+    /// a literal <c>Include</c> or <c>Update</c>, and that sits under the loaded or an evaluated props
+    /// directory, or is a directory-scoped file above an evaluated project.
+    /// </summary>
+    public bool IsEditable(string ownerPath, string packageId, string loadedPath)
+    {
+        var owner = Path.GetFullPath(ownerPath);
+        var extension = Path.GetExtension(owner);
+        if (!extension.Equals(".props", StringComparison.OrdinalIgnoreCase) &&
+            !extension.Equals(".targets", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (_projects.Any(project => !string.IsNullOrWhiteSpace(project.NuGetPackageRoot) &&
+                FileSystemPath.IsStrictDescendant(project.NuGetPackageRoot, owner)))
+        {
+            return false;
+        }
+
+        var roots = _projects
+            .Select(project => project.PropsPath)
+            .Prepend(loadedPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var scopesAProject = IsDirectoryScoped(owner) && _projects.Any(project =>
+            FileSystemPath.IsStrictDescendant(Path.GetDirectoryName(owner)!, project.ProjectFilePath));
+        return (scopesAProject || roots.Any(root => FileSystemPath.IsStrictDescendant(root, owner)))
+            && File.Exists(owner)
+            && LiteralDeclarations(XmlFileLoader.Load(owner), packageId).Count() == 1;
+    }
+
+    public static IEnumerable<XElement> LiteralDeclarations(XDocument document, string packageId) =>
+        document.Descendants("PackageVersion").Where(element =>
+            string.Equals((string?)element.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals((string?)element.Attribute("Update"), packageId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// MSBuild scopes <c>Directory.Packages.props</c> and <c>Directory.Build.props</c> to their directory,
+    /// so scanning it reaches every consumer. Any other file can be imported from anywhere.
+    /// </summary>
+    public static bool IsDirectoryScoped(string declaringFile)
+    {
+        var name = Path.GetFileName(declaringFile);
+        return name.Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Of <paramref name="anchorFiles"/>, one per directory that no other anchor's directory contains.</summary>
+    public static IReadOnlyList<string> ScanAnchors(params string?[] anchorFiles)
+    {
+        var anchors = anchorFiles
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetFullPath(path!))
+            .DistinctBy(path => Path.GetDirectoryName(path)!, FileSystemPath.Comparer)
+            .ToArray();
+        return anchors
+            .Where(anchor => !anchors.Any(other =>
+                FileSystemPath.IsStrictDescendant(Path.GetDirectoryName(other)!, Path.GetDirectoryName(anchor)!)))
+            .ToArray();
+    }
+
+    /// <summary>The Roslyn projects (one per target framework) loaded from the given project files.</summary>
+    public static IEnumerable<Project> RoslynProjects(IWorkspaceManager workspace, string workspaceId, ProjectStatusDto? only = null) =>
+        workspace.GetCurrentSolution(workspaceId).Projects.Where(project =>
+            only is null || FileSystemPath.Comparer.Equals(project.FilePath, only.FilePath));
+}

@@ -48,7 +48,8 @@ internal static class MsBuildMetadataHelper
         string Include,
         string Version,
         string VersionOverride,
-        bool IsImplicitlyDefined);
+        bool IsImplicitlyDefined,
+        string DefiningFile);
 
     internal readonly record struct EvaluatedProjectReference(
         string FullPath,
@@ -250,7 +251,8 @@ internal static class MsBuildMetadataHelper
                 item.EvaluatedInclude,
                 item.GetMetadataValue("Version"),
                 item.GetMetadataValue("VersionOverride"),
-                string.Equals(item.GetMetadataValue("IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase)))
+                string.Equals(item.GetMetadataValue("IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase),
+                item.GetMetadataValue("DefiningProjectFullPath")))
             .ToImmutableArray();
 
         var packageVersions = evaluated.GetItems("PackageVersion")
@@ -258,7 +260,8 @@ internal static class MsBuildMetadataHelper
                 item.EvaluatedInclude,
                 item.GetMetadataValue("Version"),
                 string.Empty,
-                IsImplicitlyDefined: false))
+                IsImplicitlyDefined: false,
+                item.GetMetadataValue("DefiningProjectFullPath")))
             .ToImmutableArray();
 
         var projectReferences = evaluated.GetItems("ProjectReference")
