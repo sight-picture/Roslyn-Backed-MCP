@@ -58,6 +58,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var nullableProjection = new InterfaceNullableProjection();
         var projector = await InterfaceMemberProjector.CreateAsync(sourceDocument, nullableProjection, sourceDocument.Project, ct).ConfigureAwait(false);
         var projection = projector.Project(candidateMembers);
+        var typeParameters = projection.TypeParameters;
         // Item #3 — severity-high-fail-produces-code-that-does-not-compi.
         // Text-grepping the synthesized interface for namespace names dropped usings whose last
         // segment did not match the rendered short name (NetworkDocumentation audit §9.1). The
@@ -71,23 +72,26 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         // (extract-interface-preview-duplicate-interface-when-already-implements). A same-named interface that
         // does NOT cover the requested members is a different contract: the requested interface is generated
         // beside it and every reference the new interface would capture is re-pinned (SiblingInterfaceRepin).
-        var sameNamed = ImplementedInterfaceContract.FindNamed(typeSymbol, interfaceName);
+        var sameNamed = ImplementedInterfaceContract.FindNamed(typeSymbol, interfaceName, typeParameters);
         var alreadyImplements = ImplementedInterfaceContract.FindCovering(typeSymbol, sameNamed, candidateMembers) is not null;
 
         // Short-circuit ONLY when alreadyImplements==true. Otherwise run the conflict check so a collision with
         // a type in the target namespace (including an uncovering same-named interface there) is reported
         // before we synthesize a new file.
-        if (!alreadyImplements)
+        if (!alreadyImplements && typeParameters.Arity == 0)
         {
             await ValidateNoConflictsAsync(workspaceId, solution, typeSymbol, interfaceName, ct).ConfigureAwait(false);
+        }
+        else if (!alreadyImplements)
+        {
+            await CrossProjectRefactoringService.DetectExistingTypeConflictAsync(workspaceId, _compilationCache, solution,
+                typeSymbol.ContainingNamespace.IsGlobalNamespace ? string.Empty : typeSymbol.ContainingNamespace.ToDisplayString(),
+                typeParameters.MetadataName(interfaceName), ct).ConfigureAwait(false);
         }
 
         // BUG-003: Match the interface accessibility to the source type so an internal class
         // does not produce a public interface that escapes its assembly boundary.
-        var interfaceAccessibilityToken = GetAccessibilityToken(typeSymbol.DeclaredAccessibility);
-        var interfaceDecl = SyntaxFactory.InterfaceDeclaration(interfaceName)
-            .WithModifiers(SyntaxFactory.TokenList(interfaceAccessibilityToken))
-            .WithMembers(SyntaxFactory.List(projection.Members));
+        var interfaceDecl = projection.Declare(interfaceName, GetAccessibilityToken(typeSymbol.DeclaredAccessibility));
 
         var destinationGlobalPlainNamespaces = await UsingDirectiveSynthesizer
             .GetProjectGlobalPlainNamespacesAsync(sourceDocument.Project, ct).ConfigureAwait(false);
@@ -241,7 +245,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             sourceSemanticModel: sourceSemanticModel, ct: ct);
         var emittedUsings = SyntaxFactory.List(usings.Concat(qualifiedNamespaceUsings));
         var externs = UsingDirectiveSynthesizer.BuildRequiredExternAliases(
-            typeDecl, sourceDeclarations, interfaceDecl.Members, emittedUsings);
+            typeDecl, sourceDeclarations, [interfaceDecl], emittedUsings);
         var root = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(emittedUsings);
 
         if (namespaceScopes.Length == 0)
@@ -326,6 +330,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
                 "no preview was produced. Preview with replaceUsages=false.");
 
         var generated = await GeneratedInterfaceReference.ResolveGeneratedAsync(solution, interfaceDocumentId, ct).ConfigureAwait(false);
+        var typeParameters = InterfaceTypeParameters.Of(updatedTypeSymbol, generated);
         var refs = await SymbolFinder.FindReferencesAsync(updatedTypeSymbol, solution, ct).ConfigureAwait(false);
 
         // One rewrite per document: every location is a span of the same document snapshot, so applying
@@ -348,7 +353,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
 
             var updatedRoot = root.ReplaceNodes(
                 targets,
-                (original, _) => GeneratedInterfaceReference.Spell(generated, model, original.SpanStart).WithTriviaFrom(original));
+                (original, rewritten) => typeParameters.SpellUsage(generated, model, original, rewritten).WithTriviaFrom(original));
             solution = solution.WithDocumentSyntaxRoot(document.Id, updatedRoot);
         }
 

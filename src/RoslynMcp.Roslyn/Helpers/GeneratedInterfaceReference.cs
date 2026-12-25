@@ -13,14 +13,22 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// </summary>
 internal static class GeneratedInterfaceReference
 {
-    public static TypeSyntax Spell(INamedTypeSymbol generated, SemanticModel model, int position)
-    {
-        if (TryCreate(generated, model, position, out var spelling))
-            return spelling;
+    public static TypeSyntax Spell(INamedTypeSymbol generated, SemanticModel model, int position) =>
+        TryCreate(generated, model, position, out var spelling) ? spelling : throw Unspellable(model, position);
 
+    /// <summary>
+    /// <see cref="Spell"/> for a generic interface: each of <paramref name="arguments"/> is the syntax to write and the type it
+    /// has to bind to at <paramref name="position"/>.
+    /// </summary>
+    public static TypeSyntax SpellConstructed(
+        INamedTypeSymbol generated, IReadOnlyList<(TypeSyntax Syntax, ITypeSymbol Type)> arguments, SemanticModel model, int position) =>
+        TrySpell(generated, arguments, model, position, out var spelling) ? spelling : throw Unspellable(model, position);
+
+    private static PublicInvalidOperationException Unspellable(SemanticModel model, int position)
+    {
         var tree = model.SyntaxTree;
         var line = tree.GetLineSpan(new TextSpan(position, 0)).StartLinePosition.Line + 1;
-        throw new PublicInvalidOperationException(
+        return new PublicInvalidOperationException(
             $"A reference to the generated interface on line {line} of '{Path.GetFileName(tree.FilePath)}' cannot be re-pinned: " +
             "no spelling of the interface binds to it from there (it is visible only through an extern alias, or another type " +
             "of the same name makes it ambiguous). Choose a different interface name, or make the declaring project reachable " +
@@ -32,10 +40,22 @@ internal static class GeneratedInterfaceReference
     /// <paramref name="generated"/> at <paramref name="position"/> (an extern alias hides the type, or another type of that
     /// name is visible under the global alias): the returned <c>global::</c> spelling then means something else or nothing.
     /// </summary>
-    public static bool TryCreate(INamedTypeSymbol generated, SemanticModel model, int position, out TypeSyntax spelling)
+    public static bool TryCreate(INamedTypeSymbol generated, SemanticModel model, int position, out TypeSyntax spelling) =>
+        TrySpell(generated, [], model, position, out spelling);
+
+    private static bool TrySpell(
+        INamedTypeSymbol generated, IReadOnlyList<(TypeSyntax Syntax, ITypeSymbol Type)> arguments, SemanticModel model, int position,
+        out TypeSyntax spelling)
     {
-        var bare = Name(generated.Name);
-        if (Binds(model, position, bare, generated))
+        SimpleNameSyntax leaf = Name(generated.Name);
+        if (arguments.Count > 0)
+        {
+            leaf = SyntaxFactory.GenericName(((IdentifierNameSyntax)leaf).Identifier, SyntaxFactory.TypeArgumentList(
+                SyntaxFactory.SeparatedList(arguments.Select(argument => argument.Syntax.WithoutTrivia()))));
+        }
+
+        TypeSyntax bare = leaf;
+        if (Binds(model, position, bare, generated, arguments))
         {
             spelling = bare;
             return true;
@@ -43,16 +63,16 @@ internal static class GeneratedInterfaceReference
 
         if (generated.ContainingNamespace is { IsGlobalNamespace: false })
         {
-            var qualified = Qualify(generated, global: false);
-            if (Binds(model, position, qualified, generated))
+            var qualified = Qualify(generated, leaf, global: false);
+            if (Binds(model, position, qualified, generated, arguments))
             {
                 spelling = qualified;
                 return true;
             }
         }
 
-        spelling = Qualify(generated, global: true);
-        return Binds(model, position, spelling, generated);
+        spelling = Qualify(generated, leaf, global: true);
+        return Binds(model, position, spelling, generated, arguments);
     }
 
     /// <summary>Identity across compilations: a referenced project's symbol is not guaranteed to be the same instance.</summary>
@@ -75,15 +95,21 @@ internal static class GeneratedInterfaceReference
         return IsSameAcrossCompilations(type.ContainingType, expected.ContainingType);
     }
 
-    private static bool Binds(SemanticModel model, int position, TypeSyntax candidate, INamedTypeSymbol generated) =>
-        IsSame(model.GetSpeculativeSymbolInfo(position, candidate, SpeculativeBindingOption.BindAsTypeOrNamespace).Symbol, generated);
+    private static bool Binds(
+        SemanticModel model, int position, TypeSyntax candidate, INamedTypeSymbol generated,
+        IReadOnlyList<(TypeSyntax Syntax, ITypeSymbol Type)> arguments)
+    {
+        var bound = model.GetSpeculativeSymbolInfo(position, candidate, SpeculativeBindingOption.BindAsTypeOrNamespace).Symbol
+            as INamedTypeSymbol;
+        return bound is not null && IsSame(bound.OriginalDefinition, generated.OriginalDefinition) &&
+            (arguments.Count == 0 || bound.TypeArguments.AsEnumerable().SequenceEqual(arguments.Select(argument => argument.Type), SymbolEqualityComparer.Default));
+    }
 
-    private static TypeSyntax Qualify(INamedTypeSymbol generated, bool global)
+    private static TypeSyntax Qualify(INamedTypeSymbol generated, SimpleNameSyntax leaf, bool global)
     {
         var segments = new Stack<string>();
         for (var ns = generated.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
             segments.Push(ns.Name);
-        var leaf = Name(generated.Name);
         var globalAlias = SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword));
         if (segments.Count == 0) return SyntaxFactory.AliasQualifiedName(globalAlias, leaf);
 
@@ -140,7 +166,11 @@ internal static class GeneratedInterfaceReference
         if (model.GetDeclaredSymbol(declaration, ct) is { } symbol && symbol.Interfaces.Any(i => IsSame(i, generated)))
             return solution.WithDocumentSyntaxRoot(sourceDocumentId, root.ReplaceNode(declaration, declaration.WithoutAnnotations(typeMark)));
 
-        var reference = Spell(generated, model, declaration.SpanStart);
+        var declared = model.GetDeclaredSymbol(declaration, ct)
+            ?? throw InvalidOperationErrors.Internal("Source type symbol is unavailable.");
+        // The declaration's own type parameters are in scope from inside its header, not from its start.
+        var position = declaration.TypeParameterList?.GreaterThanToken.SpanStart ?? declaration.SpanStart;
+        var reference = InterfaceTypeParameters.Of(declared, generated).SpellReference(generated, declared, model, position);
         var updated = InterfaceBaseTypeWriter.AddBaseType(declaration, reference, multilineContinuation);
         return solution.WithDocumentSyntaxRoot(sourceDocumentId, root.ReplaceNode(declaration, updated.WithoutAnnotations(typeMark)));
     }

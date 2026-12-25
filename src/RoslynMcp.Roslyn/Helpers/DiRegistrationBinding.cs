@@ -120,9 +120,15 @@ internal static class DiRegistrationBinding
     public static async Task<IReadOnlyList<TextChange>> CollectSingleTypeInterfaceWireChangesAsync(
         IReadOnlyList<Document> documents,
         INamedTypeSymbol implementationSymbol,
-        string qualifiedInterfaceName,
+        INamedTypeSymbol interfaceSymbol,
         CancellationToken ct)
     {
+        // The definition's name; each registration supplies its own type arguments.
+        var qualifiedInterfaceName = interfaceSymbol.ToDisplayString(
+            SymbolDisplayFormat.FullyQualifiedFormat.WithGenericsOptions(SymbolDisplayGenericsOptions.None));
+        var argumentFormat = SymbolDisplayFormat.FullyQualifiedFormat
+            .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+        var typeParameters = InterfaceTypeParameters.Of(implementationSymbol, interfaceSymbol);
         var changesBySpanStart = new SortedDictionary<int, TextChange>();
         foreach (var document in documents)
         {
@@ -152,15 +158,18 @@ internal static class DiRegistrationBinding
 
                 var implArg = genericName.TypeArgumentList.Arguments[0];
                 var argType = model.GetTypeInfo(implArg, ct).Type;
-                if (!GeneratedInterfaceReference.IsSame(argType, implementationSymbol))
+                if (argType is not INamedTypeSymbol registered || !GeneratedInterfaceReference.IsSame(registered, implementationSymbol))
                     continue;
 
                 if (!HasCompatibleTwoTypeParameterOverload(method, implementationSymbol))
                     continue;
 
+                var arguments = typeParameters.Arity == 0
+                    ? string.Empty
+                    : "<" + string.Join(", ", typeParameters.ArgumentsFor(registered).Select(type => type.ToDisplayString(argumentFormat))) + ">";
                 changesBySpanStart.TryAdd(
                     implArg.SpanStart,
-                    new TextChange(new TextSpan(implArg.SpanStart, 0), $"{qualifiedInterfaceName}, "));
+                    new TextChange(new TextSpan(implArg.SpanStart, 0), $"{qualifiedInterfaceName}{arguments}, "));
             }
         }
 
