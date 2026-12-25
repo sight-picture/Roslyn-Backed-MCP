@@ -5,89 +5,188 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Content hashes of every file a workspace's watchers track: the watched-name files under the root
-/// (same name and excluded-path rules as the event path) and each ancestor <c>.editorconfig</c>.
-/// Comparing two snapshots answers whether a dropped event could have hidden a content change.
+/// Recorded state of every file a workspace's watchers track: the watched-name files under the root
+/// (same name and excluded-path rules as the event path) and each ancestor <c>.editorconfig</c>, plus
+/// the state of the directories that hold them. Comparing two snapshots answers whether a dropped
+/// event could have hidden a change; <see cref="Matches"/> answers whether a path is still what it was
+/// at the capture. Stamps are only ever compared for equality, never with a clock.
 /// </summary>
 internal sealed class WatchedTreeSnapshot
 {
     // A null hash marks a file that could not be read; it never compares equal.
-    private readonly Dictionary<string, byte[]?> _hashes;
+    private readonly record struct FileState(byte[]? Hash, DateTime WriteTimeUtc, long? ChangeTime);
 
-    private WatchedTreeSnapshot(Dictionary<string, byte[]?> hashes) => _hashes = hashes;
+    private readonly record struct DirectoryState(DateTime WriteTimeUtc, long? ChangeTime);
 
-    internal int FileCount => _hashes.Count;
+    private readonly Dictionary<string, FileState> _files = new(FileSystemPath.Comparer);
+    private readonly Dictionary<string, DirectoryState> _directories = new(FileSystemPath.Comparer);
+    private readonly HashSet<string> _unreadableDirectories = new(FileSystemPath.Comparer);
+
+    private WatchedTreeSnapshot()
+    {
+    }
 
     /// <summary>
-    /// Reads and hashes the tracked files. A directory that cannot be enumerated throws: a snapshot
-    /// with a silent hole would report a change inside it as no change.
+    /// Whether a directory could not be enumerated. A change inside it is invisible to a comparison,
+    /// so only <see cref="Matches"/>, which refuses every path below it, may use such a snapshot.
     /// </summary>
-    internal static WatchedTreeSnapshot Capture(string rootDirectory)
+    internal bool HasUnreadableDirectory => _unreadableDirectories.Count > 0;
+
+    /// <summary>Reads, stamps and hashes the tracked files and their directories.</summary>
+    internal static WatchedTreeSnapshot Capture(string rootDirectory, CancellationToken ct)
     {
-        var hashes = new Dictionary<string, byte[]?>(FileSystemPath.Comparer);
-        var options = new EnumerationOptions
+        var snapshot = new WatchedTreeSnapshot();
+        var pending = new Stack<string>();
+        pending.Push(rootDirectory);
+        while (pending.TryPop(out var directory))
         {
-            RecurseSubdirectories = true,
-            // The defaults skip hidden and system files, which the watchers report.
-            AttributesToSkip = 0,
-            IgnoreInaccessible = false,
-        };
-        var files = new FileSystemEnumerable<string>(
-            rootDirectory, static (ref FileSystemEntry entry) => entry.ToFullPath(), options)
-        {
-            ShouldIncludePredicate = (ref FileSystemEntry entry) => !entry.IsDirectory,
-            ShouldRecursePredicate = (ref FileSystemEntry entry) =>
-                !FileWatcherService.ShouldIgnorePath(entry.ToFullPath(), rootDirectory) && !IsDirectoryLink(ref entry),
-        };
-        foreach (var path in files)
-        {
-            if (FileWatcherService.IsWatchedName(path) && !FileWatcherService.ShouldIgnorePath(path, rootDirectory))
-                hashes[path] = TryHash(path);
+            ct.ThrowIfCancellationRequested();
+            snapshot.CaptureDirectory(rootDirectory, directory, pending, ct);
         }
 
         for (var ancestor = Path.GetDirectoryName(rootDirectory); ancestor is not null;
              ancestor = Path.GetDirectoryName(ancestor))
         {
+            // Stamped before the file is looked for, so a later change moves the stamp.
+            snapshot._directories[ancestor] = ReadDirectoryState(ancestor);
             var config = Path.Combine(ancestor, FileWatcherService.EditorConfigName);
             if (File.Exists(config))
-                hashes[config] = TryHash(config);
+                snapshot._files[config] = ReadFileState(config);
         }
 
-        return new WatchedTreeSnapshot(hashes);
+        return snapshot;
+    }
+
+    private void CaptureDirectory(
+        string rootDirectory, string directory, Stack<string> pending, CancellationToken ct)
+    {
+        // Stamped before the enumeration, so a change during it moves the stamp.
+        var state = ReadDirectoryState(directory);
+        var options = new EnumerationOptions
+        {
+            // The defaults skip hidden and system files, which the watchers report.
+            AttributesToSkip = 0,
+            IgnoreInaccessible = false,
+        };
+        try
+        {
+            var entries = new FileSystemEnumerable<(string Path, bool IsDirectory, bool IsLink)>(
+                directory,
+                static (ref FileSystemEntry entry) =>
+                    (entry.ToFullPath(), entry.IsDirectory, entry.IsDirectory && IsDirectoryLink(ref entry)),
+                options);
+            foreach (var (path, isDirectory, isLink) in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (isDirectory)
+                {
+                    if (!isLink && !FileWatcherService.ShouldIgnorePath(path, rootDirectory))
+                        pending.Push(path);
+                }
+                else if (FileWatcherService.IsWatchedName(path) &&
+                         !FileWatcherService.ShouldIgnorePath(path, rootDirectory))
+                {
+                    _files[path] = ReadFileState(path);
+                }
+            }
+
+            _directories[directory] = state;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _unreadableDirectories.Add(directory);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> is what it was at the capture: a captured file has the same
+    /// content and stamps; a path that was absent is still absent and the nearest directory that
+    /// exists above it has the same stamps, which a create and delete in between would have moved.
+    /// Anything that cannot be read is not a match.
+    /// </summary>
+    internal bool Matches(string path)
+    {
+        if (_files.TryGetValue(path, out var captured))
+            return File.Exists(path) && SameState(captured, ReadFileState(path));
+
+        if (File.Exists(path))
+            return false;
+
+        string? nearest = null;
+        for (var directory = Path.GetDirectoryName(path); directory is not null;
+             directory = Path.GetDirectoryName(directory))
+        {
+            if (_unreadableDirectories.Contains(directory))
+                return false;
+            if (nearest is null && Directory.Exists(directory))
+                nearest = directory;
+        }
+
+        return nearest is not null && _directories.TryGetValue(nearest, out var recorded) &&
+               recorded == ReadDirectoryState(nearest);
     }
 
     /// <summary>Paths added, removed, changed or unreadable relative to <paramref name="baseline"/>.</summary>
-    internal HashSet<string> ChangedPathsSince(WatchedTreeSnapshot baseline)
+    internal HashSet<string> ChangedPathsSince(WatchedTreeSnapshot baseline) =>
+        DifferingPaths(baseline, static (current, previous) => SameContent(current, previous));
+
+    /// <summary>
+    /// As <see cref="ChangedPathsSince"/>, also listing a file whose content is equal but whose stamps
+    /// moved: it may have held other content in between.
+    /// </summary>
+    internal HashSet<string> RestampedPathsSince(WatchedTreeSnapshot baseline) =>
+        DifferingPaths(baseline, static (current, previous) => SameState(current, previous));
+
+    private HashSet<string> DifferingPaths(WatchedTreeSnapshot baseline, Func<FileState, FileState, bool> same)
     {
         var changed = new HashSet<string>(FileSystemPath.Comparer);
-        foreach (var (path, hash) in _hashes)
+        foreach (var (path, state) in _files)
         {
-            if (!baseline._hashes.TryGetValue(path, out var previous) ||
-                hash is null || previous is null || !hash.AsSpan().SequenceEqual(previous))
-            {
+            if (!baseline._files.TryGetValue(path, out var previous) || !same(state, previous))
                 changed.Add(path);
-            }
         }
 
-        changed.UnionWith(baseline._hashes.Keys.Where(path => !_hashes.ContainsKey(path)));
+        changed.UnionWith(baseline._files.Keys.Where(path => !_files.ContainsKey(path)));
         return changed;
     }
+
+    private static bool SameContent(FileState left, FileState right) =>
+        left.Hash is not null && right.Hash is not null && left.Hash.AsSpan().SequenceEqual(right.Hash);
+
+    private static bool SameState(FileState left, FileState right) =>
+        SameContent(left, right) && left.WriteTimeUtc == right.WriteTimeUtc && left.ChangeTime == right.ChangeTime;
 
     // The watchers do not traverse symbolic links or junctions. Other reparse points (cloud-file
     // placeholders, for example) are ordinary directories to them and have no link target.
     private static bool IsDirectoryLink(ref FileSystemEntry entry) =>
         (entry.Attributes & FileAttributes.ReparsePoint) != 0 && entry.ToFileSystemInfo().LinkTarget is not null;
 
-    private static byte[]? TryHash(string path)
+    private static DirectoryState ReadDirectoryState(string directory)
     {
+        var changeTime = FileChangeStamp.Read(directory);
         try
         {
-            using var stream = FileWatcherService.OpenConfigReadStream(path);
-            return SHA256.HashData(stream);
+            return new DirectoryState(Directory.GetLastWriteTimeUtc(directory), changeTime);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return null;
+            return new DirectoryState(default, changeTime);
+        }
+    }
+
+    private static FileState ReadFileState(string path)
+    {
+        // Stamps first: a write after them moves them, whichever content the hash then sees.
+        var changeTime = FileChangeStamp.Read(path);
+        try
+        {
+            var writeTime = File.GetLastWriteTimeUtc(path);
+            using var stream = FileWatcherService.OpenConfigReadStream(path);
+            return new FileState(SHA256.HashData(stream), writeTime, changeTime);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new FileState(null, default, changeTime);
         }
     }
 }

@@ -497,7 +497,7 @@ public sealed class FileWatcherSharedWatcherTests
 
             Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
             Assert.AreEqual(sharedWatcher, watcher.IsStale(b.Id), "Only subscribers of the faulted watcher lose coverage.");
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsFalse(CaptureAndClear(watcher, a.Id));
             Assert.IsTrue(watcher.IsStale(a.Id));
         });
     }
@@ -520,7 +520,7 @@ public sealed class FileWatcherSharedWatcherTests
             // The other workspace still holds a faulted shared watcher; a faulted tree has one owner.
             Assert.AreEqual(sharedWatcher ? 0 : 1, faulted.DisposeCalls);
             Assert.IsTrue(watcher.IsStale(a.Id), "Rearming restores coverage; only a reload clears the flag.");
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsTrue(CaptureAndClear(watcher, a.Id));
 
             if (!sharedWatcher)
             {
@@ -533,9 +533,9 @@ public sealed class FileWatcherSharedWatcherTests
 
             if (sharedWatcher)
             {
-                Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(b.Id, DateTime.MaxValue));
+                Assert.IsFalse(CaptureAndClear(watcher, b.Id));
                 watcher.Watch(b.Id, b.Solution);
-                Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(b.Id, DateTime.MaxValue));
+                Assert.IsTrue(CaptureAndClear(watcher, b.Id));
                 Assert.AreSame(replacement, factory.LatestShared(parent), "Both workspaces share the replacement.");
                 Assert.AreEqual(1, faulted.DisposeCalls);
             }
@@ -558,14 +558,14 @@ public sealed class FileWatcherSharedWatcherTests
 
             watcher.Watch(a.Id, a.Solution);
 
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsFalse(CaptureAndClear(watcher, a.Id));
             Assert.IsTrue(watcher.IsStale(a.Id));
             foreach (var partial in factory.Created.Skip(createdBefore))
                 Assert.AreEqual(1, partial.DisposeCalls, $"{partial.Path} belongs to the failed attempt.");
 
             failingDirectory = null;
             watcher.Watch(a.Id, a.Solution);
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsTrue(CaptureAndClear(watcher, a.Id));
         });
     }
 
@@ -599,9 +599,9 @@ public sealed class FileWatcherSharedWatcherTests
             watcher.Watch(a.Id, a.Solution);
 
             Assert.IsNull(raiseWhenCreating, "The error must have been raised during the rearm.");
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsFalse(CaptureAndClear(watcher, a.Id));
             watcher.Watch(a.Id, a.Solution);
-            Assert.IsTrue(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsTrue(CaptureAndClear(watcher, a.Id));
         });
     }
 
@@ -625,8 +625,8 @@ public sealed class FileWatcherSharedWatcherTests
             var linkTarget = Directory.CreateDirectory(Path.Combine(parent, "linked-target")).FullName;
             var link = Path.Combine(a.Root, "linked");
             WorkspaceForkGraphReplayTests.CreateLink(link, linkTarget);
-            watcher.CaptureBaseline(a.Id);
-            watcher.CaptureBaseline(b.Id);
+            watcher.CaptureBaseline(a.Id, CancellationToken.None);
+            watcher.CaptureBaseline(b.Id, CancellationToken.None);
             var overflowed = sharedWatcher ? factory.Shared(parent) : factory.Tree(a.Root);
             foreach (var excluded in new[] { "obj", ForkStorageDirectoryName.Create(DateTimeOffset.UtcNow, "copy") })
             {
@@ -678,7 +678,7 @@ public sealed class FileWatcherSharedWatcherTests
             var written = File.GetLastWriteTimeUtc(source);
             var removed = new List<string>();
             watcher.WorkspaceRootMissing += removed.Add;
-            watcher.CaptureBaseline(a.Id);
+            var generation = watcher.CaptureBaseline(a.Id, CancellationToken.None);
             var overflowed = change == "ancestor-editorconfig" ? factory.Shared(parent) : factory.Tree(a.Root);
             FileStream? held = null;
             switch (change)
@@ -698,14 +698,38 @@ public sealed class FileWatcherSharedWatcherTests
                 case "unreadable-file": held = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.None); break;
             }
 
-            var beforeOverflow = DateTime.UtcNow;
             overflowed.RaiseOverflow();
-            held?.Dispose();
 
             Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, beforeOverflow));
+            Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(a.Id, generation));
+            // Released after the clear: a readable file would equal the capture again.
+            held?.Dispose();
             CollectionAssert.AreEqual(
                 change == "deleted-solution" ? new[] { a.Id } : Array.Empty<string>(), removed);
+        });
+    }
+
+    /// <summary>
+    /// A failed reload leaves its capture pending. A change made before that capture, whose event was
+    /// dropped, still differs from what the loaded workspace was read from.
+    /// </summary>
+    [TestMethod]
+    public void OverflowAfterFailedReload_ChangeBeforePendingCapture_StaysStale()
+    {
+        var factory = new RaisableWatcherFactory();
+        WithTwoWorkspaces(factory, (watcher, _, a, _) =>
+        {
+            var source = Path.Combine(a.Root, "Real.cs");
+            Quiet(factory);
+            File.WriteAllText(a.Solution, "<Solution />");
+            File.WriteAllText(source, "class Real1 { }");
+            watcher.CaptureBaseline(a.Id, CancellationToken.None);
+            File.WriteAllText(source, "class Real2 { }");
+            watcher.CaptureBaseline(a.Id, CancellationToken.None);
+
+            factory.Tree(a.Root).RaiseOverflow();
+
+            Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
         });
     }
 
@@ -725,21 +749,21 @@ public sealed class FileWatcherSharedWatcherTests
             if (cause == "baseline-unreadable")
             {
                 Directory.Delete(a.Root);
-                watcher.CaptureBaseline(a.Id);
+                watcher.CaptureBaseline(a.Id, CancellationToken.None);
                 Directory.CreateDirectory(a.Root);
             }
 
             File.WriteAllText(a.Solution, "<Solution />");
             if (cause == "rearm-fails")
             {
-                watcher.CaptureBaseline(a.Id);
+                watcher.CaptureBaseline(a.Id, CancellationToken.None);
                 failingDirectory = a.Root;
             }
 
             factory.Tree(a.Root).RaiseOverflow();
 
             Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(a.Id));
-            Assert.IsFalse(watcher.ClearStaleIfNoExternalEditSince(a.Id, DateTime.MaxValue));
+            Assert.IsFalse(CaptureAndClear(watcher, a.Id));
         });
     }
 
@@ -754,7 +778,7 @@ public sealed class FileWatcherSharedWatcherTests
             Quiet(factory);
             File.WriteAllText(a.Solution, "<Solution />");
             File.WriteAllText(config, "root = true");
-            watcher.CaptureBaseline(a.Id);
+            watcher.CaptureBaseline(a.Id, CancellationToken.None);
             var tree = factory.Tree(a.Root);
             ((IEditorConfigWriteCoordinator)watcher).RunOwnedWrite(a.Id, config, transaction =>
             {
@@ -767,6 +791,11 @@ public sealed class FileWatcherSharedWatcherTests
             Assert.AreEqual(StaleReasons.Apply, watcher.GetStaleReason(a.Id));
         });
     }
+
+    // What a reload does around its load, with nothing changing in between.
+    private static bool CaptureAndClear(FileWatcherService watcher, string workspaceId) =>
+        watcher.ClearStaleIfLoadInputsUnchanged(
+            workspaceId, watcher.CaptureBaseline(workspaceId, CancellationToken.None));
 
     // Only explicitly raised events count, so the change under test is one the watcher dropped.
     private static void Quiet(RaisableWatcherFactory factory)
