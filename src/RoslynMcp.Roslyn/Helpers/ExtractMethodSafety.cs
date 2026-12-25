@@ -158,8 +158,9 @@ internal static class ExtractMethodSafety
 
     /// <summary>
     /// Whether <paramref name="variable"/> can change, or be changed, other than by the code that names it: it is itself
-    /// a reference, a reference or pointer to its storage is kept somewhere in <paramref name="member"/>, or a closure
-    /// writes it. A primary constructor parameter is shared by the whole type, so any write to it counts.
+    /// a reference, a reference or pointer to its storage is kept somewhere in <paramref name="member"/>, a
+    /// <c>ref</c> extension-block member is called on it, or a closure writes it. A primary constructor parameter is
+    /// shared by the whole type, so any write to it counts.
     /// </summary>
     internal static bool SharesStorage(
         SemanticModel model, MemberDeclarationSyntax member, ISymbol variable, CancellationToken ct)
@@ -173,19 +174,49 @@ internal static class ExtractMethodSafety
         {
             return variable.ContainingType.DeclaringSyntaxReferences
                 .Select(reference => (TypeDeclarationSyntax)reference.GetSyntax(ct))
-                .Any(part => UsesOf(model.Compilation.GetSemanticModel(part.SyntaxTree), part, [], variable, declaration, ct)
-                    .Any(use => use.Writes
-                        || AliasesStorage(use.Name, model.Compilation.GetSemanticModel(part.SyntaxTree), ct)));
+                .Any(part =>
+                {
+                    var partModel = model.Compilation.GetSemanticModel(part.SyntaxTree);
+                    return UsesOf(partModel, part, [], variable, declaration, ct).Any(use => use.Writes
+                        || AliasesStorage(use.Name, partModel, ct) || IsRefExtensionReceiver(use.Name, partModel, ct));
+                });
         }
 
-        return UsesOf(model, member, [], variable, declaration, ct)
-            .Any(use => (use.Function is not null && use.Writes) || AliasesStorage(use.Name, model, ct));
+        return UsesOf(model, member, [], variable, declaration, ct).Any(use => (use.Function is not null && use.Writes)
+            || AliasesStorage(use.Name, model, ct) || IsRefExtensionReceiver(use.Name, model, ct));
+    }
+
+    /// <summary>
+    /// Whether no use of <paramref name="variable"/> in <paramref name="member"/> can write it, apart from its
+    /// declaration. Writes through an alias are <see cref="SharesStorage"/>'s concern.
+    /// </summary>
+    internal static bool IsNeverWritten(
+        SemanticModel model, MemberDeclarationSyntax member, ISymbol variable, CancellationToken ct)
+    {
+        var declaration = variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) ?? member;
+        return UsesOf(model, member, [], variable, declaration, ct).All(use => !use.Writes);
+    }
+
+    // A C# 14 `extension(ref T)` member writes its receiver with no keyword, and `Mutation` sees an ordinary call.
+    private static bool IsRefExtensionReceiver(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        while (true)
+        {
+            expression = SharedExpressionUseSite.OutermostSameVariable(expression);
+            if (expression.Parent is not MemberAccessExpressionSyntax access || access.Expression != expression)
+                return false;
+            var member = model.GetSymbolInfo(access, ct).Symbol;
+            if (member?.ContainingType?.ExtensionParameter?.RefKind == RefKind.Ref) return true;
+            if (member is not IFieldSymbol) return false;
+            expression = access;
+        }
     }
 
     /// <summary>
     /// Whether this use hands out a reference or pointer to the variable's storage that can outlive the expression,
     /// following the parts stored inside the variable: fields, inline-array elements and fixed buffers, whether or not
-    /// the type is readonly (the variable can still be replaced as a whole).
+    /// the type is readonly (the variable can still be replaced as a whole). A fixed buffer used other than by element
+    /// decays to a pointer into the variable, which counts.
     /// </summary>
     private static bool AliasesStorage(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
@@ -202,7 +233,14 @@ internal static class ExtractMethodSafety
                     var member = model.GetSymbolInfo(access, ct).Symbol;
                     // Such a member may return a reference into the value it is called on.
                     if (IsUnscopedRef(member)) return true;
-                    if (member is not IFieldSymbol) return false;
+                    if (member is not IFieldSymbol field) return false;
+                    // Behind `->` the buffer lives in the pointee, not in the variable.
+                    if (field.IsFixedSizeBuffer && access.IsKind(SyntaxKind.SimpleMemberAccessExpression)
+                        && SharedExpressionUseSite.OutermostSameVariable(access).Parent is not ElementAccessExpressionSyntax)
+                    {
+                        return true;
+                    }
+
                     expression = access;
                     break;
                 case ElementAccessExpressionSyntax element when element.Expression == expression
@@ -287,7 +325,7 @@ internal static class ExtractMethodSafety
         return Marked(member) || (member is IPropertySymbol property && Marked(property.GetMethod));
     }
 
-    private static bool IsInlineArray(ITypeSymbol type) =>
+    internal static bool IsInlineArray(ITypeSymbol type) =>
         type.GetAttributes().Any(attribute => attribute.AttributeClass?.Name == "InlineArrayAttribute");
 
     /// <summary>

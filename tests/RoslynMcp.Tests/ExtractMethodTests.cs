@@ -1129,6 +1129,10 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
     [DataRow("var a = new int[1]; fixed (int* p = a) {", "p[0] = 1;", "a[0] += p[0] - 1; } return a[0];", 1)]
     // A fixed-size buffer is typed as a pointer but lives inside the struct, so the struct is written.
     [DataRow("var h = new Holder { Seed = 1 };", "h.Items[0] = h.Seed;", "return h.Items[0];", 1)]
+    // A buffer used as a pointer keeps pointing into the struct, so a by-value copy misses a write through it.
+    [DataRow("var h = new Holder(); int* p = h.Items;", "var r = Write(p) + Sum(h);", "return r + h.Items[0];", 10)]
+    // `ph->Items` lives in the pointee, so the `fixed` pointer still copies and is not passed by reference.
+    [DataRow("var a = new Holder[1]; fixed (Holder* ph = a) { int* q = ph->Items;", "q[0] = ph->Seed + 1;", "} return a[0].Items[0];", 1)]
     public async Task ExtractMethod_WriteThroughPointerType_KeepsRuntimeBehavior(
         string before, string selectedLine, string after, int expected)
     {
@@ -1138,6 +1142,8 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
             "public static unsafe class Probe",
             "{",
             "    internal struct Holder { public fixed int Items[1]; public int Seed; }",
+            "    private static int Write(int* p) { p[0] = 5; return 0; }",
+            "    private static int Sum(Holder x) => x.Items[0];",
             "    public static int Run()",
             "    {",
             "        " + before,
