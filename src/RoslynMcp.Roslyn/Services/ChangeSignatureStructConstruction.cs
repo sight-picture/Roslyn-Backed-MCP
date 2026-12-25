@@ -11,6 +11,7 @@ internal sealed class ChangeSignatureStructConstruction
     internal const string OwnerTag = "signature-construction-owner";
     internal const string OriginalOnlyAttributeTag = "signature-original-constructor-attribute";
     private readonly bool _removingLast;
+    private readonly bool _record;
     private readonly string _markerName;
     private readonly string _parameterName;
     private readonly SyntaxReference _implementation;
@@ -22,6 +23,7 @@ internal sealed class ChangeSignatureStructConstruction
     private ChangeSignatureStructConstruction(IMethodSymbol constructor, bool removingLast, ParameterListSyntax updated)
     {
         _removingLast = removingLast;
+        _record = constructor.ContainingType.IsRecord;
         _updatedParameters = updated;
         _partial = constructor.PartialDefinitionPart is not null || constructor.PartialImplementationPart is not null;
         _implementation = (constructor.PartialImplementationPart ?? constructor).DeclaringSyntaxReferences.Single();
@@ -99,6 +101,7 @@ internal sealed class ChangeSignatureStructConstruction
     internal TypeDeclarationSyntax RewritePrimary(TypeDeclarationSyntax declaration, ParameterListSyntax original, ParameterListSyntax updated, string declarationTag)
     {
         var methodAttributes = declaration.AttributeLists.Where(list => list.Target?.Identifier.IsKind(SyntaxKind.MethodKeyword) == true).ToArray();
+        if (_record && !_removingLast) return KeepPositionalList(declaration, updated, methodAttributes);
         var constructor = SyntaxFactory.ConstructorDeclaration(declaration.Identifier.WithoutTrivia()
                 .WithoutAnnotations(ChangeSignatureAddRemovePreviewBuilder.DiagnosticTag))
             .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space)))
@@ -112,6 +115,44 @@ internal sealed class ChangeSignatureStructConstruction
             .WithMembers(declaration.Members.Insert(0, constructor));
     }
 
+    /// <summary>
+    /// A record struct keeps the list on the type, because the list synthesizes its positional properties.
+    /// The added parameterless constructor becomes the runtime-zero path into it.
+    /// </summary>
+    private static TypeDeclarationSyntax KeepPositionalList(
+        TypeDeclarationSyntax declaration, ParameterListSyntax updated, AttributeListSyntax[] methodAttributes)
+    {
+        var arguments = updated.Parameters.Select(parameter => SyntaxFactory.Argument(
+            SyntaxFactory.DefaultExpression(parameter.Type!.WithoutTrivia())));
+        // Call contracts are duplicated, so the copy sheds its annotations. Runtime attributes move, so they keep theirs.
+        var constructor = ChangeSignatureAddRemovePreviewBuilder.PrepareGeneratedConstructor(
+            SyntaxFactory.ConstructorDeclaration(declaration.Identifier)
+                .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword)))
+                .WithAttributeLists(SyntaxFactory.List(methodAttributes.Select(WithoutOriginalOnly)
+                    .Where(list => list.Attributes.Count > 0).Select(list => list.WithTarget(null))))
+                .WithInitializer(SyntaxFactory.ConstructorInitializer(SyntaxKind.ThisConstructorInitializer,
+                    SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(arguments))))
+                .WithBody(SyntaxFactory.Block()));
+        var moved = methodAttributes
+            .Select(list => list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute =>
+                attribute.HasAnnotations(OriginalOnlyAttributeTag)))))
+            .Where(list => list.Attributes.Count > 0)
+            .Select(list => list.WithTarget(null).NormalizeWhitespace(eol: " ")
+                .WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space));
+        constructor = constructor.WithAttributeLists(SyntaxFactory.List(moved.Concat(constructor.AttributeLists)));
+        // Runtime attributes stay with the parameterless owner; the primary keeps only the call contracts.
+        var retained = declaration.AttributeLists
+            .Select(list => methodAttributes.Contains(list) ? WithoutOriginalOnly(list) : list)
+            .Where(list => list.Attributes.Count > 0);
+        return EnsureBraces(declaration).WithParameterList(updated)
+            .WithAttributeLists(SyntaxFactory.List(retained))
+            .WithMembers(declaration.Members.Insert(0, constructor))
+            .WithLeadingTrivia(declaration.GetLeadingTrivia());
+    }
+
+    private static AttributeListSyntax WithoutOriginalOnly(AttributeListSyntax list) => list.WithAttributes(
+        SyntaxFactory.SeparatedList(list.Attributes.Where(attribute => !attribute.HasAnnotations(OriginalOnlyAttributeTag))));
+
     internal TypeDeclarationSyntax Complete(TypeDeclarationSyntax declaration, string declarationTag)
     {
         declaration = EnsureBraces(declaration);
@@ -122,8 +163,7 @@ internal sealed class ChangeSignatureStructConstruction
             var additions = originals.Select(original =>
             {
                 var attributes = SyntaxFactory.List(original.AttributeLists
-                    .Select(list => list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute =>
-                        !attribute.HasAnnotations(OriginalOnlyAttributeTag)))))
+                    .Select(WithoutOriginalOnly)
                     .Where(list => list.Attributes.Count > 0));
                 var added = original.WithParameterList(_updatedParameters).WithAttributeLists(attributes);
                 if (original.Body is not null || original.ExpressionBody is not null

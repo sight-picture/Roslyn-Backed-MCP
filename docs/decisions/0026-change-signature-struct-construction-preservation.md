@@ -15,3 +15,11 @@ Reject a last-parameter removal when a known `JsonConstructor` or `ActivatorUtil
 This changes the output of an experimental refactoring, with no new wire fields or stable category changes. It does not promise compatibility for reflection that explicitly enumerates the old constructor signature; changing that signature is the requested operation.
 
 For migration, inspect the generated marker constructor in the preview instead of assuming last-parameter removal produces a literal parameterless constructor. Keep the generated marker argument at edited calls. Existing default construction and default serializer activation require no consumer rewrites.
+
+## Addendum 2026-12-25: positional records
+
+`change_signature_preview` accepts add and remove on positional records.
+
+A record struct gaining its first parameter keeps the positional list on the type, because the list synthesizes the properties. An added `public R() : this(default(T), ...)` is the runtime-zero path; runtime `method:` attributes move to it, and compiler/analyzer call contracts stay on both constructors. Removing the last parameter uses the marker constructor above.
+
+The preview is refused, not repaired, when the edit would break or redirect a use of a synthesized member: a positional property read (including `with` and property patterns), `Deconstruct` in a deconstruction or positional pattern, or a derived record whose own positional property the added name would stop being synthesized. Rewriting those uses would change what the caller reads or assigns. Warnings state what the accepted edit changes; consumers outside the loaded solution are not checked.

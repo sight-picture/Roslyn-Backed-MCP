@@ -9,22 +9,26 @@ namespace RoslynMcp.Roslyn.Services;
 /// <summary>
 /// Verifies bindings that a parameter-list edit can change without any compiler diagnostic: a
 /// reference spelled like a removed or added parameter, and the <c>Deconstruct</c> method that a
-/// deconstruction or positional pattern selects. A node the edit removed has nothing left to verify.
+/// deconstruction or positional pattern selects (a record's synthesized one included). A node the edit
+/// removed has nothing left to verify.
 /// </summary>
 internal sealed class ChangeSignatureRetainedBindings
 {
     internal const string Tag = "signature-retained";
 
     private readonly HashSet<string> _changedNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _positionalNames = new(StringComparer.Ordinal);
 
     internal sealed record Entry(SyntaxAnnotation Annotation, SyntaxNode OriginalNode, string Identity);
 
     /// <summary>Records the parameter names one declaration loses or gains. Call before any <see cref="Collect"/>.</summary>
-    internal void Track(ParameterListSyntax original, ParameterListSyntax updated)
+    /// <param name="positionalRecord">The list is a record's, so each parameter may back a synthesized property.</param>
+    internal void Track(ParameterListSyntax original, ParameterListSyntax updated, bool positionalRecord)
     {
         var names = original.Parameters.Select(p => p.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
         names.SymmetricExceptWith(updated.Parameters.Select(p => p.Identifier.ValueText));
         _changedNames.UnionWith(names);
+        if (positionalRecord) _positionalNames.UnionWith(names);
     }
 
     /// <summary>Returns the binding to verify at <paramref name="node"/>, or null when it has none. Safe to call concurrently.</summary>
@@ -57,11 +61,19 @@ internal sealed class ChangeSignatureRetainedBindings
                 foreach (var node in nodes)
                 {
                     if (Identity(node, model, methodIdentity, ct) == entry.Identity) continue;
-                    throw new PublicInvalidOperationException(node is SimpleNameSyntax name
-                        ? $"The requested signature change would bind an existing reference to '{name.Identifier.ValueText}' " +
-                          "to a different symbol. Rename or qualify the conflicting reference first."
-                        : "The requested signature change alters the Deconstruct method or parameter order that a " +
-                          "deconstruction or positional pattern uses. Rewrite that site first.");
+                    throw new PublicInvalidOperationException(node switch
+                    {
+                        SimpleNameSyntax name when _positionalNames.Contains(name.Identifier.ValueText)
+                            && entry.Identity.StartsWith(nameof(SymbolKind.Property) + ":", StringComparison.Ordinal) =>
+                            "The requested signature change removes or replaces the positional property " +
+                            $"'{name.Identifier.ValueText}' that an existing reader, 'with' expression or property " +
+                            "pattern uses. Rewrite that use first.",
+                        SimpleNameSyntax name =>
+                            $"The requested signature change would bind an existing reference to '{name.Identifier.ValueText}' " +
+                            "to a different symbol. Rename or qualify the conflicting reference first.",
+                        _ => "The requested signature change alters the Deconstruct method or parameter order that a " +
+                             "deconstruction or positional pattern uses. Rewrite that site first.",
+                    });
                 }
             }
         }

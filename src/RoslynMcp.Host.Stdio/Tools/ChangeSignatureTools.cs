@@ -8,7 +8,7 @@ using RoslynMcp.Roslyn.Contracts;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// Preview method parameter changes and class/struct primary-constructor add/remove.
+/// Preview method parameter changes and class/struct/record primary-constructor add/remove.
 /// Bound declarations and callsites are verified together before storing a token.
 /// </summary>
 [McpServerToolType]
@@ -19,12 +19,14 @@ public static class ChangeSignatureTools
     /// supply the matching operation-specific arguments before redeeming the returned token.
     /// Invalid declarations, remaining parameter references, and changed retained bindings are refused.
     /// Struct last-parameter removal uses a marker constructor; adding to an explicit zero constructor
-    /// retains its original initialization path. Records and primary-constructor rename/reorder are refused.
+    /// retains its original initialization path. Record add/remove is refused when a reader, <c>with</c>,
+    /// pattern or deconstruction depends on a synthesized member the edit changes. Primary-constructor
+    /// rename/reorder are refused.
     /// </remarks>
     [McpServerTool(Name = "change_signature_preview", ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false),
      McpToolMetadata("refactoring", "experimental", true, false,
-        "Preview method-parameter changes and class/struct primary-constructor add/remove atomically; last-parameter struct removal uses a marker constructor and explicit-zero addition retains runtime construction."),
-     Description("Preview method parameter changes or class/struct primary-constructor add/remove with every callsite under one preview token. Struct zero-construction semantics are preserved.")]
+        "Preview method-parameter changes and class/struct/record primary-constructor add/remove atomically; last-parameter struct removal uses a marker constructor and explicit-zero addition retains runtime construction."),
+     Description("Preview method parameter changes or class/struct/record primary-constructor add/remove with every callsite under one preview token. Struct zero-construction semantics are preserved.")]
     public static Task<string> PreviewChangeSignature(
         IWorkspaceExecutionGate gate,
         IChangeSignatureService changeSignatureService,

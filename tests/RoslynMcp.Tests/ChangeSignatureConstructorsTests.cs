@@ -15,19 +15,16 @@ public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
     /// change-signature-primary-constructor-parameters: primary-constructor parameters live on the
     /// type declaration's parameter list, which the rewriters never visit. Pre-fix every op on a
     /// primary-constructor target threw the misleading "produced no changes" error; the service now
-    /// refuses up-front with a specific, host-visible message. Covers a positional record and a class
-    /// primary constructor, with the caret on the type name and on a parameter, for every op.
+    /// refuses up-front with a specific, host-visible message. Covers rename and reorder on a positional
+    /// record and a class primary constructor.
     /// </summary>
     [TestMethod]
-    [DataRow("record", "add", false)]
-    [DataRow("record", "remove", false)]
-    [DataRow("record", "rename", false)]
-    [DataRow("record", "reorder", false)]
-    [DataRow("class", "rename", false)]
-    [DataRow("class", "reorder", false)]
-    [DataRow("record", "remove", true)]
+    [DataRow("record", "rename")]
+    [DataRow("record", "reorder")]
+    [DataRow("class", "rename")]
+    [DataRow("class", "reorder")]
     public async Task ChangeSignaturePreview_PrimaryConstructor_RefusesWithSpecificMessage(
-        string typeKind, string op, bool caretOnParameter)
+        string typeKind, string op)
     {
         await using var workspace = CreateSingleProjectWorkspace();
 
@@ -47,15 +44,11 @@ public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
 
         // Line 3: `public <kind> PrimaryCtorFixture(int first, string second)`.
         var declaration = content.Split('\n')[2];
-        var column = caretOnParameter
-            ? declaration.IndexOf("first", StringComparison.Ordinal) + 1
-            : declaration.IndexOf("PrimaryCtorFixture", StringComparison.Ordinal) + 1;
+        var column = declaration.IndexOf("PrimaryCtorFixture", StringComparison.Ordinal) + 1;
         var locator = SymbolLocator.BySource(fixturePath, line: 3, column: column);
         var request = new ChangeSignatureRequest(
             Op: op,
-            Name: op == "add" ? "third" : (op == "rename" ? "first" : null),
-            ParameterType: op == "add" ? "int" : null,
-            Position: op == "remove" ? 0 : null,
+            Name: op == "rename" ? "first" : null,
             NewName: op == "rename" ? "renamed" : null,
             DefaultValue: null,
             NewOrder: op == "reorder" ? "second, first" : null);

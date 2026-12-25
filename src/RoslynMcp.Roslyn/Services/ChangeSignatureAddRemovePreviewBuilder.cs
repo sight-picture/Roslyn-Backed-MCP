@@ -382,6 +382,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var declarationKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         var declarations = new Dictionary<DocumentId, Dictionary<SyntaxNode, SyntaxAnnotation>>();
         var retainedBindings = new ChangeSignatureRetainedBindings();
+        var positionalRecord = false;
         foreach (var symbol in related)
         {
             foreach (var reference in symbol.DeclaringSyntaxReferences)
@@ -404,7 +405,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                     declarations[document.Id] = entries = [];
                 entries[declaration] = new SyntaxAnnotation(DeclarationTag, key);
                 var updatedList = updateDeclaration(list);
-                retainedBindings.Track(list, updatedList);
+                var positional = symbol.ContainingType.IsRecord && declaration is TypeDeclarationSyntax;
+                positionalRecord |= positional;
+                retainedBindings.Track(list, updatedList, positional);
                 var construction = constructionPlans.TryGetValue(identity, out var existingConstruction)
                     ? existingConstruction : ChangeSignatureStructConstruction.Create(symbol, list, updatedList);
                 if (construction is not null)
@@ -741,11 +744,14 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
 
         candidate = await RestoreUnchangedDocumentTreesAsync(solution, candidate, affectedProjects, changedDocuments, ct).ConfigureAwait(false);
         candidate = await FreezeDriftedCallerInfoAsync(candidate, evidence, changedDocuments, ct).ConfigureAwait(false);
-        var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
-        // After diagnostics and call bindings, so an edit those already refuse keeps its message.
         Func<IMethodSymbol, string> candidateIdentity = new DocumentMethodIdentities().Get;
-        await retainedBindings.VerifyAsync(candidate, retainedEvidence,
-            m => TargetIdentity(m, declarationKeys, candidateIdentity), ct).ConfigureAwait(false);
+        Task VerifyRetainedAsync() => retainedBindings.VerifyAsync(candidate, retainedEvidence,
+            m => TargetIdentity(m, declarationKeys, candidateIdentity), ct);
+        // A use of a record's synthesized member also fails to compile; checking it first names the cause.
+        if (positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
+        var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
+        // Otherwise after diagnostics and call bindings, so an edit those already refuse keeps its message.
+        if (!positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
         // Drop verification-only annotations and unchanged document versions from the public preview.
         var accumulator = solution;
         var changes = new List<FileChangeDto>();

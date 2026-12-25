@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FindSymbols;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
@@ -74,7 +75,7 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         if (symbol is INamedTypeSymbol namedType)
             symbol = namedType.InstanceConstructors.SingleOrDefault(IsPrimaryConstructor) ?? symbol;
         if (symbol is IMethodSymbol primaryCtor && IsPrimaryConstructor(primaryCtor)
-            && (primaryCtor.ContainingType.IsRecord || request.Op.ToLowerInvariant() is not ("add" or "remove")))
+            && request.Op.ToLowerInvariant() is not ("add" or "remove"))
             throw PrimaryConstructorRefusal(primaryCtor.ContainingType);
 
         if (symbol is not IMethodSymbol method)
@@ -119,6 +120,55 @@ public sealed class ChangeSignatureService : IChangeSignatureService
 
         return false;
     }
+
+    private static INamedTypeSymbol? PositionalRecord(IMethodSymbol method) =>
+        method.ContainingType.IsRecord && IsPrimaryConstructor(method) ? method.ContainingType : null;
+
+    // A record synthesizes a property for a positional parameter only when it neither declares nor
+    // inherits a member of that name.
+    private static bool SynthesizesProperty(INamedTypeSymbol record, string name) => record.GetMembers(name)
+        .OfType<IPropertySymbol>()
+        .Any(property => property.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ParameterSyntax));
+
+    /// <summary>
+    /// A derived record that synthesizes its own positional property of the added name would inherit the
+    /// new base property instead, and silently drop the value its constructor receives for it.
+    /// </summary>
+    private static async Task RefuseHiddenDerivedPropertyAsync(
+        Solution solution, INamedTypeSymbol record, string name, CancellationToken ct)
+    {
+        if (record.TypeKind != TypeKind.Class) return;
+        var derived = await SymbolFinder.FindDerivedClassesAsync(record, solution, transitive: true, cancellationToken: ct)
+            .ConfigureAwait(false);
+        if (derived.FirstOrDefault(type => SynthesizesProperty(type, name)) is { } hidden)
+            throw new PublicInvalidOperationException(
+                $"Adding '{name}' to record '{record.Name}' would stop the derived record's positional property " +
+                $"'{hidden.Name}.{name}' from being synthesized and discard the value passed for it. Rename the new parameter.");
+    }
+
+    private const string RecordShapeWarning =
+        "The record's Deconstruct signature changes, and consumers outside the loaded solution are not checked.";
+
+    private static async Task<IReadOnlyList<string>> RecordAddWarningsAsync(
+        Solution original, Solution candidate, INamedTypeSymbol record, string name, CancellationToken ct)
+    {
+        var projectId = original.GetDocument(record.DeclaringSyntaxReferences[0].SyntaxTree)!.Project.Id;
+        var compilation = await candidate.GetProject(projectId)!.GetCompilationAsync(ct).ConfigureAwait(false);
+        var updated = SymbolFinder.FindSimilarSymbols(record, compilation!, ct).Single();
+        var property = SynthesizesProperty(updated, name)
+            ? $"The positional property '{name}' is added, so equality, hash code and ToString change."
+            : $"No positional property is synthesized because a member '{name}' already exists: the value passed " +
+              $"for '{name}' is discarded unless an initializer reads it.";
+        return [property, RecordShapeWarning];
+    }
+
+    private static IReadOnlyList<string> RecordRemoveWarnings(INamedTypeSymbol record, string name) =>
+    [
+        SynthesizesProperty(record, name)
+            ? $"The positional property '{name}' is removed, so equality, hash code and ToString change."
+            : $"No positional property is removed: the declared member '{name}' remains.",
+        RecordShapeWarning,
+    ];
 
     private static PublicInvalidOperationException PrimaryConstructorRefusal(INamedTypeSymbol type)
     {
@@ -165,6 +215,12 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             : $"{request.ParameterType} {request.Name} = {request.DefaultValue}";
         var argText = request.DefaultValue ?? "default";
 
+        var record = PositionalRecord(method);
+        // Members are named without the verbatim prefix.
+        var memberName = SyntaxFactory.ParseToken(request.Name!).ValueText;
+        if (record is not null)
+            await RefuseHiddenDerivedPropertyAsync(solution, record, memberName, ct).ConfigureAwait(false);
+
         var (accumulator, changes, callsiteUpdates, warnings) = await ApplyAddRemoveAsync(
             solution, method,
             updateDeclaration: (existingList) =>
@@ -174,6 +230,9 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             },
             updateCallsite: (context, args) => context.Add(args, insertPosition, request.Name!, argText),
             ct).ConfigureAwait(false);
+
+        if (record is not null)
+            warnings.AddRange(await RecordAddWarningsAsync(solution, accumulator, record, memberName, ct).ConfigureAwait(false));
 
         return BuildPreviewDto(workspaceId, accumulator, changes, callsiteUpdates, warnings,
             $"Add parameter '{request.Name}: {request.ParameterType}' at position {insertPosition} of {method.ToDisplayString()}");
@@ -193,6 +252,9 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             updateDeclaration: existingList => EditParameterList(existingList, addParam: null, addAt: null, removeAt: index),
             updateCallsite: (context, args) => context.Remove(args, index),
             ct).ConfigureAwait(false);
+
+        if (PositionalRecord(method) is { } record)
+            warnings.AddRange(RecordRemoveWarnings(record, method.Parameters[index].Name));
 
         return BuildPreviewDto(workspaceId, accumulator, changes, callsiteUpdates, warnings,
             $"Remove parameter '{method.Parameters[index].Name}' (position {index}) from {method.ToDisplayString()}");
