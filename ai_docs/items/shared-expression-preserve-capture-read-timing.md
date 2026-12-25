@@ -20,3 +20,5 @@
 ## Notes
 
 Parked 2026-12-25 after three cold plan reviews found new I4 gaps. Choice: (A, recommended) allow refusing shared captures read before an effect, or (B) require evaluation-order analysis. shared-expression-capture-lexical-boundary waits behind this row.
+
+Operator decision 2026-12-25: refusing a shared capture that is read before an effect is allowed.
