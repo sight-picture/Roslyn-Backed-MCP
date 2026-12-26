@@ -2,7 +2,6 @@
 
 <!-- purpose: Sub-file of the mcp-server-surface-test full prompt. Contains phases 11–19, Final surface closure, Output Format section, Promotion scorecard schema, and Appendix. -->
 <!-- Parent orchestrator: ../full.md — read that file first for cross-cutting principles and execution strategy. -->
-<!-- Initiative #16 (surface-test-skill-self-correction-observability) will append a self-check section after this file's content. -->
 
 ---
 
@@ -161,7 +160,7 @@ For each **actionable** finding in the audit report (anything that lands in sect
 1. **`--output-mode=findings`** (default) — fall through to the findings routing below.
 2. If the skill received `--no-auto-file`, route = **stdout-print**.
 3. Else if the skill received `--auto-file`, route = **auto-file** (subject to `gh` available + authenticated; otherwise fall back to stdout-print with one warning line).
-4. Else probe the operator's identity by dot-sourcing the renderer and calling `Test-IsMaintainer` (which wraps `gh api user --jq .login` and compares against the upstream repo owner derived from the single `$script:UpstreamRepo` constant in `lib/render-finding.ps1`). `$true` → route = **auto-file**. `$false` (gh missing, unauthenticated, network failure, login mismatch) → route = **stdout-print**.
+4. Else probe the operator's identity by dot-sourcing the renderer and calling `Test-IsMaintainer` (which wraps `gh api user --jq .login` and compares against the pinned `$script:MaintainerLogin` in `lib/render-finding.ps1`, not the org slug in `$script:UpstreamRepo`). `$true` → route = **auto-file**. `$false` (gh missing, unauthenticated, network failure, login mismatch) → route = **stdout-print**.
 
 Record the routing decision and the maintainer-probe outcome in the audit report's *Finding emission* section before emitting.
 

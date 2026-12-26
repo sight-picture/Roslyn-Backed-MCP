@@ -33,9 +33,8 @@ This document implements **Phase 6** of the release-hardening plan: a **repeatab
 
 ## Automation
 
-Use `eng/profile-large-solution.ps1` to run the repeatable MCP timing pass. The
-script's built-in default target (`D:\OrchardCore\OrchardCore.slnx`) is a retired local checkout, so always pass
-`-SolutionPath` with any local 50+ project solution. See
+Use `eng/profile-large-solution.ps1` to run the repeatable MCP timing pass.
+`-SolutionPath` is mandatory; pass any local 50+ project solution. See
 `ai_docs/prompts/profile-large-solution.md` for the runbook and interpretation steps.
 
 ## Decision gate (example thresholds)

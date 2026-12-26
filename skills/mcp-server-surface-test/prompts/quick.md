@@ -207,7 +207,7 @@ Follow the full tier's Phase 19 finding-emission contract in `prompts/phases/out
 - **Routing:** compute once before iterating findings.
   1. `--no-auto-file` → stdout-print.
   2. Else `--auto-file` → auto-file (subject to gh available + authenticated).
-  3. Else dot-source the renderer and call `Test-IsMaintainer` (wraps `gh api user --jq .login` and compares against the `$script:UpstreamRepo` constant). `$true` → auto-file; `$false` → stdout-print.
+  3. Else dot-source the renderer and call `Test-IsMaintainer` (wraps `gh api user --jq .login` and compares against the pinned `$script:MaintainerLogin`, not the org slug). `$true` → auto-file; `$false` → stdout-print.
   Record the routing decision and probe outcome in the report's *Finding emission* section.
 - **Stdout-print path** (non-maintainer default, or `--no-auto-file`): print each actionable finding's envelope to stdout as a ready-to-paste GitHub Issue body.
 - **Auto-file path** (maintainer default, or `--auto-file`): call `gh issue create --repo sight-picture/Roslyn-Backed-MCP --title <id> --label "area:<area>" --label "severity:<severity>" --body-file <tempfile>` per non-refused finding. Fall back to stdout-print with one warning line if `gh` is missing or unauthenticated.

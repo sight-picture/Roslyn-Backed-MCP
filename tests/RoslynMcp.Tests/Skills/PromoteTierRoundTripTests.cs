@@ -200,7 +200,7 @@ public sealed class PromoteTierRoundTripTests
 
     /// <summary>
     /// Find the impl file containing [McpServerTool(Name = "&lt;name&gt;")]. The skill's documented mechanics
-    /// say "use mcp__roslyn__symbol_search" — for the purposes of this test, a directory walk over Tools/*.cs
+    /// say "use symbol_search" — for the purposes of this test, a directory walk over Tools/*.cs
     /// + a substring match on the [McpServerTool(Name = "&lt;name&gt;")] literal is sufficient and faster.
     /// </summary>
     private static string ResolveToolImplFile(string repoRoot, string toolName)

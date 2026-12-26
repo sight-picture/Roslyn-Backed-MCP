@@ -74,7 +74,7 @@ The auto-file default is **maintainer-aware**: the skill probes the operator's G
 
 **Maintainer detection (run once per invocation, before Phase 19):**
 
-Dot-source `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/lib/render-finding.ps1` and call `Test-IsMaintainer`. It wraps `gh api user --jq .login` and compares against the maintainer login derived from the single `$script:UpstreamRepo` constant — that one literal in `lib/render-finding.ps1` is the source of truth for "who is the maintainer" and "where do auto-filed Issues land." Any failure mode (`gh` missing, unauthenticated, network failure, login mismatch) returns `$false` and is treated as **not the maintainer**.
+Dot-source `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/lib/render-finding.ps1` and call `Test-IsMaintainer`. It wraps `gh api user --jq .login` and compares against the pinned `$script:MaintainerLogin` (`darylmcd`), kept separate from `$script:UpstreamRepo` (the Issue destination). Any failure mode (`gh` missing, unauthenticated, network failure, login mismatch) returns `$false` and is treated as **not the maintainer**.
 
 **Default (no flag):**
 

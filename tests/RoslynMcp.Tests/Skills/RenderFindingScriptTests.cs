@@ -208,6 +208,35 @@ public sealed class RenderFindingScriptTests
     }
 
     [TestMethod]
+    public async Task MaintainerLogin_IsUserLoginNotOrgSlug()
+    {
+        var scriptPath = ResolveScriptPath();
+        var pwshSnippet = $$"""
+            . '{{EscapeForPwshSingleQuoted(scriptPath)}}'
+            "login=" + (Get-MaintainerLogin)
+            "repo=" + (Get-UpstreamRepo)
+            "fn=" + (${function:Test-IsMaintainer})
+            """;
+
+        var result = await RunPwshSnippetAsync(pwshSnippet);
+        AssertExitCodeZero(result);
+
+        StringAssert.Contains(result.StdOut, "login=darylmcd",
+            "Get-MaintainerLogin must return the GitHub user login, not the org slug. " +
+            $"stdout: {result.StdOut}");
+        StringAssert.Contains(result.StdOut, "repo=sight-picture/Roslyn-Backed-MCP",
+            "Get-UpstreamRepo must remain the Issue destination. " +
+            $"stdout: {result.StdOut}");
+        Assert.IsFalse(
+            result.StdOut.Contains("login=sight-picture", StringComparison.Ordinal),
+            "Get-MaintainerLogin must not derive from $script:UpstreamRepo's owner half. " +
+            $"stdout: {result.StdOut}");
+        StringAssert.Contains(result.StdOut, "$script:MaintainerLogin",
+            "Test-IsMaintainer must compare gh login against $script:MaintainerLogin, not the org slug. " +
+            $"stdout: {result.StdOut}");
+    }
+
+    [TestMethod]
     public async Task GetFindingRepoId_DerivesFromGitRemote()
     {
         // Seed a temp repo with a remote URL — the function should parse owner/repo from it.
