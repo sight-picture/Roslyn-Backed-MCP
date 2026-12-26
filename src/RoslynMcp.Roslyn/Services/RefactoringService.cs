@@ -79,7 +79,7 @@ public sealed class RefactoringService : IRefactoringService
         var newSolution = await Renamer.RenameSymbolAsync(
             solution, symbol, new SymbolRenameOptions(), newName, ct).ConfigureAwait(false);
 
-        // Item #8 — rename-preview-output-cap-high-fan-out-symbols. The full unified
+        // The full unified
         // diffs scale with reference fan-out (a 233-ref symbol produces ~98 KB of diff
         // text); on symbols with >200 refs the payload exceeds the MCP output cap. In
         // summary mode we replace the per-file UnifiedDiff with a compact descriptor
@@ -179,7 +179,7 @@ public sealed class RefactoringService : IRefactoringService
     }
 
     /// <summary>
-    /// Item #8 — compact per-file summaries for summary=true. Computes per-file
+    /// Compact per-file summaries for summary=true. Computes per-file
     /// added/removed line counts from the Solution diff without serializing full
     /// unified-diff hunk bodies. Keeps each FileChangeDto's UnifiedDiff to a single
     /// human-readable line so the total response stays well under the MCP output cap
@@ -346,8 +346,7 @@ public sealed class RefactoringService : IRefactoringService
         // Closing the workspace drops its tokens; reload retains tokens within their
         // pinned version range, so their snapshots also require rebasing.
 
-        // Item #4 — severity-high-output-would-ship-as-is-and-fail-code and the
-        // "preview truncated while apply still mutates disk" concern. The agent reviewing
+        // Preview truncated while apply still mutates disk: the agent reviewing
         // the preview could not see all the changes the apply will make; refusing the
         // blind apply by default makes the corruption path explicit. Callers that deliberately
         // want to apply without full visibility pass `force: true` in the apply tool schema.
@@ -1212,7 +1211,7 @@ public sealed class RefactoringService : IRefactoringService
             reference.EmbedInteropTypes)).ToHashSet();
 
     /// <summary>
-    /// Item #2 — build the authoritative FileSnapshotDto list that <see cref="UndoService"/>'s
+    /// Build the authoritative FileSnapshotDto list that <see cref="UndoService"/>'s
     /// fast path uses to restore disk state. Added documents get <c>OriginalText: null</c>
     /// (delete-on-revert); removed documents get the pre-apply disk text (recreate-on-revert);
     /// changed documents get the pre-apply disk text (overwrite-on-revert).

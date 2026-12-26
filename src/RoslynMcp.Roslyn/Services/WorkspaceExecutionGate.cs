@@ -256,7 +256,7 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
 
         try
         {
-            // Item 1: stale-gate policy. Checked once per call. Warn only stamps metrics. AutoReload
+            // Stale-gate policy. Checked once per call. Warn only stamps metrics. AutoReload
             // reloads UNDER THE PER-WORKSPACE WRITER LOCK (automatic-reload-analyzer-reader-lifetime):
             // the reload retires the session's MSBuildWorkspace and analyzer lease, so it must be
             // excluded from every gated reader exactly like explicit workspace_reload/close and LRU
@@ -504,7 +504,7 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
     }
 
     /// <summary>
-    /// Item 1: <see cref="StalenessPolicy.Warn"/> half of <see cref="ExecutionGateOptions.OnStale"/>.
+    /// <see cref="StalenessPolicy.Warn"/> half of <see cref="ExecutionGateOptions.OnStale"/>.
     /// Leaves the snapshot alone but stamps <see cref="AmbientGateMetrics"/> so the response envelope
     /// surfaces a structured signal. Takes no lock. <see cref="StalenessPolicy.AutoReload"/> is
     /// <see cref="ReloadIfStaleAsync"/>; <see cref="StalenessPolicy.Off"/> is a no-op.
@@ -523,7 +523,7 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
     }
 
     /// <summary>
-    /// Item 1: the <see cref="StalenessPolicy.AutoReload"/> half. The caller MUST hold the
+    /// The <see cref="StalenessPolicy.AutoReload"/> half. The caller MUST hold the
     /// per-workspace WRITER lock (automatic-reload-analyzer-reader-lifetime): the reload disposes the
     /// previous workspace and analyzer lease, which no gated reader may still be using. The stale
     /// flag is re-read under the writer, so concurrent stale callers that queued behind one reload

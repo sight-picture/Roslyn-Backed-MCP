@@ -83,7 +83,7 @@ public static class ServiceCollectionExtensions
         {
             var (maxEntries, ttl) = ResolvePreviewStoreConfiguration(sp);
             var opts = sp.GetService<PreviewStoreOptions>() ?? new PreviewStoreOptions();
-            // Item 6: opt-in disk persistence for cross-process token redemption.
+            // Opt-in disk persistence for cross-process token redemption.
             if (string.IsNullOrWhiteSpace(opts.PersistDirectory))
             {
                 return new CompositePreviewStore(maxEntries, ttl);
@@ -173,7 +173,7 @@ public static class ServiceCollectionExtensions
             sp.GetService<IChangeTracker>(),
             sp.GetService<ILogger<EditorConfigService>>(),
             sp.GetRequiredService<IFileWatcherService>() as IEditorConfigWriteCoordinator
-                ?? throw new InvalidOperationException("The file watcher cannot coordinate .editorconfig writes.")));
+                ?? throw InvalidOperationErrors.Internal("The file watcher cannot coordinate .editorconfig writes.")));
         services.AddSingleton<IExtractMethodService, ExtractMethodService>();
         services.AddSingleton<IChangeTracker, ChangeTracker>();
         services.AddSingleton<IRefactoringSuggestionService, RefactoringSuggestionService>();

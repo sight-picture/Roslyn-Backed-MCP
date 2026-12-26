@@ -57,25 +57,6 @@ internal static class SymbolServiceHelpers
         return model.GetDeclaredSymbol(declarator, ct);
     }
 
-    public static async Task<IReadOnlyList<RoslynMcp.Core.Models.LocationDto>> SymbolsToLocationsAsync(
-        IEnumerable<ISymbol> symbols,
-        Solution solution,
-        CancellationToken ct)
-    {
-        var results = new List<RoslynMcp.Core.Models.LocationDto>();
-        foreach (var symbol in symbols.Distinct(SymbolEqualityComparer.Default))
-        {
-            foreach (var location in symbol.Locations.Where(location => location.IsInSource))
-            {
-                var document = solution.GetDocument(location.SourceTree!);
-                var preview = document is not null ? await SymbolResolver.GetPreviewTextAsync(document, location, ct).ConfigureAwait(false) : null;
-                results.Add(SymbolMapper.ToLocationDto(location, symbol, preview));
-            }
-        }
-
-        return results;
-    }
-
     public static IEnumerable<ISymbol> GetBaseMembers(ISymbol symbol)
     {
         return symbol switch

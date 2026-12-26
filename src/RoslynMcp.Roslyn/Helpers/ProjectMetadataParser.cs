@@ -418,7 +418,7 @@ internal static class ProjectMetadataParser
         exception is IOException or UnauthorizedAccessException or XmlException;
 
     /// <summary>
-    /// Item #1 / severity-critical-fail-preview-diff-does-not-match-t. Computes the relative
+    /// Computes the relative
     /// folder segments from a project file to a target file, for use as the <c>folders</c>
     /// argument to <see cref="Microsoft.CodeAnalysis.Project.AddDocument(string, Microsoft.CodeAnalysis.Text.SourceText, System.Collections.Generic.IEnumerable{string}?, string?, System.Collections.Generic.IReadOnlyList{string}?, bool)"/>.
     /// Omitting folders makes MSBuildWorkspace treat the added document as living at project
@@ -467,7 +467,6 @@ internal static class ProjectMetadataParser
     }
 
     /// <summary>
-    /// Item #5 — <c>severity-medium-breaks-msbuild-until-csproj-is-hand</c>.
     /// Returns <see langword="true"/> when the project file is SDK-style
     /// (has an <c>Sdk=</c> attribute on the root <c>&lt;Project&gt;</c> element
     /// or a top-level <c>&lt;Sdk&gt;</c> import) AND does not explicitly disable
