@@ -579,7 +579,6 @@
 | `msbuild-evaluation-duplicate-project-name-first-match` | Low | — | **Disambiguate or refuse duplicate project names in MSBuild evaluation tools** — ResolveRoslynProject takes the first match. [type: bug] [source: remediation 2026-12-23] | M | items/msbuild-evaluation-duplicate-project-name-first-match.md |
 | `verify-release-test-run-no-blame-hang` | Low | — | **Add a --blame-hang bound to the verify-release dotnet test** — a job-timeout cancel leaves no TRX, dump or test name. [type: test-infrastructure] [source: remediation 2026-12-23] | M | items/verify-release-test-run-no-blame-hang.md |
 | `extract-method-valid-by-reference-selections-throw` | Low | — | **Accept by-reference-expressible selections** — extract_method still throws for a conditional ref write or two written ref/out parameters. [type: bug] [source: PR 2420] | S | items/extract-method-valid-by-reference-selections-throw.md |
-| `remove-central-unsupported-owner-reported-not-found` | Low | — | **BLOCKED: operator ruling on changed stable-tool text.** Say why remove_central cannot edit a declared version; it answers "not found". [type: bug] [source: PR 2462 plan] | S | items/remove-central-unsupported-owner-reported-not-found.md |
 
 ## Defer
 
