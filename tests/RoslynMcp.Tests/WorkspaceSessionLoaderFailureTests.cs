@@ -42,8 +42,7 @@ public sealed class WorkspaceSessionLoaderFailureTests
         s_sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             repoRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     [TestMethod]

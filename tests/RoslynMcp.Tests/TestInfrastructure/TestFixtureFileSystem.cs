@@ -66,7 +66,7 @@ internal static class TestFixtureFileSystem
             string[] candidates = kind switch
             {
                 SampleCopyKind.Library => [Path.Combine("SampleLib", "SampleLib.csproj")],
-                _ => ["SampleSolution.slnx", "SampleSolution.sln"],
+                _ => ["SampleSolution.slnx"],
             };
             foreach (var candidate in candidates)
             {

@@ -314,7 +314,7 @@ public sealed class WorkspaceReloadGlobalPropertiesTests
         public ReloadFixture()
         {
             var repository = TestFixtureFileSystem.FindRepositoryRoot();
-            var solution = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+            var solution = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx");
             (_root, ProjectPath) = TestFixtureFileSystem.CreateSampleLibraryCopy(repository, solution);
             try
             {

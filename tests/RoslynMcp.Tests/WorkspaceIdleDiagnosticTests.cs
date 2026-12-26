@@ -23,7 +23,7 @@ public sealed class WorkspaceIdleDiagnosticTests
             sessionLoader: null,
             timeProvider: clock);
         var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
-        var path = TestFixtureFileSystem.FindFixturePath(repositoryRoot, "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+        var path = TestFixtureFileSystem.FindFixturePath(repositoryRoot, "SampleSolution", "SampleSolution.slnx");
 
         var loaded = await manager.LoadAsync(path, CancellationToken.None);
         var loadedAt = clock.GetUtcNow();

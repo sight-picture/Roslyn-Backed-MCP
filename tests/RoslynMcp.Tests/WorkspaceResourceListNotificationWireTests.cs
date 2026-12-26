@@ -29,8 +29,7 @@ public sealed class WorkspaceResourceListNotificationWireTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
 
         foreach (var protocolVersion in new string?[] { _legacyProtocolVersion, null })
         {

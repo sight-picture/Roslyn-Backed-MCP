@@ -297,7 +297,7 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         var filePath = workspace.GetPath("SampleLib", "RefactoringProbe.cs");
 
         // IfBlockScenario lines 56-60: select the entire if-statement.
-        //   Line 56: "        if (result > 0)"            (if keyword starts at col 9, 1-based)
+        //   Line 56: "        if (input > 0)"             (if keyword starts at col 9, 1-based)
         //   Line 60: "        }"                           (closing brace at col 9, 1-based)
         // `endColumn: 9` puts the selection end exactly on the `}` character —
         // the exclusive `Span.End` of the if-statement is one past `}`, so the

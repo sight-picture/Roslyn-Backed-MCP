@@ -399,7 +399,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
         internal static async Task<ForkFixture> CreateAsync(int capacity = 8, FakeTimeProvider? clock = null, bool externalManager = false, bool withHost = false)
         {
             var repository = TestFixtureFileSystem.FindRepositoryRoot();
-            var sample = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+            var sample = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx");
             var path = TestFixtureFileSystem.CreateSampleSolutionCopy(repository, sample);
             var runner = new PausedRunner();
             var builder = withHost ? Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder() : null;
@@ -463,7 +463,7 @@ public sealed class WorkspaceForkSourceLifecycleTests
         internal string CopyPath()
         {
             var repository = TestFixtureFileSystem.FindRepositoryRoot();
-            var sample = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+            var sample = TestFixtureFileSystem.FindFixturePath(repository, "SampleSolution", "SampleSolution.slnx");
             var path = TestFixtureFileSystem.CreateSampleSolutionCopy(repository, sample);
             _extraRoots.Add(Path.GetDirectoryName(path)!);
             return path;

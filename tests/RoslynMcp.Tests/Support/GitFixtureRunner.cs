@@ -33,11 +33,9 @@ internal static class GitFixtureRunner
         "Directory.Build.props",
         "Directory.Packages.props",
         "global.json",
-        "SampleSolution.sln",
         "SampleSolution.slnx",
         "SampleApp",
         "SampleLib",
-        "SampleLib.Generators",
         "SampleLib.Tests",
     };
 

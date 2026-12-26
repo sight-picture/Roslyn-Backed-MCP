@@ -70,8 +70,7 @@ public sealed class WorkspaceManagerEvictionTests
         s_sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             s_repositoryRootPath,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     /// <summary>

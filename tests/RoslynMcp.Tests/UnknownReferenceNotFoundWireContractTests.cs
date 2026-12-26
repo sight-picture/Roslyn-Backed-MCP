@@ -34,8 +34,7 @@ public sealed class UnknownReferenceNotFoundWireContractTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
 
         await using var harness = await ProductionParityMcpHarness.CreateAsync(
             $"unknown-reference-wire-{requestedProtocol ?? _modernProtocolVersion}",

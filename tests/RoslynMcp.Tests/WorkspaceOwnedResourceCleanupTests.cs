@@ -14,7 +14,7 @@ public sealed class WorkspaceOwnedResourceCleanupTests
     public async Task SessionClose_AttemptsWorkspaceLeaseAndLoadLockInOrder()
     {
         var path = TestFixtureFileSystem.FindFixturePath(
-            TestFixtureFileSystem.FindRepositoryRoot(), "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+            TestFixtureFileSystem.FindRepositoryRoot(), "SampleSolution", "SampleSolution.slnx");
         var disposer = new ThrowingDisposer();
         var logger = new ListLogger<WorkspaceManager>();
         using var manager = new WorkspaceManager(logger, new PreviewStore(),
@@ -161,7 +161,7 @@ public sealed class WorkspaceOwnedResourceCleanupTests
     }
 
     private static string SamplePath() => TestFixtureFileSystem.FindFixturePath(
-        TestFixtureFileSystem.FindRepositoryRoot(), "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+        TestFixtureFileSystem.FindRepositoryRoot(), "SampleSolution", "SampleSolution.slnx");
 
     private sealed class ThrowingDisposer : WorkspaceResourceDisposer
     {

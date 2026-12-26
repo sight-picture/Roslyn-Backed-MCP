@@ -20,9 +20,9 @@ internal sealed record TestRepositoryFixtures(
         var repositoryRootPath = TestFixtureFileSystem.FindRepositoryRoot();
         return new TestRepositoryFixtures(
             repositoryRootPath,
-            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln"),
-            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "BuildFailureSolution", "BuildFailureSolution.slnx", "BuildFailureSolution.sln"),
-            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "GeneratedDocumentSolution", "GeneratedDocumentSolution.slnx", "GeneratedDocumentSolution.sln"));
+            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "SampleSolution", "SampleSolution.slnx"),
+            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "BuildFailureSolution", "BuildFailureSolution.slnx"),
+            TestFixtureFileSystem.FindFixturePath(repositoryRootPath, "GeneratedDocumentSolution", "GeneratedDocumentSolution.slnx"));
     }
 }
 

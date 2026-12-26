@@ -32,8 +32,7 @@ public sealed class WorkspaceLoadFinalizerTests
         _sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             repoRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     [TestMethod]

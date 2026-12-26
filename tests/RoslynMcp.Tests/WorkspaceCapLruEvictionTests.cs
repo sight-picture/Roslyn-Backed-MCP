@@ -52,8 +52,7 @@ public sealed class WorkspaceCapLruEvictionTests
         _sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             _repositoryRootPath,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     /// <summary>

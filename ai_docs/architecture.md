@@ -115,7 +115,6 @@ The shipped `.claude-plugin/mcp.json` descriptor is distinct from external user/
 ## Known Gaps
 
 - Host IDE analyzers (`Microsoft.CodeAnalysis.[CSharp.]Features` IDE0xxx) are not injected into MSBuildWorkspace compilations; only project-declared `AnalyzerReferences` run (AUDIT-21, parked; row `audit-21-analyzer-plan-defer-or-retire`).
-- Stale root sample duplicate (`SampleSolution.slnx`, `SampleApp/`, `SampleLib*/`) mirrors `samples/SampleSolution/`; tracked by row `root-sample-solution-duplicates-removal`.
 
 ## Deep Material
 

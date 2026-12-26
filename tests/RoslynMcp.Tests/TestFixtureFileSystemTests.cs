@@ -370,4 +370,17 @@ public sealed class TestFixtureFileSystemTests
             TestFixtureFileSystem.DeleteDirectoryIfExists(tempRoot);
         }
     }
+
+    [TestMethod]
+    public void RepositoryRoot_HasExactlyOneSlnx_RoslynMcp()
+    {
+        var repositoryRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var rootSlnxNames = Directory.GetFiles(repositoryRoot, "*.slnx")
+            .Select(Path.GetFileName)
+            .ToArray();
+        CollectionAssert.AreEqual(
+            new[] { "RoslynMcp.slnx" },
+            rootSlnxNames,
+            "Repo root must hold only RoslynMcp.slnx; sample fixtures live under samples/.");
+    }
 }
