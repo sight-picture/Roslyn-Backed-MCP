@@ -82,7 +82,17 @@ public sealed class ProjectMutationService : IProjectMutationService
         if (!policy.AnyCentral && (policy.Projects.IsEmpty || !policy.UnevaluatedPaths.IsEmpty))
         {
             // The target could not be evaluated: decide from the authored Directory.Packages.props.
-            var packagesPropsPath = ResolveDirectoryPackagesPropsPath(workspaceId);
+            var (packagesPropsPath, skipped) = await CentralPackagePolicy.FindNearestAsync(
+                _validatePath, workspaceId, _workspace.GetStatus(workspaceId).LoadedPath, ct).ConfigureAwait(false);
+            if (skipped is not null)
+            {
+                return EmptyPreview("No changes — the package reference was not added.") with
+                {
+                    GuidanceMessage = $"{CentralPackagePolicy.NotRead(skipped)} Whether the project manages package " +
+                        "versions centrally could not be determined. Edit the project file directly.",
+                };
+            }
+
             usesCentralPackageManagement = packagesPropsPath is not null &&
                 MsBuildMetadataHelper.IsCentralPackageManagementEnabled(packagesPropsPath);
             hasCentralVersion = packagesPropsPath is not null &&
@@ -506,11 +516,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath!;
         var packagesPropsPath = policy.BaseFile(loadedPath)
             ?? throw MissingPackagesProps(workspaceId);
-        // With no central project the nearest file is only read, then refused unless it enables the policy.
-        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
-        var exemptFile = policy.AnyCentral ? CentralPackagePolicy.SelfEnabledFile(nearest) : nearest;
-        await CentralPackagePolicy.RequireMayOpenAsync(
-            _validatePath, workspaceId, packagesPropsPath, exemptFile, ct).ConfigureAwait(false);
+        await _validatePath(workspaceId, packagesPropsPath, ct).ConfigureAwait(false);
 
         return await PreviewXmlFileMutationAsync(workspaceId, packagesPropsPath, document =>
         {
@@ -544,34 +550,38 @@ public sealed class ProjectMutationService : IProjectMutationService
         var owners = CentralPackagePolicy.Owners(policy.Projects, request.PackageId);
         var warnings = policy.UnevaluatedWarnings.ToList();
 
-        // Whether the authored nearest file alone declares the id: the only input that could get a token
-        // from it, and so the only one that now gets guidance instead.
-        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+        if (owners.Count > 0)
+        {
+            var blocker = owners.Count == 1
+                ? await policy.FindEditBlockerAsync(
+                    _validatePath, workspaceId, owners[0], request.PackageId, loadedPath, ct).ConfigureAwait(false)
+                : "several files declare it";
+            return blocker is null
+                ? await PreviewCentralRemovalAsync(
+                    policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false)
+                : NotRemoved(request.PackageId, warnings,
+                    $"The active declaration of '{request.PackageId}' is in {string.Join(", ", owners)} and this tool " +
+                    $"cannot remove it safely because {blocker}. Edit the file(s) directly.");
+        }
+
+        // No active declaration was evaluated; only the authored nearest file can still hold one.
+        var (nearest, skipped) = await CentralPackagePolicy.FindNearestAsync(
+            _validatePath, workspaceId, loadedPath, ct).ConfigureAwait(false);
+        var notFound = EmptyPreview($"No changes — central package version '{request.PackageId}' was not found.");
+        if (skipped is not null)
+        {
+            warnings.Add(CentralPackagePolicy.NotRead(skipped));
+            return policy.AnyCentral
+                ? notFound with { Warnings = warnings }
+                : NotRemoved(request.PackageId, warnings,
+                    $"{CentralPackagePolicy.NotRead(skipped)} Whether it declares '{request.PackageId}' could not be " +
+                    "checked. Edit the file directly.");
+        }
+
         var declaredInNearest = nearest is not null &&
             MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest) &&
             MsBuildMetadataHelper.ContainsCentralPackageVersion(nearest, request.PackageId);
-
-        if (owners.Count == 1 && await policy.IsEditableAsync(
-                _validatePath, workspaceId, owners[0], request.PackageId, loadedPath,
-                declaredInNearest ? nearest : null, ct).ConfigureAwait(false))
-        {
-            return await PreviewCentralRemovalAsync(
-                policy, workspaceId, request.PackageId, loadedPath, basePath, owners[0], warnings, ct).ConfigureAwait(false);
-        }
-
-        if (owners.Count > 0 && declaredInNearest)
-        {
-            return EmptyPreview($"No changes — central package version '{request.PackageId}' was not removed.") with
-            {
-                Warnings = NullIfEmpty(warnings),
-                GuidanceMessage =
-                    $"The active declaration of '{request.PackageId}' is in {string.Join(", ", owners)} and this tool cannot " +
-                    "remove it safely. Edit the file(s) directly.",
-            };
-        }
-
-        var notFound = EmptyPreview($"No changes — central package version '{request.PackageId}' was not found.");
-        if (owners.Count == 0 && !declaredInNearest && policy.AnyCentral)
+        if (!declaredInNearest && policy.AnyCentral)
         {
             return notFound with { Warnings = NullIfEmpty(warnings) };
         }
@@ -590,6 +600,13 @@ public sealed class ProjectMutationService : IProjectMutationService
             : notFound with { Warnings = NullIfEmpty(warnings) };
     }
 
+    private static RefactoringPreviewDto NotRemoved(string packageId, List<string> warnings, string guidance) =>
+        EmptyPreview($"No changes — central package version '{packageId}' was not removed.") with
+        {
+            Warnings = NullIfEmpty(warnings),
+            GuidanceMessage = guidance,
+        };
+
     private async Task<RefactoringPreviewDto> PreviewCentralRemovalAsync(
         CentralPackagePolicy policy,
         string workspaceId,
@@ -603,35 +620,26 @@ public sealed class ProjectMutationService : IProjectMutationService
         // migrate-package-removes-shared-central-version: the removal is explicit operator intent, so it
         // is still emitted, but any file that still references the package (in or outside the loaded
         // workspace) will fail restore with NU1010 — name them so the operator can decide.
-        var candidates = new[] { loadedPath, basePath, declaringFile }.OfType<string>().ToArray();
-        var openable = new List<string>();
-        foreach (var candidate in candidates)
+        var scan = await CentralPackagePolicy.ScanConsumersAsync(
+            _validatePath, workspaceId, packageId,
+            new[] { loadedPath, basePath, declaringFile }.OfType<string>().ToArray(), [], ct).ConfigureAwait(false);
+        if (scan.Consumers.Count > 0)
         {
-            // The declaring file is already cleared to open. Any other anchor, the nearest props file
-            // included, is scanned only when the sanctioned-root check allows it.
-            if (FileSystemPath.Comparer.Equals(Path.GetFullPath(candidate), Path.GetFullPath(declaringFile))
-                || await _validatePath.TryResolveAllowedAsync(workspaceId, candidate, ct).ConfigureAwait(false) is not null)
-            {
-                openable.Add(candidate);
-            }
+            warnings.Add($"Central package version '{packageId}' is still referenced by {scan.Consumers.Count} file(s): " +
+                $"{string.Join(", ", scan.Consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed.");
         }
 
-        var anchors = CentralPackagePolicy.ScanAnchors([.. openable]);
-        var consumers = anchors
-            .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(anchor, packageId))
-            .Distinct(FileSystemPath.Comparer)
-            .Order(FileSystemPath.Comparer)
-            .ToArray();
-        if (consumers.Length > 0)
+        if (!scan.Complete || !policy.IsConsumerReachKnown(basePath ?? declaringFile))
         {
-            warnings.Add($"Central package version '{packageId}' is still referenced by {consumers.Length} file(s): " +
-                $"{string.Join(", ", consumers)}. Removing it breaks restore (NU1010) for those files until their references are removed.");
+            warnings.Add(scan.Anchors.Count == 0
+                ? $"Consumers of '{packageId}' were not searched: no search directory is inside the configured roots."
+                : $"Consumers of '{packageId}' were searched only under {scan.SearchedDirectories}; " +
+                    "projects elsewhere may still reference it.");
         }
 
-        if (openable.Count < candidates.Length || !policy.IsConsumerReachKnown(basePath ?? declaringFile))
+        if (scan.SkippedLinks)
         {
-            warnings.Add($"Consumers of '{packageId}' were searched only under " +
-                $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");
+            warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
         }
 
         return await PreviewXmlFileMutationAsync(workspaceId, declaringFile, document =>
@@ -830,12 +838,6 @@ public sealed class ProjectMutationService : IProjectMutationService
                 "Conditional property updates only support equality conditions on $(Configuration), $(TargetFramework), or $(Platform). " +
                 "Use MSBuild-style single-quoting: '$(Configuration)' == 'Release'");
         }
-    }
-
-    private string? ResolveDirectoryPackagesPropsPath(string workspaceId)
-    {
-        var loadedPath = _workspace.GetStatus(workspaceId).LoadedPath;
-        return MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
     }
 
     private static void EnsureCentralPackageManagementEnabled(string packagesPropsPath)

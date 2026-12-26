@@ -165,7 +165,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public void CentralPackageConsumerScanner_Skips_Build_Output_Worktrees_And_Excluded_Files_And_Falls_Back_On_Malformed_Xml()
+    public async Task CentralPackageConsumerScanner_Skips_Build_Output_Worktrees_And_Excluded_Files_And_Falls_Back_On_Malformed_Xml()
     {
         var root = Path.Combine(Path.GetTempPath(), "cpm-scan-" + Guid.NewGuid().ToString("N"));
         try
@@ -191,7 +191,8 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
             Write(Path.Combine("src", "D", "D.csproj"), "<Project><ItemGroup><PackageReference Include=\"Other.Package\" /></ItemGroup></Project>");
             Write(Path.Combine("src", "D", "notes.txt"), reference);
 
-            var consumers = CentralPackageConsumerScanner.FindConsumers(propsPath, "Some.Package", [excluded, null]);
+            var (consumers, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
+                propsPath, "Some.Package", _ => Task.FromResult(true), [excluded, null]);
 
             CollectionAssert.AreEquivalent(new[] { included, viaProps, malformed }, consumers.ToArray());
         }
@@ -202,11 +203,14 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public void CentralPackageConsumerScanner_Returns_Empty_When_Props_Directory_Is_Missing()
+    public async Task CentralPackageConsumerScanner_Returns_Empty_When_Props_Directory_Is_Missing()
     {
         var missing = Path.Combine(Path.GetTempPath(), "cpm-scan-missing-" + Guid.NewGuid().ToString("N"), "Directory.Packages.props");
 
-        Assert.AreEqual(0, CentralPackageConsumerScanner.FindConsumers(missing, "Some.Package").Count);
+        var (consumers, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
+            missing, "Some.Package", _ => Task.FromResult(true));
+
+        Assert.AreEqual(0, consumers.Count);
     }
 
     [TestMethod]

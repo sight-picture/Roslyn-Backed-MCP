@@ -317,16 +317,185 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
-    // Breaks when a declaration above the sanctioned root is opened, diffed or has its tree scanned.
+    // Breaks when a declared id the tool cannot edit is answered "not found" or thrown, not explained.
     [TestMethod]
-    public async Task RemoveCentralVersion_Owner_Above_The_Sanctioned_Root_Is_Not_Opened()
+    [DataRow("property", "not a literal")]
+    [DataRow("list", "not a literal")]
+    [DataRow("twice", "more than once")]
+    [DataRow("two-files", "several files")]
+    [DataRow("outside-root", "outside the configured roots")]
+    public async Task RemoveCentralVersion_Unsupported_Declaration_Says_Why(string shape, string reason)
+    {
+        const string entry = "<PackageVersion Include=\"Some.Package\" Version=\"1.0.0\" />";
+        var versions = shape switch
+        {
+            "property" => "<PropertyGroup><Id>Some.Package</Id></PropertyGroup>" +
+                "<ItemGroup><PackageVersion Include=\"$(Id)\" Version=\"1.0.0\" /></ItemGroup>",
+            "list" => "<ItemGroup><PackageVersion Include=\"Some.Package;Other.Package\" Version=\"1.0.0\" /></ItemGroup>",
+            "twice" => $"<ItemGroup>{entry}<PackageVersion Update=\"Some.Package\" Version=\"2.0.0\" /></ItemGroup>",
+            _ => $"<ItemGroup>{entry}</ItemGroup>",
+        };
+        var outside = shape == "outside-root";
+        (string, string)[] files = outside
+            ? [("Directory.Build.props", Props(CpmOn + versions)), ("repo/App/App.csproj", Project())]
+            : [
+                ("Directory.Packages.props", Props(CpmOn + "<Import Project=\"eng/A.props\" />" +
+                    (shape == "two-files" ? "<Import Project=\"eng/B.props\" />" : string.Empty))),
+                ("eng/A.props", Props(versions)),
+                ("eng/B.props", Props(versions)),
+                ("App/App.csproj", Project()),
+            ];
+        await using var fixture = await CpmTree.CreateAsync(outside ? "repo/App/App.csproj" : null, files);
+        var service = outside ? ServiceBoundTo(fixture, "repo") : ProjectMutationService;
+
+        var preview = await service.PreviewRemoveCentralPackageVersionAsync(
+            fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None);
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken);
+        Assert.AreEqual(0, preview.Changes.Count);
+        Assert.IsFalse(preview.Description.Contains("was not found", StringComparison.Ordinal), preview.Description);
+        StringAssert.Contains(preview.GuidanceMessage ?? string.Empty, reason);
+    }
+
+    // Breaks when a tool reads a self-enabling props file above the sanctioned root.
+    [TestMethod]
+    [DataRow("remove")]
+    [DataRow("remove-inactive")]
+    [DataRow("add_central")]
+    [DataRow("migrate")]
+    [DataRow("add_package_reference")]
+    [DataRow("remove-no-central")]
+    [DataRow("migrate-unevaluable")]
+    public async Task Props_Above_The_Sanctioned_Root_Are_Not_Read(string tool)
     {
         await using var fixture = await CpmTree.CreateAsync(
             "repo/App/App.csproj",
-            [("Directory.Build.props", Props(CpmOn + Versions(("Some.Package", "1.0.0")))), ("repo/App/App.csproj", Project())]);
+            [
+                ("Directory.Packages.props", Props((tool == "remove-no-central" ? string.Empty : CpmOn) +
+                    Versions(("Old.Package", "1.0.0")) +
+                    "<ItemGroup Condition=\"false\"><PackageVersion Include=\"Inactive.Package\" Version=\"1.0.0\" /></ItemGroup>")),
+                ("repo/App/App.csproj", Project(references: "Old.Package")),
+            ]);
+        var service = ServiceBoundTo(fixture, "repo");
+        var ct = CancellationToken.None;
 
-        await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => ServiceBoundTo(fixture, "repo")
-            .PreviewRemoveCentralPackageVersionAsync(fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None));
+        switch (tool)
+        {
+            case "add_central":
+                var add = await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.PreviewAddCentralPackageVersionAsync(
+                    fixture.Id, new AddCentralPackageVersionDto("Some.Package", "1.0.0"), ct));
+                StringAssert.Contains(add.Message, "sanctioned-root boundary");
+                return;
+            case "migrate":
+                var migrate = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
+                    new PackageMigrationOrchestrator(WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"))
+                        .PreviewMigratePackageAsync(fixture.Id, "Old.Package", "New.Package", "2.5.0", ct));
+                StringAssert.Contains(migrate.Message, "sanctioned-root boundary");
+                return;
+            case "migrate-unevaluable":
+                fixture.Write("repo/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"missing.props\" />" +
+                    "<ItemGroup><PackageReference Include=\"Old.Package\" /></ItemGroup></Project>");
+                var unknown = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+                    new PackageMigrationOrchestrator(WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"))
+                        .PreviewMigratePackageAsync(fixture.Id, "Old.Package", "New.Package", "2.5.0", ct));
+                StringAssert.Contains(unknown.Message, "outside the configured roots");
+                return;
+        }
+
+        RefactoringPreviewDto preview;
+        if (tool == "add_package_reference")
+        {
+            Task<RefactoringPreviewDto> AddAsync() => service.PreviewAddPackageReferenceAsync(
+                fixture.Id, new AddPackageReferenceDto("App", "Some.Package", "1.0.0"), ct);
+            // The first call caches the items evaluation; the broken import then fails only the policy read.
+            await AddAsync();
+            fixture.Write("repo/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"missing.props\" /></Project>");
+            preview = await AddAsync();
+        }
+        else
+        {
+            preview = await service.PreviewRemoveCentralPackageVersionAsync(
+                fixture.Id, new RemoveCentralPackageVersionDto(tool == "remove-inactive" ? "Inactive.Package" : "Old.Package"), ct);
+        }
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken);
+        Assert.AreEqual(0, preview.Changes.Count);
+        StringAssert.Contains(preview.GuidanceMessage + Warnings(preview), "outside the configured roots");
+    }
+
+    // Breaks when a leftover raw read opens a props file above the root that nothing imports.
+    [TestMethod]
+    [DataRow("remove")]
+    [DataRow("add_central")]
+    [DataRow("migrate")]
+    public async Task Unimported_Malformed_Props_Above_The_Root_Are_Never_Opened(string tool)
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            "repo/App/App.csproj",
+            [
+                ("repo/Directory.Build.props", RelocateTo("Versions.props")),
+                ("repo/Versions.props", Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
+                ("repo/App/App.csproj", Project(references: "Old.Package")),
+                ("Directory.Packages.props", "<Project><"),
+            ]);
+        var service = ServiceBoundTo(fixture, "repo");
+        var ct = CancellationToken.None;
+
+        var preview = tool switch
+        {
+            "remove" => await service.PreviewRemoveCentralPackageVersionAsync(
+                fixture.Id, new RemoveCentralPackageVersionDto("Old.Package"), ct),
+            "add_central" => await service.PreviewAddCentralPackageVersionAsync(
+                fixture.Id, new AddCentralPackageVersionDto("Some.Package", "1.0.0"), ct),
+            _ => await new PackageMigrationOrchestrator(WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"))
+                .PreviewMigratePackageAsync(fixture.Id, "Old.Package", "New.Package", "2.5.0", ct),
+        };
+
+        Assert.AreNotEqual(string.Empty, preview.PreviewToken);
+    }
+
+    // Breaks when the consumer scan follows a link, or scans a directory, outside the sanctioned root.
+    // Only the scan outcome and its warnings are asserted.
+    [TestMethod]
+    [DataRow("remove", "directory-link")]
+    [DataRow("migrate", "directory-link")]
+    [DataRow("remove", "file-link")]
+    [DataRow("migrate", "file-link")]
+    [DataRow("remove", "linked-props-above-root")]
+    [DataRow("migrate", "linked-props-above-root")]
+    public async Task Consumer_Scan_Does_Not_Follow_A_Link_Out_Of_The_Root(string tool, string shape)
+    {
+        var propsAbove = shape == "linked-props-above-root";
+        var declaration = Props(CpmOn + Versions(("Old.Package", "1.0.0")));
+        await using var fixture = await CpmTree.CreateLinkedAsync(
+            "repo/App/App.csproj",
+            [
+                (propsAbove ? "repo/Shared.props" : "repo/Directory.Packages.props", declaration),
+                ("repo/App/App.csproj", Project(references: "Old.Package")),
+                ("Outside/Outside.csproj", Project(references: "Old.Package")),
+            ],
+            shape switch
+            {
+                "directory-link" => ("repo/linked", "Outside"),
+                "file-link" => ("repo/Linked.csproj", "Outside/Outside.csproj"),
+                _ => ("Directory.Packages.props", "repo/Shared.props"),
+            });
+        var ct = CancellationToken.None;
+
+        var preview = tool == "remove"
+            ? await ServiceBoundTo(fixture, "repo").PreviewRemoveCentralPackageVersionAsync(
+                fixture.Id, new RemoveCentralPackageVersionDto("Old.Package"), ct)
+            : await new PackageMigrationOrchestrator(WorkspaceManager, new CompositePreviewStore(), BoundaryAt(fixture, "repo"))
+                .PreviewMigratePackageAsync(fixture.Id, "Old.Package", "New.Package", "2.5.0", ct);
+
+        var warnings = Warnings(preview);
+        Assert.IsFalse(warnings.Contains("Outside.csproj", StringComparison.Ordinal), warnings);
+        Assert.IsFalse(warnings.Contains("Linked.csproj", StringComparison.Ordinal), warnings);
+        StringAssert.Contains(warnings, propsAbove ? "were searched only under" : "outside the configured roots");
+        if (tool == "migrate")
+        {
+            StringAssert.Contains(warnings, "Kept central PackageVersion 'Old.Package'");
+        }
     }
 
     // Breaks when an in-root declaration lets the props file above the root have its tree scanned.
@@ -374,28 +543,32 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "were searched only under");
     }
 
-    // Breaks when a workspace with no central project stops getting the established refusal.
+    // Breaks when add_central answers from a props file above the root instead of refusing it.
     [TestMethod]
-    public async Task AddCentralVersion_Non_Central_Props_Above_The_Root_Keeps_The_Not_Enabled_Refusal()
+    public async Task AddCentralVersion_Non_Central_Props_Above_The_Root_Are_Refused_Unread()
     {
         await using var fixture = await CpmTree.CreateAsync(
             "repo/App/App.csproj",
             [("Directory.Packages.props", Props(string.Empty)), ("repo/App/App.csproj", Project())]);
 
-        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ServiceBoundTo(fixture, "repo")
+        var refusal = await Assert.ThrowsExactlyAsync<ArgumentException>(() => ServiceBoundTo(fixture, "repo")
             .PreviewAddCentralPackageVersionAsync(fixture.Id, new AddCentralPackageVersionDto("Some.Package", "1.0.0"), CancellationToken.None));
 
-        StringAssert.Contains(refusal.Message, "Central package management is not enabled");
+        StringAssert.Contains(refusal.Message, "sanctioned-root boundary");
     }
 
-    // Breaks when remove diffs a declaring file above the root that never got a token from the raw read.
+    // Breaks when remove diffs a declaring file above the root.
     [TestMethod]
-    public async Task RemoveCentralVersion_Declaration_Above_The_Root_Without_Its_Own_Policy_Is_Not_Edited()
+    public async Task RemoveCentralVersion_Declaration_Above_The_Root_Is_Not_Edited()
     {
         await using var fixture = await CpmTree.CreateAsync("repo/App/App.csproj", AboveRootProps("Some.Package", declaredAbove: true));
 
-        await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ServiceBoundTo(fixture, "repo")
-            .PreviewRemoveCentralPackageVersionAsync(fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None));
+        var preview = await ServiceBoundTo(fixture, "repo").PreviewRemoveCentralPackageVersionAsync(
+            fixture.Id, new RemoveCentralPackageVersionDto("Some.Package"), CancellationToken.None);
+
+        Assert.AreEqual(string.Empty, preview.PreviewToken);
+        Assert.AreEqual(0, preview.Changes.Count);
+        StringAssert.Contains(preview.GuidanceMessage ?? string.Empty, "outside the configured roots");
     }
 
     // CPM comes from inside the root; the evaluated props file above it declares the id or imports the declaration.
@@ -505,6 +678,7 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
     private sealed class CpmTree : IAsyncDisposable
     {
         private readonly string _root;
+        private string? _link;
 
         private CpmTree(string root, string id)
         {
@@ -517,7 +691,16 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         public static Task<CpmTree> CreateAsync(params (string Path, string Content)[] files) =>
             CreateAsync(loadedFile: null, files);
 
-        public static async Task<CpmTree> CreateAsync(string? loadedFile, (string Path, string Content)[] files)
+        public static Task<CpmTree> CreateAsync(string? loadedFile, (string Path, string Content)[] files) =>
+            CreateAsync(loadedFile, files, link: null);
+
+        /// <summary>As <see cref="CreateAsync(string?, ValueTuple{string, string}[])"/>, with one symbolic link created before the load.</summary>
+        public static Task<CpmTree> CreateLinkedAsync(
+            string loadedFile, (string Path, string Content)[] files, (string Link, string Target) link) =>
+            CreateAsync(loadedFile, files, link);
+
+        private static async Task<CpmTree> CreateAsync(
+            string? loadedFile, (string Path, string Content)[] files, (string Link, string Target)? link)
         {
             var root = Path.Combine(TestTempRoot.Current, "cpm-mutation-" + Guid.NewGuid().ToString("N"));
             var projects = new List<string>();
@@ -535,9 +718,37 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
 
             var solution = Path.Combine(root, "Cpm.slnx");
             File.WriteAllText(solution, $"<Solution>\n{string.Join('\n', projects)}\n</Solution>\n");
+            var linkPath = link is { } entry ? CreateLink(root, entry.Link, entry.Target) : null;
             var loaded = await WorkspaceManager.LoadAsync(
                 loadedFile is null ? solution : Path.Combine(root, loadedFile), CancellationToken.None);
-            return new CpmTree(root, loaded.WorkspaceId);
+            return new CpmTree(root, loaded.WorkspaceId) { _link = linkPath };
+        }
+
+        private static string CreateLink(string root, string link, string target)
+        {
+            var linkPath = Path.Combine(root, link);
+            var targetPath = Path.Combine(root, target);
+            if (OperatingSystem.IsWindows() && Directory.Exists(targetPath))
+            {
+                WindowsDirectoryJunction.Create(linkPath, targetPath);
+                return linkPath;
+            }
+
+            try
+            {
+                if (Directory.Exists(targetPath))
+                    Directory.CreateSymbolicLink(linkPath, targetPath);
+                else
+                    File.CreateSymbolicLink(linkPath, targetPath);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+                Assert.Inconclusive(
+                    "Creating a symbolic link requires SeCreateSymbolicLinkPrivilege or Developer Mode on Windows: " + ex.Message);
+            }
+
+            return linkPath;
         }
 
         public string FullPath(string relative) => Path.Combine(_root, relative);
@@ -550,6 +761,11 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         public ValueTask DisposeAsync()
         {
             WorkspaceManager.Close(Id);
+            // A link goes first so the recursive delete never walks through it.
+            if (Directory.Exists(_link))
+                Directory.Delete(_link);
+            else if (_link is not null)
+                File.Delete(_link);
             TestFixtureFileSystem.DeleteDirectoryIfExists(_root);
             return ValueTask.CompletedTask;
         }
