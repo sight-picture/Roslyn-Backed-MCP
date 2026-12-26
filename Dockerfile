@@ -13,7 +13,7 @@ COPY analyzers/ analyzers/
 RUN dotnet publish src/RoslynMcp.Host.Stdio/RoslynMcp.Host.Stdio.csproj -c Release -o /app
 
 # --- Runtime stage ---
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS runtime
 
 # The full SDK is required at runtime because MSBuildWorkspace uses MSBuild for project evaluation.
 # A smaller runtime-only image cannot load .sln/.csproj files.

@@ -7,7 +7,7 @@ namespace RoslynMcp.Core.Services;
 /// <c>IPreviewStore.InvalidateOnVersionBump</c>. The structural distinction from
 /// <see cref="System.Collections.Generic.KeyNotFoundException"/> is the
 /// <c>PreviewTokenStale</c> error category surfaced by
-/// <c>RoslynMcp.Host.Stdio.Tools.ToolErrorHandler</c>: callers can branch on the
+/// the host <c>ToolErrorHandler</c>: callers can branch on the
 /// envelope category to recover (re-issue the paired <c>*_preview</c> call against
 /// the post-reload workspace) instead of guessing whether they mis-spelled the
 /// <c>workspaceId</c> or the symbol itself is gone.

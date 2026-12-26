@@ -4,7 +4,7 @@ namespace RoslynMcp.Core.Models;
 /// Represents a semantic search match.
 /// </summary>
 /// <param name="SymbolName">Short symbol name (e.g. <c>"JobProcessor"</c>).</param>
-/// <param name="SymbolKind">The Roslyn <see cref="Microsoft.CodeAnalysis.SymbolKind"/> name (e.g. <c>"NamedType"</c>, <c>"Method"</c>).</param>
+/// <param name="SymbolKind">The Roslyn <c>SymbolKind</c> name (e.g. <c>"NamedType"</c>, <c>"Method"</c>).</param>
 /// <param name="FilePath">Absolute path to the source file containing the declaration.</param>
 /// <param name="Line">1-based line number of the declaration.</param>
 /// <param name="Signature">Fully qualified display string of the symbol.</param>

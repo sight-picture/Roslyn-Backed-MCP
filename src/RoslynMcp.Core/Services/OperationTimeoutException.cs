@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace RoslynMcp.Core.Services;
 
 /// <summary>Identifies an owned timeout source without carrying caller input.</summary>
@@ -25,8 +27,8 @@ public sealed class OperationTimeoutException : TimeoutException
         Exception innerException)
         : base("The operation timed out.", innerException)
     {
-        if (configuredDuration <= TimeSpan.Zero) throw new PublicArgumentOutOfRangeException("The configured timeout must be positive.", nameof(configuredDuration));
-        if (elapsedDuration < TimeSpan.Zero) throw new PublicArgumentOutOfRangeException("The elapsed duration cannot be negative.", nameof(elapsedDuration));
+        if (configuredDuration <= TimeSpan.Zero) throw InvalidOperationErrors.Internal("The configured timeout must be positive.");
+        if (elapsedDuration < TimeSpan.Zero) throw InvalidOperationErrors.Internal("The elapsed duration cannot be negative.");
 
         Timer = timer;
         EnvironmentKnob = timer switch
@@ -36,7 +38,7 @@ public sealed class OperationTimeoutException : TimeoutException
             OperationTimeoutTimer.Test => "ROSLYNMCP_TEST_TIMEOUT_SECONDS",
             OperationTimeoutTimer.VulnerabilityScan => "ROSLYNMCP_VULN_SCAN_TIMEOUT_SECONDS",
             OperationTimeoutTimer.ForkRestore => "ROSLYNMCP_FORK_RESTORE_TIMEOUT_MINUTES",
-            _ => throw new PublicArgumentOutOfRangeException("The timeout timer is unknown.", nameof(timer)),
+            _ => throw new UnreachableException($"Unknown timeout timer: {timer}."),
         };
         ConfiguredDuration = configuredDuration;
         ElapsedDuration = elapsedDuration;

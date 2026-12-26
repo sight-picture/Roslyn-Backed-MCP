@@ -27,7 +27,7 @@ public interface ISemanticGrepService
     /// </param>
     /// <param name="projectFilter">
     /// Optional case-sensitive project name filter. When supplied, only documents owned by
-    /// projects whose <see cref="Microsoft.CodeAnalysis.Project.Name"/> matches are walked.
+    /// projects whose Roslyn <c>Project.Name</c> matches are walked.
     /// </param>
     /// <param name="limit">
     /// Hard cap on the number of returned hits (default 500). The token walk stops as soon

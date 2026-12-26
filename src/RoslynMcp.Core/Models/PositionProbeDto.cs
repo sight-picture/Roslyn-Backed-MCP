@@ -18,7 +18,7 @@ namespace RoslynMcp.Core.Models;
 /// token's own classification regardless of surrounding trivia.
 /// </param>
 /// <param name="SyntaxKind">
-/// Raw Roslyn <see cref="Microsoft.CodeAnalysis.CSharp.SyntaxKind"/> name for the underlying token or
+/// Raw Roslyn <c>SyntaxKind</c> name for the underlying token or
 /// trivia node (e.g. <c>IdentifierToken</c>, <c>WhitespaceTrivia</c>, <c>EndOfLineTrivia</c>). Useful
 /// for fixture authors who need to assert on the exact lexical shape the compiler sees.
 /// </param>
@@ -28,7 +28,7 @@ namespace RoslynMcp.Core.Models;
 /// </param>
 /// <param name="ContainingSymbol">
 /// Fully-qualified display name of the nearest enclosing member, type, or local function — the same
-/// resolution <see cref="ISymbolNavigationService.GetEnclosingSymbolAsync"/> returns. <see langword="null"/>
+/// resolution <c>ISymbolNavigationService.GetEnclosingSymbolAsync</c> returns. <see langword="null"/>
 /// only when the position is outside any declaration (e.g. top-level-statement host files with only
 /// file-scoped usings).
 /// </param>
@@ -38,8 +38,8 @@ namespace RoslynMcp.Core.Models;
 /// </param>
 /// <param name="LeadingTriviaBefore">
 /// <see langword="true"/> when the caret sits inside the leading trivia of the token returned by
-/// <see cref="Microsoft.CodeAnalysis.SyntaxNode.FindToken"/> — i.e. the caret is positioned BEFORE
-/// the token's <see cref="Microsoft.CodeAnalysis.SyntaxToken.SpanStart"/> but inside its full span
+/// <c>SyntaxNode.FindToken</c> — i.e. the caret is positioned BEFORE
+/// the token's <c>SyntaxToken.SpanStart</c> but inside its full span
 /// (leading whitespace, comments, and blank lines attached to the NEXT token). When the caret
 /// instead lands in trailing trivia (whitespace / end-of-line attached to the PREVIOUS token per
 /// Roslyn's trivia-attachment rules) <paramref name="TokenKind"/> still reports Whitespace /

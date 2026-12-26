@@ -55,7 +55,6 @@ The SDK floor follows the Roslyn API family: the repository's release analyzer i
 | `MSTest.TestFramework` | `4.5.3` | `Directory.Packages.props` | MSTest family; move with adapter including majors |
 | `coverlet.collector` | `10.1.1` | `Directory.Packages.props` | Coverage-only |
 | `Microsoft.CodeAnalysis.CSharp.Analyzer.Testing.MSTest` | `1.1.2` | `Directory.Packages.props` | Analyzer test harness; review Roslyn ABI |
-| `NuGet.Frameworks` | `6.3.4` | `Directory.Packages.props` | Direct test pin required by MSBuildLocator asset policy |
 | `Microsoft.CodeAnalysis.BannedApiAnalyzers` | `5.6.0` | `Directory.Packages.props` | Independently versioned analyzer |
 | `Nito.AsyncEx` | `5.1.2` | `Directory.Packages.props` | Independent |
 | `Microsoft.SourceLink.GitHub` | `11.0.101` | `Directory.Packages.props` | Routine SDK-wave servicing |

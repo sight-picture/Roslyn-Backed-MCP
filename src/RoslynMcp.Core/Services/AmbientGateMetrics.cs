@@ -91,7 +91,7 @@ public sealed class GateMetricsBuilder
     /// workspace-reloaded-during-call-conflates-notfound: set to <see langword="true"/> when
     /// the gate retried after an auto-reload and the second attempt also failed with a
     /// "Document not found" error. This confirms the failure is a genuine bad path, not a
-    /// transient stale-snapshot race. <see cref="RoslynMcp.Host.Stdio.Tools.ToolErrorHandler"/>
+    /// transient stale-snapshot race. The host <c>ToolErrorHandler</c>
     /// checks this flag before emitting <c>WorkspaceReloadedDuringCall</c> so that a bad-path
     /// error concurrent with an auto-reload returns <c>category=NotFound</c> (the true cause)
     /// instead of the misleading implementation-detail category.

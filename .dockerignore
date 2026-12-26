@@ -13,3 +13,8 @@
 **/TestResults
 **/test-results
 **/node_modules
+tests
+samples
+docs
+ai_docs
+skills

@@ -30,7 +30,7 @@ public interface IExtractMethodService
     /// expression's containing type.</param>
     /// <remarks>
     /// Guards: (a) refuses when the example span does not resolve to a single
-    /// <see cref="Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax" />, (b) refuses when
+    /// <c>ExpressionSyntax</c>, (b) refuses when
     /// any candidate site references a variable whose semantic type differs from the
     /// corresponding variable at the example site, (c) refuses when <paramref name="allowCrossFile"/>
     /// is false and a hit resides in a different containing type, (d) refuses an occurrence that

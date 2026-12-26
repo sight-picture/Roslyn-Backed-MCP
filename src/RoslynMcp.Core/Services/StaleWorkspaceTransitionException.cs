@@ -16,7 +16,7 @@ namespace RoslynMcp.Core.Services;
 ///
 /// <para>
 /// The remediation: every <c>WorkspaceManager</c> state-read method that observes the
-/// session in a transition window (<see cref="WorkspaceManager.LoadIntoSessionAsync"/>
+/// session in a transition window (<c>WorkspaceManager.LoadIntoSessionAsync</c>
 /// actively running, or just-failed with <c>Workspace == null</c>) must throw this
 /// exception instead of propagating a generic <see cref="System.InvalidOperationException"/>
 /// or raw Roslyn/MSBuild exception. The host's <c>ToolErrorHandler</c> recognizes this

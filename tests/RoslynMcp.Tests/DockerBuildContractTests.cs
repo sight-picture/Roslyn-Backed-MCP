@@ -12,19 +12,23 @@ public sealed class DockerBuildContractTests
     public void BuildStageSdkMatchesGlobalJson()
     {
         var root = TestFixtureFileSystem.FindRepositoryRoot();
-        using var globalJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "global.json")));
-        var sdkVersion = Version.Parse(globalJson.RootElement.GetProperty("sdk").GetProperty("version").GetString()!);
-        var image = ReadBuildStage(root)[0][1];
-
-        Assert.AreEqual($"mcr.microsoft.com/dotnet/sdk:{sdkVersion.Major}.{sdkVersion.Minor}", image,
+        Assert.AreEqual(RequiredSdkImage(root), ReadNamedStage(root, "build")[0][1],
             "The Docker build stage must use the SDK release band required by global.json.");
+    }
+
+    [TestMethod]
+    public void RuntimeStageSdkMatchesGlobalJson()
+    {
+        var root = TestFixtureFileSystem.FindRepositoryRoot();
+        Assert.AreEqual(RequiredSdkImage(root), ReadNamedStage(root, "runtime")[0][1],
+            "The Docker runtime stage must use the SDK release band required by global.json.");
     }
 
     [TestMethod]
     public void BuildStagePublishesOnlyTheHostWithRestoreEnabled()
     {
         var root = TestFixtureFileSystem.FindRepositoryRoot();
-        var stage = ReadBuildStage(root);
+        var stage = ReadNamedStage(root, "build");
         var sdkCommands = stage.Where(IsDotnetCommand).ToArray();
         Assert.HasCount(1, sdkCommands, "Publish must restore and build the host graph without separate solution commands.");
 
@@ -40,7 +44,7 @@ public sealed class DockerBuildContractTests
     public void BuildStageCopiesHostGraphInputsBeforePublish()
     {
         var root = TestFixtureFileSystem.FindRepositoryRoot();
-        var stage = ReadBuildStage(root);
+        var stage = ReadNamedStage(root, "build");
         Assert.IsTrue(stage.Any(IsPublish), "The build stage must contain a direct dotnet publish command.");
 
         var copiedFiles = new HashSet<string>(StringComparer.Ordinal);
@@ -121,16 +125,24 @@ public sealed class DockerBuildContractTests
         return relative;
     }
 
-    private static string[][] ReadBuildStage(string root)
+    private static string RequiredSdkImage(string root)
+    {
+        using var globalJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "global.json")));
+        var sdkVersion = Version.Parse(globalJson.RootElement.GetProperty("sdk").GetProperty("version").GetString()!);
+        return $"mcr.microsoft.com/dotnet/sdk:{sdkVersion.Major}.{sdkVersion.Minor}";
+    }
+
+    private static string[][] ReadNamedStage(string root, string stageName)
     {
         var instructions = File.ReadLines(Path.Combine(root, "Dockerfile"))
             .Select(line => line.Trim())
             .Where(line => line.Length > 0 && !line.StartsWith('#'))
             .Select(line => line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
             .ToArray();
-        Assert.IsTrue(instructions[0] is ["FROM", _, "AS", "build"],
-            "Expected the Dockerfile to start with a named build stage.");
-        return instructions.Take(1).Concat(instructions.Skip(1).TakeWhile(line => line[0] != "FROM")).ToArray();
+        var start = Array.FindIndex(instructions, line => line is ["FROM", _, "AS", var name] && name == stageName);
+        Assert.IsTrue(start >= 0, $"Expected a named {stageName} stage in the Dockerfile.");
+        return instructions.Skip(start).Take(1)
+            .Concat(instructions.Skip(start + 1).TakeWhile(line => line[0] != "FROM")).ToArray();
     }
 
     private static bool IsDotnetCommand(string[] line) => line is ["RUN", "dotnet", ..];

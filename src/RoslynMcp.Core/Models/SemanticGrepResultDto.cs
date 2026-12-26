@@ -7,7 +7,7 @@ namespace RoslynMcp.Core.Models;
 /// </summary>
 /// <remarks>
 /// semantic-grep-identifier-scoped-search: produced by <c>semantic_grep</c>. The token
-/// walk filters by <see cref="Microsoft.CodeAnalysis.SyntaxToken"/> kind so callers can
+/// walk filters by <c>SyntaxToken</c> kind so callers can
 /// avoid false-positive matches that plain text grep returns inside string literals or
 /// comments. <see cref="TokenKind"/> is one of <c>identifier</c>, <c>string</c>, or
 /// <c>comment</c>.

@@ -49,7 +49,7 @@ public sealed record SymbolLocator(
     /// <summary>
     /// Validates that at least one symbol identification strategy has been provided.
     /// </summary>
-    /// <exception cref="ArgumentException">Thrown when the locator does not contain a source location, handle, or metadata name.</exception>
+    /// <exception cref="PublicArgumentException">Thrown when the locator does not contain a source location, handle, or metadata name.</exception>
     public void Validate()
     {
         if (HasHandle || HasMetadataName || HasSourceLocation)

@@ -47,7 +47,7 @@ public interface IUnusedCodeAnalyzer
     /// the class of waste IDE0059 ("Unnecessary assignment of a value") covers when the
     /// diagnostic is at its default severity. Walks every method-like body (methods,
     /// constructors, accessors, local functions) and runs <c>SemanticModel.AnalyzeDataFlow</c>
-    /// once per body, collecting <see cref="Microsoft.CodeAnalysis.ILocalSymbol"/>s that
+    /// once per body, collecting local symbols that
     /// appear in <c>WrittenInside</c> but not in <c>ReadInside</c>. Conservative
     /// exclusions: discards (<c>_</c>), <c>foreach</c> iteration variables, <c>using</c> /
     /// <c>await using</c> resource locals, <c>catch (Exception ex)</c> exception locals,

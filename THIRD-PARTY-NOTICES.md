@@ -45,7 +45,6 @@ Roslyn-Backed MCP Server uses the following open-source packages. Versions come 
 | Microsoft.NET.Test.Sdk | 18.13.0 | MIT | https://github.com/microsoft/vstest |
 | MSTest.TestAdapter | 4.5.3 | MIT | https://github.com/microsoft/testfx |
 | MSTest.TestFramework | 4.5.3 | MIT | https://github.com/microsoft/testfx |
-| NuGet.Frameworks | 6.3.4 | Apache-2.0 | https://github.com/NuGet/NuGet.Client |
 
 ---
 
