@@ -32,8 +32,7 @@ public sealed class WorkspaceLoadLinkRefusalTests
         _sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             _repoRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     private static WorkspaceManager CreateManager() =>

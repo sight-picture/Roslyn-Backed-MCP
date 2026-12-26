@@ -37,8 +37,7 @@ public sealed class StructuredContentWireContractTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
         var sampleProject = Path.Combine(
             Path.GetDirectoryName(sampleSolution)!,
             "SampleLib",

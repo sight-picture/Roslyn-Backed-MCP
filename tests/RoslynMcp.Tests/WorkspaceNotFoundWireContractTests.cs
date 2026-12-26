@@ -92,8 +92,7 @@ public sealed class WorkspaceNotFoundWireContractTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
 
         await using var harness = await CreateHarnessAsync(protocolVersion: null);
         var load = await harness.Client.CallToolAsync(

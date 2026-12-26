@@ -236,11 +236,11 @@ public sealed class CsprojReserializationTests : TestBase
     [TestMethod]
     public async Task CreateFile_On_One_Project_Leaves_Other_Csprojs_Byte_Identical()
     {
-        // Multi-project SampleSolution has 4 csprojs (SampleApp, SampleLib, SampleLib.Generators,
-        // SampleLib.Tests). Before the fix, TryApplyChanges on an `AddDocument` to SampleLib would
-        // reserialize OTHER csprojs — adding BOM, flipping LF→CRLF, collapsing blank lines — even
-        // though those projects weren't touched. After the fix, only the target file is added and
-        // every csproj is byte-identical to its pre-apply state.
+        // Multi-project SampleSolution has 3 csprojs (SampleApp, SampleLib, SampleLib.Tests).
+        // Before the fix, TryApplyChanges on an `AddDocument` to SampleLib would reserialize OTHER
+        // csprojs — adding BOM, flipping LF→CRLF, collapsing blank lines — even though those
+        // projects weren't touched. After the fix, only the target file is added and every csproj
+        // is byte-identical to its pre-apply state.
         var copiedSolutionPath = CreateSampleSolutionCopy();
         var solutionDir = Path.GetDirectoryName(copiedSolutionPath)!;
         var workspaceId = await WorkspaceManager.LoadAsync(copiedSolutionPath, CancellationToken.None)

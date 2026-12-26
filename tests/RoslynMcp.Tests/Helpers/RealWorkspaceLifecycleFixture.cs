@@ -22,8 +22,7 @@ internal static class RealWorkspaceLifecycleFixture
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
         return LocalWorkspaceManagerFixture.RunAsync(
             () => CreateManager(previewStore),
             () => TestFixtureFileSystem.CreateSampleSolutionCopy(repositoryRoot, sampleSolution),

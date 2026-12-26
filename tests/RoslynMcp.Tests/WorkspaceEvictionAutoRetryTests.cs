@@ -51,8 +51,7 @@ public sealed class WorkspaceEvictionAutoRetryTests
         s_sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             s_repositoryRootPath,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     [TestMethod]

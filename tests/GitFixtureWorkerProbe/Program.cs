@@ -20,7 +20,7 @@ AssemblyLoadContext.Default.Resolving += (_, name) =>
 };
 var runner = Assembly.LoadFrom(assemblyPath).GetType("RoslynMcp.Tests.Support.GitFixtureRunner", throwOnError: true)!;
 var method = runner.GetMethod("RunGitCaptureAsync", BindingFlags.Public | BindingFlags.Static)
-    ?? runner.GetMethod("RunGitCapture", BindingFlags.Public | BindingFlags.Static)!;
+    ?? throw new MissingMethodException(runner.FullName, "RunGitCaptureAsync");
 var entered = Path.Combine(root, "entered");
 var release = Path.Combine(root, "release");
 var trace = Path.Combine(root, "git-trace.jsonl");
@@ -36,7 +36,7 @@ try
     task = Task.Run(async () =>
     {
         var result = method.Invoke(null, [root, new[] { "-c", "alias.probe=" + alias, "probe" }]);
-        return result is Task<string> asynchronous ? await asynchronous : (string)result!;
+        return await (Task<string>)result!;
     });
     var startup = Stopwatch.StartNew();
     while (!File.Exists(entered) && startup.Elapsed < TimeSpan.FromSeconds(10))

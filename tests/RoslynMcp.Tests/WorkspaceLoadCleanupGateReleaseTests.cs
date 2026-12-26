@@ -29,8 +29,7 @@ public sealed class WorkspaceLoadCleanupGateReleaseTests
         _sampleSolutionPath = TestFixtureFileSystem.FindFixturePath(
             repoRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
     }
 
     private static WorkspaceManager CreateManager(

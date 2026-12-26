@@ -27,7 +27,7 @@ public sealed class WorkspaceForkSourceSessionTests
     {
         var repository = TestFixtureFileSystem.FindRepositoryRoot();
         var sample = TestFixtureFileSystem.FindFixturePath(repository,
-            "SampleSolution", "SampleSolution.slnx", "SampleSolution.sln");
+            "SampleSolution", "SampleSolution.slnx");
         var sourcePath = TestFixtureFileSystem.CreateSampleSolutionCopy(repository, sample);
         string? otherPath = null;
         var runner = new PausedRestoreRunner();

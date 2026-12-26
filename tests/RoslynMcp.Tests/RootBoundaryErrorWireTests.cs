@@ -156,8 +156,7 @@ public sealed class RootBoundaryErrorWireTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
         var (configuredRoot, configuredSolution) = TestFixtureFileSystem.CreateSampleLibrarySolutionCopy(repositoryRoot, sampleSolution);
         var otherWindowRoot = Path.Combine(TestTempRoot.Current, "rmcp-cursor-other-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(otherWindowRoot);

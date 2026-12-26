@@ -214,8 +214,7 @@ public sealed class ServerDiscoveryWireTests
         var sampleSolution = TestFixtureFileSystem.FindFixturePath(
             repositoryRoot,
             "SampleSolution",
-            "SampleSolution.slnx",
-            "SampleSolution.sln");
+            "SampleSolution.slnx");
         var dogFile = Path.Combine(Path.GetDirectoryName(sampleSolution)!, "SampleLib", "Dog.cs");
         await using var harness = await CreateAliasRemovalHarnessAsync(repositoryRoot);
 
