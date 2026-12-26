@@ -15,7 +15,7 @@ namespace RoslynMcp.Core.Services;
 ///   </item>
 ///   <item>
 ///     <description><c>sdkVersion</c> — typically
-///     <see cref="System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription"/>.
+///     <c>RuntimeInformation.FrameworkDescription</c>.
 ///     A new SDK install invalidates the cache automatically; reflects the path-style
 ///     mismatch invariant required by the workspace-cache-store-infrastructure plan.</description>
 ///   </item>
@@ -28,7 +28,7 @@ namespace RoslynMcp.Core.Services;
 ///
 /// <para>
 /// This is internal infrastructure: not exposed as an MCP tool. The live fast path
-/// is produced and consumed by <see cref="Roslyn.Services.WorkspaceManager"/>, with
+/// is produced and consumed by <c>WorkspaceManager</c>, with
 /// this service owning the contract and on-disk persistence boundary.
 /// </para>
 ///
@@ -99,7 +99,7 @@ public interface IWorkspaceCacheStore
 /// </param>
 /// <param name="SdkVersion">
 /// Identifier of the running runtime/SDK that produced the cached graph. Use
-/// <see cref="System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription"/>
+/// <c>RuntimeInformation.FrameworkDescription</c>
 /// or equivalent — anything stable across same-SDK invocations.
 /// </param>
 /// <param name="MsbuildGraphHash">
@@ -127,7 +127,7 @@ public sealed record WorkspaceCacheKey(string SolutionHash, string SdkVersion, s
 /// cache-key triple.
 /// </param>
 /// <remarks>
-/// What is NOT cached: <see cref="Microsoft.CodeAnalysis.Compilation"/> snapshots,
+/// What is NOT cached: Roslyn <c>Compilation</c> snapshots,
 /// analyzer state, semantic models. Those rebuild on demand from sources after the
 /// workspace seeds itself with the cached graph.
 /// </remarks>

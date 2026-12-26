@@ -42,7 +42,6 @@ $attributions = @{
     'MSTest.TestFramework' = @{ Category = 'Test Dependencies'; License = 'MIT'; Project = 'https://github.com/microsoft/testfx' }
     'coverlet.collector' = @{ Category = 'Test Dependencies'; License = 'MIT'; Project = 'https://github.com/coverlet-coverage/coverlet' }
     'Microsoft.CodeAnalysis.CSharp.Analyzer.Testing.MSTest' = @{ Category = 'Test Dependencies'; License = 'MIT'; Project = 'https://github.com/dotnet/roslyn-sdk' }
-    'NuGet.Frameworks' = @{ Category = 'Test Dependencies'; License = 'Apache-2.0'; Project = 'https://github.com/NuGet/NuGet.Client' }
 }
 $script:noticeAssetRecords = $null
 

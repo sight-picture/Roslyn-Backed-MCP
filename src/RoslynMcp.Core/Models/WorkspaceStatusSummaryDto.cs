@@ -73,7 +73,7 @@ public sealed record WorkspaceStatusSummaryDto(
             else if (string.Equals(diagnostic.Severity, "Warning", StringComparison.OrdinalIgnoreCase))
             {
                 warnings++;
-                if (string.Equals(diagnostic.Id, "WORKSPACE_UNRESOLVED_ANALYZER", StringComparison.OrdinalIgnoreCase))
+                if (WorkspaceDiagnosticClassifier.IsBuildRequired(diagnostic))
                 {
                     unresolvedAnalyzerWarnings++;
                 }

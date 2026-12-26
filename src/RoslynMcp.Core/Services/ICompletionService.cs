@@ -25,7 +25,7 @@ public interface ICompletionService
     /// <param name="triggerCharacter">
     /// Optional trigger character (e.g. <c>'.'</c>) signalling that completion was invoked by typing a
     /// character at the cursor position. When non-null, the value is passed to Roslyn as a
-    /// <see cref="Microsoft.CodeAnalysis.Completion.CompletionTrigger"/> insertion trigger so that
+    /// <c>CompletionTrigger</c> insertion trigger so that
     /// member-access positions return instance-member candidates (locals, parameters, methods,
     /// properties) in addition to the global accessible-type set. When <see langword="null"/>,
     /// completions are requested with the default trigger and Roslyn returns the position's
