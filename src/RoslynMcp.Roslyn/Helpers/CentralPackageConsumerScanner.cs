@@ -39,17 +39,19 @@ internal static class CentralPackageConsumerScanner
     /// <summary>
     /// Returns the full paths (sorted) of files under the directory of <paramref name="anchorFilePath"/>
     /// that contain a <c>PackageReference</c> whose <c>Include</c> equals <paramref name="packageId"/>
-    /// (case-insensitive), excluding <paramref name="excludedFilePaths"/>.
+    /// (case-insensitive), excluding <paramref name="excludedFilePaths"/>. A file or directory link is
+    /// followed only when <paramref name="mayFollow"/> accepts it; <c>SkippedLinks</c> reports a refusal.
     /// </summary>
-    public static IReadOnlyList<string> FindConsumers(
+    public static async Task<(IReadOnlyList<string> Consumers, bool SkippedLinks)> FindConsumersAsync(
         string anchorFilePath,
         string packageId,
+        Func<string, Task<bool>> mayFollow,
         IEnumerable<string?>? excludedFilePaths = null)
     {
         var root = Path.GetDirectoryName(Path.GetFullPath(anchorFilePath));
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
         {
-            return [];
+            return ([], false);
         }
 
         var excluded = new HashSet<string>(FileSystemPath.Comparer);
@@ -62,20 +64,20 @@ internal static class CentralPackageConsumerScanner
         }
 
         var consumers = new List<string>();
-        foreach (var file in EnumerateCandidateFiles(root))
+        var skippedLinks = false;
+
+        async Task<bool> MayEnterAsync(string path)
         {
-            if (!excluded.Contains(file) && ReferencesPackage(file, packageId))
+            if (!File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
+                await mayFollow(path).ConfigureAwait(false))
             {
-                consumers.Add(file);
+                return true;
             }
+
+            skippedLinks = true;
+            return false;
         }
 
-        consumers.Sort(FileSystemPath.Comparer);
-        return consumers;
-    }
-
-    private static IEnumerable<string> EnumerateCandidateFiles(string root)
-    {
         var options = new EnumerationOptions { IgnoreInaccessible = true };
         var pending = new Stack<string>();
         pending.Push(root);
@@ -84,20 +86,26 @@ internal static class CentralPackageConsumerScanner
             var directory = pending.Pop();
             foreach (var file in Directory.EnumerateFiles(directory, "*", options))
             {
-                if (ScannedExtensions.Contains(Path.GetExtension(file)))
+                var fullPath = Path.GetFullPath(file);
+                if (ScannedExtensions.Contains(Path.GetExtension(file)) && !excluded.Contains(fullPath) &&
+                    await MayEnterAsync(fullPath).ConfigureAwait(false) && ReferencesPackage(fullPath, packageId))
                 {
-                    yield return Path.GetFullPath(file);
+                    consumers.Add(fullPath);
                 }
             }
 
             foreach (var child in Directory.EnumerateDirectories(directory, "*", options))
             {
-                if (!SkippedDirectoryNames.Contains(Path.GetFileName(child)))
+                if (!SkippedDirectoryNames.Contains(Path.GetFileName(child)) &&
+                    await MayEnterAsync(child).ConfigureAwait(false))
                 {
                     pending.Push(child);
                 }
             }
         }
+
+        consumers.Sort(FileSystemPath.Comparer);
+        return (consumers, skippedLinks);
     }
 
     private static bool ReferencesPackage(string filePath, string packageId)

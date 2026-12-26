@@ -30,7 +30,8 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
     {
         var status = await _workspace.GetStatusAsync(workspaceId, ct).ConfigureAwait(false);
         var workspaceVersion = _workspace.GetCurrentVersion(workspaceId);
-        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(status.LoadedPath);
+        var (nearest, skippedNearest) = await CentralPackagePolicy.FindNearestAsync(
+            _validatePath, workspaceId, status.LoadedPath, ct).ConfigureAwait(false);
         var nearestIsCentral = nearest is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest);
         var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
         var warnings = new List<string>();
@@ -59,8 +60,19 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                 var evaluations = policy.Projects
                     .Where(evaluation => FileSystemPath.Comparer.Equals(evaluation.ProjectFilePath, filePath))
                     .ToArray();
-                var isCentral = evaluations.Any(evaluation => evaluation.IsCentral) ||
-                    ((evaluations.Length == 0 || policy.UnevaluatedPaths.Contains(filePath, FileSystemPath.Comparer)) && nearestIsCentral);
+                var isCentral = evaluations.Any(evaluation => evaluation.IsCentral);
+                if (!isCentral && (evaluations.Length == 0 || policy.UnevaluatedPaths.Contains(filePath, FileSystemPath.Comparer)))
+                {
+                    // Only the authored nearest file could answer for this project.
+                    if (skippedNearest is not null)
+                    {
+                        throw new PublicInvalidOperationException(
+                            $"{CentralPackagePolicy.NotRead(skippedNearest)} Whether every referencing project manages " +
+                            "package versions centrally could not be determined. Edit the package references directly.");
+                    }
+
+                    isCentral = nearestIsCentral;
+                }
 
                 var editCount = edits.Count;
                 await BuildPackageReferenceEditAsync(
@@ -193,7 +205,6 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         CancellationToken ct)
     {
         var loadedPath = status.LoadedPath!;
-        var exemptFile = CentralPackagePolicy.SelfEnabledFile(nearest);
         var targets = policy.Projects
             .Where(evaluation => evaluation.IsCentral && editedProjects.Contains(evaluation.ProjectFilePath))
             .ToArray();
@@ -220,9 +231,11 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         var oldDeclaringFile = oldOwners.Count == 1 ? oldOwners[0] : basePath;
         var removable = oldOwners.Count == 0 ||
             (oldOwners.Count == 1 && await IsEditableAsync(oldOwners[0], oldPackageId).ConfigureAwait(false));
-        if (oldOwners.Count == 0 && basePath is not null && !await MayOpenAsync(basePath).ConfigureAwait(false))
+        if (oldOwners.Count == 0 && basePath is not null &&
+            await _validatePath.TryResolveAllowedAsync(workspaceId, basePath, ct).ConfigureAwait(false) is null)
         {
             oldDeclaringFile = null;
+            warnings.Add($"Kept central PackageVersion '{oldPackageId}': {CentralPackagePolicy.NotRead(basePath)}");
         }
 
         if (!removable)
@@ -237,35 +250,27 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             // were not rewritten, so they still reference oldPackageId and rely on its central
             // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
             // restore with NU1010) and tell the operator which files still need migrating.
-            var candidates = new[] { loadedPath, basePath, oldDeclaringFile }.OfType<string>().ToArray();
-            var openable = new List<string>();
-            foreach (var candidate in candidates)
+            var scan = await CentralPackagePolicy.ScanConsumersAsync(
+                _validatePath, workspaceId, oldPackageId,
+                new[] { loadedPath, basePath, oldDeclaringFile }.OfType<string>().ToArray(),
+                status.Projects.Select(project => project.FilePath), ct).ConfigureAwait(false);
+            if (scan.SkippedLinks)
             {
-                if (await MayOpenAsync(candidate).ConfigureAwait(false))
-                {
-                    openable.Add(candidate);
-                }
+                warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
             }
 
-            var anchors = CentralPackagePolicy.ScanAnchors([.. openable]);
-            var consumers = anchors
-                .SelectMany(anchor => CentralPackageConsumerScanner.FindConsumers(
-                    anchor, oldPackageId, status.Projects.Select(project => project.FilePath)))
-                .Distinct(FileSystemPath.Comparer)
-                .Order(FileSystemPath.Comparer)
-                .ToArray();
-            if (consumers.Length > 0)
+            if (scan.Consumers.Count > 0)
             {
                 warnings.Add(
                     $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}' because it is still referenced by " +
-                    $"file(s) outside the loaded workspace: {string.Join(", ", consumers)}. " +
+                    $"file(s) outside the loaded workspace: {string.Join(", ", scan.Consumers)}. " +
                     "Migrate those files, then remove the old central version.");
             }
-            else if (openable.Count < candidates.Length || !policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
+            else if (!scan.Complete || scan.SkippedLinks || !policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
             {
-                warnings.Add(
-                    $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': consumers were searched only under " +
-                    $"{string.Join(", ", anchors.Select(Path.GetDirectoryName))}; projects elsewhere may still reference it.");
+                warnings.Add($"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': " + (scan.Anchors.Count == 0
+                    ? "consumers were not searched: no search directory is inside the configured roots."
+                    : $"consumers were searched only under {scan.SearchedDirectories}; projects elsewhere may still reference it."));
             }
             else
             {
@@ -328,8 +333,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                 throw UnsafeNewVersion();
             }
 
-            await CentralPackagePolicy.RequireMayOpenAsync(
-                _validatePath, workspaceId, addTarget, exemptFile, ct).ConfigureAwait(false);
+            await _validatePath(workspaceId, addTarget, ct).ConfigureAwait(false);
             // An inactive declaration already there would be rewritten without becoming visible.
             var targetDocument = await OpenAsync(addTarget).ConfigureAwait(false);
             return CentralPackagePolicy.LiteralDeclarations(targetDocument, newPackageId).Any()
@@ -343,11 +347,9 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             targets.All(target => CentralPackagePolicy.Owners([target], packageId).Count == 1) &&
             await IsEditableAsync(owners[0], packageId).ConfigureAwait(false);
 
-        Task<bool> IsEditableAsync(string owner, string packageId) =>
-            policy.IsEditableAsync(_validatePath, workspaceId, owner, packageId, loadedPath, exemptFile, ct);
-
-        Task<bool> MayOpenAsync(string file) =>
-            CentralPackagePolicy.MayOpenAsync(_validatePath, workspaceId, file, exemptFile, ct);
+        async Task<bool> IsEditableAsync(string owner, string packageId) =>
+            await policy.FindEditBlockerAsync(_validatePath, workspaceId, owner, packageId, loadedPath, ct)
+                .ConfigureAwait(false) is null;
 
         PublicInvalidOperationException UnsafeNewVersion() => new(
             $"Package '{newPackageId}' cannot be given central version '{newVersion}' safely: the projects being migrated " +

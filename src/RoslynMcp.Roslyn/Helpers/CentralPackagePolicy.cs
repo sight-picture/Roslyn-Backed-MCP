@@ -132,57 +132,42 @@ internal sealed class CentralPackagePolicy
             .ToArray();
 
     /// <summary>
-    /// <paramref name="nearest"/> when the raw file enables central package management itself, the one
-    /// case in which the tools work on it wherever it is; else <see langword="null"/>.
+    /// The nearest <c>Directory.Packages.props</c> above <paramref name="loadedPath"/>, split by the
+    /// configured-root check: <c>Readable</c> may be opened, <c>Skipped</c> must not be. Every raw read
+    /// of that file starts here. Both are the path as found, so they compare with evaluated paths.
     /// </summary>
-    public static string? SelfEnabledFile(string? nearest) =>
-        nearest is not null && MsBuildMetadataHelper.IsCentralPackageManagementEnabled(nearest) ? nearest : null;
-
-    /// <summary>
-    /// Whether the tools may open <paramref name="file"/>: it is <paramref name="exemptFile"/> (the
-    /// nearest <c>Directory.Packages.props</c> the raw read already covers), or the sanctioned-root check
-    /// allows it. Evaluation can name files anywhere on disk.
-    /// </summary>
-    public static async Task<bool> MayOpenAsync(
+    public static async Task<(string? Readable, string? Skipped)> FindNearestAsync(
         SanctionedPathValidator validatePath,
         string workspaceId,
-        string file,
-        string? exemptFile,
-        CancellationToken ct) =>
-        IsSameFile(file, exemptFile)
-        || await validatePath.TryResolveAllowedAsync(workspaceId, file, ct).ConfigureAwait(false) is not null;
-
-    /// <summary>As <see cref="MayOpenAsync"/> for a write destination: throws the root-boundary refusal.</summary>
-    public static async Task RequireMayOpenAsync(
-        SanctionedPathValidator validatePath,
-        string workspaceId,
-        string file,
-        string? exemptFile,
+        string? loadedPath,
         CancellationToken ct)
     {
-        if (!IsSameFile(file, exemptFile))
+        var nearest = MsBuildMetadataHelper.FindDirectoryPackagesProps(loadedPath);
+        if (nearest is null)
         {
-            await validatePath(workspaceId, file, ct).ConfigureAwait(false);
+            return (null, null);
         }
+
+        return await validatePath.TryResolveAllowedAsync(workspaceId, nearest, ct).ConfigureAwait(false) is not null
+            ? (nearest, null)
+            : (null, nearest);
     }
 
-    private static bool IsSameFile(string file, string? other) =>
-        other is not null && FileSystemPath.Comparer.Equals(Path.GetFullPath(file), Path.GetFullPath(other));
+    public static string NotRead(string path) => $"'{path}' is outside the configured roots and was not read.";
 
     /// <summary>
-    /// The one literal <c>PackageVersion</c> element for <paramref name="packageId"/> in an owner file
-    /// these tools may edit, or <see langword="false"/> when the declaration is unsupported. Editable is a
-    /// <c>.props</c>/<c>.targets</c> file the tools may open, outside the package folder, that declares the id exactly once with
-    /// a literal <c>Include</c> or <c>Update</c>, and that sits under the loaded or an evaluated props
-    /// directory, or is a directory-scoped file above an evaluated project.
+    /// Why these tools may not edit the declaration of <paramref name="packageId"/> in an owner file, or
+    /// <see langword="null"/> when they may. Editable is a <c>.props</c>/<c>.targets</c> file inside the
+    /// configured roots, outside the package folder, that declares the id exactly once with a literal
+    /// <c>Include</c> or <c>Update</c>, and that sits under the loaded or an evaluated props directory,
+    /// or is a directory-scoped file above an evaluated project.
     /// </summary>
-    public async Task<bool> IsEditableAsync(
+    public async Task<string?> FindEditBlockerAsync(
         SanctionedPathValidator validatePath,
         string workspaceId,
         string ownerPath,
         string packageId,
         string loadedPath,
-        string? exemptFile,
         CancellationToken ct)
     {
         var owner = Path.GetFullPath(ownerPath);
@@ -190,13 +175,18 @@ internal sealed class CentralPackagePolicy
         if (!extension.Equals(".props", StringComparison.OrdinalIgnoreCase) &&
             !extension.Equals(".targets", StringComparison.OrdinalIgnoreCase))
         {
-            return false;
+            return "it is not a .props or .targets file";
         }
 
         if (_projects.Any(project => !string.IsNullOrWhiteSpace(project.NuGetPackageRoot) &&
                 FileSystemPath.IsStrictDescendant(project.NuGetPackageRoot, owner)))
         {
-            return false;
+            return "it is inside the NuGet package folder";
+        }
+
+        if (await validatePath.TryResolveAllowedAsync(workspaceId, owner, ct).ConfigureAwait(false) is null)
+        {
+            return "it is outside the configured roots and was not read";
         }
 
         var roots = _projects
@@ -206,10 +196,22 @@ internal sealed class CentralPackagePolicy
             .Select(path => Path.GetDirectoryName(Path.GetFullPath(path))!);
         var scopesAProject = IsDirectoryScoped(owner) && _projects.Any(project =>
             FileSystemPath.IsStrictDescendant(Path.GetDirectoryName(owner)!, project.ProjectFilePath));
-        return (scopesAProject || roots.Any(root => FileSystemPath.IsStrictDescendant(root, owner)))
-            && await MayOpenAsync(validatePath, workspaceId, owner, exemptFile, ct).ConfigureAwait(false)
-            && File.Exists(owner)
-            && LiteralDeclarations(XmlFileLoader.Load(owner), packageId).Count() == 1;
+        if (!scopesAProject && !roots.Any(root => FileSystemPath.IsStrictDescendant(root, owner)))
+        {
+            return "it is outside the directories this tool edits";
+        }
+
+        if (!File.Exists(owner))
+        {
+            return "it does not exist";
+        }
+
+        return LiteralDeclarations(XmlFileLoader.Load(owner), packageId).Count() switch
+        {
+            1 => null,
+            0 => "it declares the id with a property or list value, not a literal Include or Update",
+            _ => "it declares the id more than once",
+        };
     }
 
     public static IEnumerable<XElement> LiteralDeclarations(XDocument document, string packageId) =>
@@ -241,12 +243,68 @@ internal sealed class CentralPackagePolicy
             || name.Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// What a consumer search covered. <c>Anchors</c> are the files whose directories were searched;
+    /// <c>Complete</c> is false when a candidate was rejected by the configured-root check, and
+    /// <c>SkippedLinks</c> when a link under a searched directory was.
+    /// </summary>
+    internal sealed record ConsumerScan(
+        IReadOnlyList<string> Consumers,
+        IReadOnlyList<string> Anchors,
+        bool Complete,
+        bool SkippedLinks)
+    {
+        public const string SkippedLinksWarning =
+            "Some files or directories reached while searching for consumers are outside the configured roots and were not read.";
+
+        public string SearchedDirectories => string.Join(", ", Anchors.Select(Path.GetDirectoryName));
+    }
+
+    /// <summary>
+    /// Searches for consumers of <paramref name="packageId"/> under the directories of
+    /// <paramref name="candidates"/>. A candidate is searched only when both the file and its directory
+    /// pass the configured-root check: a file link can resolve inside the roots from a directory outside.
+    /// </summary>
+    public static async Task<ConsumerScan> ScanConsumersAsync(
+        SanctionedPathValidator validatePath,
+        string workspaceId,
+        string packageId,
+        IReadOnlyList<string> candidates,
+        IEnumerable<string?> excludedFilePaths,
+        CancellationToken ct)
+    {
+        async Task<bool> MayOpenAsync(string path) =>
+            await validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is not null;
+
+        var openable = new List<string>();
+        foreach (var candidate in candidates.Select(Path.GetFullPath))
+        {
+            if (await MayOpenAsync(candidate).ConfigureAwait(false) &&
+                await MayOpenAsync(Path.GetDirectoryName(candidate)!).ConfigureAwait(false))
+            {
+                openable.Add(candidate);
+            }
+        }
+
+        // Filtered before this step, so a rejected outer directory cannot absorb the inner ones.
+        var anchors = OutermostByDirectory(openable);
+        var consumers = new SortedSet<string>(FileSystemPath.Comparer);
+        var skippedLinks = false;
+        foreach (var anchor in anchors)
+        {
+            var found = await CentralPackageConsumerScanner.FindConsumersAsync(
+                anchor, packageId, MayOpenAsync, excludedFilePaths).ConfigureAwait(false);
+            consumers.UnionWith(found.Consumers);
+            skippedLinks |= found.SkippedLinks;
+        }
+
+        return new ConsumerScan([.. consumers], anchors, openable.Count == candidates.Count, skippedLinks);
+    }
+
     /// <summary>Of <paramref name="anchorFiles"/>, one per directory that no other anchor's directory contains.</summary>
-    public static IReadOnlyList<string> ScanAnchors(params string?[] anchorFiles)
+    private static IReadOnlyList<string> OutermostByDirectory(IReadOnlyList<string> anchorFiles)
     {
         var anchors = anchorFiles
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.GetFullPath(path!))
             .DistinctBy(path => Path.GetDirectoryName(path)!, FileSystemPath.Comparer)
             .ToArray();
         return anchors

@@ -52,3 +52,4 @@ Numbering runs 0001 to 0054 with 46 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0052](0052-host-rolls-forward-to-newest-runtime.md) | The `net10.0` host rolls forward to the newest installed runtime; first MSBuild registration anchored at the workspace `global.json` | Accepted 2026-12-10 |
 | [0053](0053-out-of-root-inputs-skipped-with-warning.md) | A read input outside the configured roots is skipped with a warning in an existing field; generated write destinations are refused | Accepted 2026-12-15 |
 | [0054](0054-modelcontextprotocol-2-5-servicing.md) | ModelContextProtocol 2.4.1 to 2.5.0 servicing, 11.x dependency floors, malformed-input error code, ADR 0007 pair amendment | Accepted 2026-12-23 |
+| [0055](0055-central-package-reads-follow-configured-roots.md) | Central package reads and consumer searches follow the configured roots; a refused central version removal says why | Accepted 2026-12-25 |
