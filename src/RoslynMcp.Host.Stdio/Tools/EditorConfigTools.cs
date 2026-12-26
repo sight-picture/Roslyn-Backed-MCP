@@ -45,7 +45,7 @@ public static class EditorConfigTools
         [Description("EditorConfig key on one line (e.g. dotnet_diagnostic.CA1000.severity)")] string key,
         [Description("Single-line value without inline '#'/';' comments (e.g. warning, suggestion, silent, none; empty or 'unset' clears)")] string value,
         CancellationToken ct = default)
-        => ToolDispatch.PreviewWithWorkspaceIdAsync(
+        => ToolDispatch.WriteByWorkspaceIdAsync(
             gate,
             workspaceId,
             c => editorConfigService.SetOptionAsync(workspaceId, filePath, key, value, "set_editorconfig_option", c),

@@ -97,6 +97,15 @@ public class ParameterValidationTests
         => Assert.ThrowsExactly<PublicArgumentException>(
             () => ParameterValidation.ValidatePagination(0, 1001, "offset", "limit"));
 
+    [TestMethod]
+    public void ValidatePagination_ToolSpecificMax_RejectsAboveCap()
+        => Assert.ThrowsExactly<PublicArgumentException>(
+            () => ParameterValidation.ValidatePagination(0, 51, "offset", "limit", maxLimit: 50));
+
+    [TestMethod]
+    public void ValidatePagination_ToolSpecificMax_AcceptsCap()
+        => ParameterValidation.ValidatePagination(0, 50, "offset", "limit", maxLimit: 50);
+
     // ── ValidateBulkSize ──
 
     [TestMethod]

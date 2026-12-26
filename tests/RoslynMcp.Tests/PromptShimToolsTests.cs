@@ -206,6 +206,23 @@ public sealed class PromptShimToolsTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
+    public void BuildParameterValues_NumericString_BindsLikePromptsGet()
+    {
+        var method = typeof(PromptShimToolsTests).GetMethod(
+            nameof(NumericSentinelPrompt),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        using var services = new ServiceCollection().BuildServiceProvider();
+
+        var values = PromptShimTools.BuildParameterValues(
+            method,
+            services,
+            "{\"line\":\"19\"}",
+            CancellationToken.None);
+
+        Assert.AreEqual(19, values[0]);
+    }
+
+    [TestMethod]
     public void ResolvePromptMethod_RepeatedLookups_BuildReflectionIndexOnce()
     {
         var first = PromptShimTools.ResolvePromptMethod("dead_code_audit");
@@ -248,6 +265,10 @@ public sealed class PromptShimToolsTests : SharedWorkspaceTestBase
         IClassifierSentinelService service,
         string callerValue,
         CancellationToken ct)
+    {
+    }
+
+    private static void NumericSentinelPrompt(int line, CancellationToken ct)
     {
     }
 

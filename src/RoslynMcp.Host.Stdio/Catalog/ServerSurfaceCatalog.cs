@@ -15,6 +15,17 @@ public static partial class ServerSurfaceCatalog
 {
     public const string CatalogVersion = "2026.04";
 
+    private const string ProductShape = "local-first";
+    private const string SupportPolicy =
+        "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.";
+    private static readonly string[] ProductBoundaries =
+    [
+        "The production target is the local stdio server running on a developer workstation.",
+        "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
+        "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
+        "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
+    ];
+
     private const string V231ReleaseVersion = "2.3.1";
     private const string V231SourceCommit = "e147875";
     private const string PriorCatalogSnapshotResourceName = "RoslynMcp.Host.Stdio.Catalog.Snapshots.catalog-v2.3.1.json";
@@ -158,15 +169,9 @@ public static partial class ServerSurfaceCatalog
     {
         return new ServerCatalogDto(
             CatalogVersion,
-            ProductShape: "local-first",
-            SupportPolicy: "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.",
-            ProductBoundaries:
-            [
-                "The production target is the local stdio server running on a developer workstation.",
-                "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
-                "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
-                "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
-            ],
+            ProductShape,
+            SupportPolicy,
+            ProductBoundaries,
             Tools,
             Resources,
             Prompts,
@@ -208,15 +213,9 @@ public static partial class ServerSurfaceCatalog
 
         return new ServerCatalogSummaryDto(
             CatalogVersion,
-            ProductShape: "local-first",
-            SupportPolicy: "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.",
-            ProductBoundaries:
-            [
-                "The production target is the local stdio server running on a developer workstation.",
-                "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
-                "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
-                "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
-            ],
+            ProductShape,
+            SupportPolicy,
+            ProductBoundaries,
             ToolCount: selectedTools.Count,
             ToolsResourceTemplate: toolsResourceTemplate,
             Resources: selectedResources,

@@ -27,6 +27,7 @@ public static class SuggestionTools
         [Description("Maximum number of suggestions to return (default: 20)")] int limit = 20,
         CancellationToken ct = default)
     {
+        ParameterValidation.ValidatePagination(0, limit, "offset", nameof(limit));
         return ToolDispatch.ReadByWorkspaceIdAsync(
             gate,
             workspaceId,

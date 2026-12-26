@@ -39,9 +39,7 @@ public static class SymbolTools
         [Description("Default false (agent-first). When false, a query matching more than one symbol returns the full paginated candidate list to the calling agent. When true AND the client supports form elicitation, a >1-candidate result instead asks for a request-scoped operator choice and returns only the chosen symbol (with chosenViaElicitation:true); unsupported clients still receive the candidate list.")] bool allowElicitation = false,
         CancellationToken ct = default)
     {
-        if (limit < 1 || limit > 50)
-            throw new PublicArgumentException("Limit must be between 1 and 50.", nameof(limit));
-        ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit));
+        ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit), maxLimit: 50);
 
         if (offset > int.MaxValue - limit)
             throw new PublicArgumentException("offset + limit must not exceed Int32.MaxValue.", nameof(offset));

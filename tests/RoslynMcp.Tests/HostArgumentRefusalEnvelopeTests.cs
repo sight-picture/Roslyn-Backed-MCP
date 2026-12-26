@@ -67,10 +67,10 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
     [TestMethod]
     [DataRow("limit", 0, "greater than 0")]
     [DataRow("limit", -1, "greater than 0")]
-    [DataRow("offset", -1, "non-negative")]
+    [DataRow("offset", -1, "greater than or equal to 0")]
     [DataRow("failuresLimit", 0, "greater than 0")]
     [DataRow("failuresLimit", -1, "greater than 0")]
-    [DataRow("failuresOffset", -1, "non-negative")]
+    [DataRow("failuresOffset", -1, "greater than or equal to 0")]
     public async Task ValidationRefusal_PreservesParameterAndBounds(string parameter, int value, string correction)
     {
         var isRun = parameter.StartsWith("failures", StringComparison.Ordinal);
@@ -111,10 +111,10 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
 
         foreach (var (tool, parameter, value, correction) in new[]
         {
-            ("test_discover", "limit", 0, "limit must be greater than 0."),
-            ("test_discover", "offset", -1, "offset must be non-negative."),
-            ("test_run", "failuresLimit", 0, "failuresLimit must be greater than 0."),
-            ("test_run", "failuresOffset", -1, "failuresOffset must be non-negative."),
+            ("test_discover", "limit", 0, "Limit must be greater than 0."),
+            ("test_discover", "offset", -1, "Offset must be greater than or equal to 0."),
+            ("test_run", "failuresLimit", 0, "Limit must be greater than 0."),
+            ("test_run", "failuresOffset", -1, "Offset must be greater than or equal to 0."),
             ("impact_analysis", "declarationsLimit", 0, "declarationsLimit must be >= 1."),
             ("get_source_text", "maxChars", 0, "maxChars must be greater than 0 (got 0)."),
             ("get_source_text", "startLine", 0, "startLine must be >= 1 (got 0)."),
