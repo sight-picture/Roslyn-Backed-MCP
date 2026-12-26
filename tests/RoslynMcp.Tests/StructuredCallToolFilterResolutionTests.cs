@@ -13,13 +13,11 @@ namespace RoslynMcp.Tests;
 /// <see cref="StructuredWorkspaceResolver"/> pre-dispatch path that resolves an omitted/empty
 /// <c>workspaceId</c> on read-only, non-destructive tools before the SDK binder runs. Pins:
 /// <list type="bullet">
-///   <item><b>eligibility</b> — <see cref="ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor"/>
+///   <item><b>eligibility</b> — <see cref="ElicitationAllowlistPolicy.IsWorkspaceIdEligible"/>
 ///         fires for read-only workspace-scoped tools <i>regardless of the schema Required flag</i>,
 ///         which is the property that keeps the feature alive after a tool flips
-///         <c>workspaceId</c> to optional (the surface-flip initiative). Its sibling
-///         <see cref="ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor"/> is now also
-///         Required-independent; it differs only in covering the path prompt and
-///         recover-load-retry flow rather than the earlier auto-resolution path.</item>
+///         <c>workspaceId</c> to optional (the surface-flip initiative). The same predicate
+///         gates path-elicitation recovery after discovery cannot resolve a workspace.</item>
 ///   <item><b>classification</b> — omit + 1 loaded resolves to that workspace; omit + ≥2 loaded
 ///         fast-fails listing the candidates; omit + 0 loaded is left for on-demand discovery;
 ///         an explicit id passes through untouched.</item>
@@ -103,62 +101,45 @@ public sealed class StructuredCallToolFilterResolutionTests
     // ── eligibility (Required-independent) ──────────────────────────────────
 
     [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_RequiredReadOnlyTool_ReturnsTrue()
+    public void IsWorkspaceIdEligible_RequiredReadOnlyTool_ReturnsTrue()
     {
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("symbol_search"));
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("find_references"));
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("compile_check"));
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("symbol_search"));
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("find_references"));
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("compile_check"));
     }
 
     [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_OptionalReadOnlyTool_ReturnsTrue()
+    public void IsWorkspaceIdEligible_OptionalReadOnlyTool_ReturnsTrue()
     {
         // workspace_readiness_report declares `string? workspaceId = null` (Required:false) at HEAD.
-        // Auto-resolution MUST still apply — this is the exact post-surface-flip shape, and the
-        // whole point of decoupling auto-resolution from the Required flag.
+        // Eligibility MUST still apply — this is the exact post-surface-flip shape, and the
+        // whole point of decoupling auto-resolution and recovery from the Required flag.
         Assert.IsTrue(
-            ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("workspace_readiness_report"),
-            "Auto-resolution must fire for read-only tools whose workspaceId is optional; " +
-            "otherwise the feature dies the moment a tool flips workspaceId to a default.");
-
-        // Coherence witness: the path-recovery predicate is also Required-independent
-        // (decoupled to match auto-resolve), so it fires for the same optional read-only tool. The
-        // two predicates differ in WHICH path they gate (pre-dispatch auto-resolution vs the
-        // prompt-and-retry recovery), not in Required-gating.
-        Assert.IsTrue(
-            ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("workspace_readiness_report", "workspaceId"),
-            "The path-recovery predicate is Required-independent and must fire for an " +
-            "optional-workspaceId read-only tool, mirroring the auto-resolve predicate.");
+            ElicitationAllowlistPolicy.IsWorkspaceIdEligible("workspace_readiness_report"),
+            "Eligibility must fire for read-only tools whose workspaceId is optional; " +
+            "otherwise auto-resolution and path recovery die the moment a tool flips workspaceId to a default.");
     }
 
     [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_WriteOrDestructiveTool_ReturnsFalse()
+    public void IsWorkspaceIdEligible_WriteOrDestructiveTool_ReturnsFalse()
     {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("apply_text_edit"),
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("apply_text_edit"),
             "Mutating tools must never have workspaceId auto-resolved at the chokepoint.");
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("revert_last_apply"),
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("revert_last_apply"),
             "Destructive tools must never have workspaceId auto-resolved.");
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("workspace_close"),
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("workspace_close"),
             "Destructive workspace-lifecycle tools must never auto-resolve workspaceId.");
     }
 
     [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_UnknownOrEmpty_ReturnsFalse()
+    public void IsWorkspaceIdEligible_UnknownOrEmpty_ReturnsFalse()
     {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("not_a_real_tool"));
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(""));
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(null));
-    }
-
-    [TestMethod]
-    public void IsWorkspaceIdRecoveryAllowedFor_UnknownTool_ReturnsFalse()
-    {
-        // solutiondiscoveryhelper-hotpath-perf: the recovery predicate now resolves the tool via the
-        // O(1) ServerSurfaceCatalog.TryGetTool index instead of a linear FirstOrDefault scan. An
-        // unknown tool name must still short-circuit to false (TryGetTool miss ⇒ no eligible tool),
-        // preserving the pre-switch behavior.
-        Assert.IsFalse(
-            ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("not_a_real_tool", "workspaceId"));
+        // solutiondiscoveryhelper-hotpath-perf: eligibility resolves the tool via the
+        // O(1) ServerSurfaceCatalog.TryGetTool index. An unknown tool name must still
+        // short-circuit to false (TryGetTool miss ⇒ no eligible tool).
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("not_a_real_tool"));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible(""));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible(null));
     }
 
     // ── classification ──────────────────────────────────────────────────────
@@ -320,7 +301,7 @@ public sealed class StructuredCallToolFilterResolutionTests
         using var scope = AmbientGateMetrics.BeginRequest();
         AmbientGateMetrics.Current!.AutoResolution = "fast-fail";
 
-        var result = StructuredCallToolFilter.BuildErrorResult(
+        var result = StructuredResultProjector.BuildErrorResult(
             "symbol_search",
             new ArgumentException("workspaceId was omitted but 2 workspaces are loaded.", "workspaceId"));
 

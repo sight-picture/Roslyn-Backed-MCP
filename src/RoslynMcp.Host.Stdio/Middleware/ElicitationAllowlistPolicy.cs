@@ -35,7 +35,7 @@ internal static class ElicitationAllowlistPolicy
     /// shape (one-shot retry with the elicited value patched in) must be safe for the tool's
     /// idempotency semantics. <c>workspaceId</c> parameters (Required or optional) for read-only,
     /// non-destructive tools are handled by
-    /// <see cref="IsWorkspaceIdRecoveryAllowedFor"/> because the concrete elicited field is
+    /// <see cref="IsWorkspaceIdEligible"/> because the concrete elicited field is
     /// <c>workspace_load.path</c>; <c>workspaceId</c> itself is an opaque, freshly minted session
     /// identifier, not a credential, and is pinned non-sensitive by tests.
     /// </para>
@@ -92,47 +92,19 @@ internal static class ElicitationAllowlistPolicy
         if (string.IsNullOrEmpty(toolName) || string.IsNullOrEmpty(paramName)) return false;
         if (IsSensitiveFieldName(paramName)) return false;
         return _allowedElicitationParameters.Contains((toolName, paramName))
-               || IsWorkspaceIdRecoveryAllowedFor(toolName, paramName);
+               || (string.Equals(paramName, WorkspaceIdParameterName, StringComparison.Ordinal)
+                   && IsWorkspaceIdEligible(toolName));
     }
 
     /// <summary>
-    /// workspace-id-omitted-residual-recovery-coherence: returns <see langword="true"/> when
-    /// <paramref name="toolName"/> is a read-only, non-destructive tool and <paramref name="paramName"/>
-    /// is the non-sensitive string <c>workspaceId</c> parameter, making it eligible for
-    /// pre-dispatch path elicitation when no workspace can be resolved. <b>Independent of the
-    /// Required flag</b> (mirrors <see cref="IsWorkspaceIdAutoResolveAllowedFor"/>), so recovery
-    /// stays live for read-only tools that declare <c>workspaceId</c> as optional
-    /// (e.g. <c>go_to_definition</c>, <c>find_references</c>, <c>document_symbols</c>).
+    /// Returns <see langword="true"/> when <paramref name="toolName"/> is a read-only,
+    /// non-destructive tool that declares a string <c>workspaceId</c> parameter. That eligibility
+    /// gates both pre-dispatch auto-resolution and path-elicitation recovery. Independent of the
+    /// schema Required flag, so optional <c>workspaceId</c> tools (e.g. <c>go_to_definition</c>,
+    /// <c>find_references</c>, <c>document_symbols</c>) stay eligible. Public so tests can pin
+    /// the policy.
     /// </summary>
-    public static bool IsWorkspaceIdRecoveryAllowedFor(string toolName, string paramName)
-    {
-        if (!string.Equals(paramName, WorkspaceIdParameterName, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        if (IsSensitiveFieldName(paramName))
-        {
-            return false;
-        }
-
-        var schema = ToolParameterIndex.GetParameter(toolName, paramName);
-
-        return schema is { Type: "string" }
-               && ServerSurfaceCatalog.TryGetTool(toolName, out var tool)
-               && tool is { ReadOnly: true, Destructive: false };
-    }
-
-    /// <summary>
-    /// workspace-id-omitted-single-resolve: returns <see langword="true"/> when
-    /// <paramref name="toolName"/> is a read-only, non-destructive tool that declares a string
-    /// <c>workspaceId</c> parameter, making it eligible for pre-dispatch auto-resolution.
-    /// Distinct from <see cref="IsWorkspaceIdRecoveryAllowedFor"/>: that predicate gates the
-    /// path prompt and recover-load-retry flow after discovery cannot resolve a workspace.
-    /// Both predicates are <b>independent of the Required flag</b>. This one gates the earlier
-    /// zero/one/many-workspace resolution step. Public so tests can pin the policy.
-    /// </summary>
-    public static bool IsWorkspaceIdAutoResolveAllowedFor(string? toolName)
+    public static bool IsWorkspaceIdEligible(string? toolName)
     {
         if (string.IsNullOrEmpty(toolName))
         {

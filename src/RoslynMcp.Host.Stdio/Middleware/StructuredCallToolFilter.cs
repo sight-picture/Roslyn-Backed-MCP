@@ -1,6 +1,5 @@
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using RoslynMcp.Core.Services;
 
 namespace RoslynMcp.Host.Stdio.Middleware;
 
@@ -26,23 +25,4 @@ internal static class StructuredCallToolFilter
         return (context, cancellationToken) =>
             StructuredDispatchPipeline.ExecuteAsync(context, next, cancellationToken);
     }
-
-    // Test-only forwarders to the owners (StructuredWorkspaceResolver, StructuredResultProjector).
-    // These delegates deliberately contain no pipeline behavior or error-classification logic.
-    internal static Task<T> AwaitRecoveryStageAsync<T>(
-        Task<T> stage,
-        CancellationToken cancellationToken) =>
-        StructuredWorkspaceResolver.AwaitRecoveryStageAsync(stage, cancellationToken);
-
-    internal static CallToolResult BuildErrorResult(
-        string toolName,
-        Exception exception,
-        IUnexpectedExceptionReporter? exceptionReporter = null) =>
-        StructuredResultProjector.BuildErrorResult(toolName, exception, exceptionReporter);
-
-    internal static CallToolResult InjectMetaIntoContent(
-        CallToolResult result,
-        string toolName,
-        IUnexpectedExceptionReporter? exceptionReporter = null) =>
-        StructuredResultProjector.InjectMetaIntoContent(result, toolName, exceptionReporter);
 }

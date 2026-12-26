@@ -140,7 +140,7 @@ public class ParameterValidationTests
 
     internal static void AssertPublicEnvelope(PublicArgumentException exception, string parameter, string messagePart, string? excluded = null)
     {
-        var result = StructuredCallToolFilter.BuildErrorResult("symbol_search", exception);
+        var result = StructuredResultProjector.BuildErrorResult("symbol_search", exception);
         Assert.IsTrue(result.IsError);
         using var wire = JsonDocument.Parse(JsonSerializer.Serialize(result));
         Assert.IsTrue(wire.RootElement.GetProperty("isError").GetBoolean());

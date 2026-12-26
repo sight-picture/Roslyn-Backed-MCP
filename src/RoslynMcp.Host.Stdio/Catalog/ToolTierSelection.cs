@@ -39,7 +39,7 @@ internal sealed class ToolTierSelection
         }
 
         var tokens = value.Split(',', StringSplitOptions.TrimEntries);
-        if (tokens.Length == 0 || tokens.Any(static token => token.Length == 0))
+        if (tokens.Any(static token => token.Length == 0))
         {
             throw InvalidValue(value);
         }

@@ -18,7 +18,7 @@ namespace RoslynMcp.Tests;
 /// tool-call-error-envelope-wire-contract: raw JSON-RPC coverage for the <c>tools/call</c>
 /// FAILURE envelope. The pre-existing suites cover the two halves separately and neither pins
 /// the serialized failure frame: <c>StructuredCallToolFilterTests</c> calls the <c>internal</c>
-/// helper <see cref="StructuredCallToolFilter.BuildErrorResult"/> in-process (never serializing
+/// helper <see cref="StructuredResultProjector.BuildErrorResult"/> in-process (never serializing
 /// a frame), and <c>StructuredContentWireContractTests</c> drives the real wire but asserts
 /// <c>IsError is false</c> for every case. This file drives an unexpected, nested exception
 /// through the public client transport and asserts where the envelope lands (JSON-RPC

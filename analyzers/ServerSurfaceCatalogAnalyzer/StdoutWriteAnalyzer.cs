@@ -6,10 +6,10 @@
 // `Console.WriteLine`, `Console.Out.Write`, `Trace.WriteLine`, etc. corrupts the
 // stream and silently breaks every downstream client.
 //
-// The original stdout audit found zero
-// violations in `Program.cs` (only `Console.Out.Flush()` calls, which are
-// protocol-correct), so this analyzer is a forward-going invariant gate rather
-// than a fix-now. Diagnostic id: RMCP010.
+// The original stdout audit found zero protocol-corrupting writes in
+// `Program.cs` (`Console.Out` is reserved for SDK-owned stdio framing; diagnostic
+// writes go to `Console.Error`). This analyzer is a forward-going invariant gate
+// rather than a fix-now. Diagnostic id: RMCP010.
 //
 // ALLOW-LIST (no diagnostic emitted):
 //   * `Console.Out.Flush()`        — synchronous flush of the framing channel

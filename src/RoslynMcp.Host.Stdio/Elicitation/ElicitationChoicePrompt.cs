@@ -166,7 +166,6 @@ internal static class ElicitationChoicePrompt
                 Title = string.IsNullOrEmpty(label) ? key : label,
             });
         }
-        if (oneOf.Count == 0) return null;
 
         var request = new ElicitRequestParams
         {

@@ -62,7 +62,7 @@ public sealed class StructuredCallToolFilterAutoLoadTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () =>
         {
-            _ = await StructuredCallToolFilter.AwaitRecoveryStageAsync(
+            _ = await StructuredWorkspaceResolver.AwaitRecoveryStageAsync(
                 CancelAsStageReturnsAsync(),
                 cts.Token);
             continued = true;
@@ -129,7 +129,7 @@ public sealed class StructuredCallToolFilterAutoLoadTests
             (_, _) => throw new AssertFailedException("Ambiguous discovery must never load a candidate."));
         var refusal = Assert.IsInstanceOfType<PublicArgumentException>(outcome.TerminalException);
         Assert.IsFalse(outcome.ShouldTryPathRecovery);
-        var result = StructuredCallToolFilter.BuildErrorResult("symbol_info", refusal);
+        var result = StructuredResultProjector.BuildErrorResult("symbol_info", refusal);
 
         Assert.IsTrue(result.IsError);
         var payload = JsonDocument.Parse(((TextContentBlock)result.Content![0]).Text).RootElement;

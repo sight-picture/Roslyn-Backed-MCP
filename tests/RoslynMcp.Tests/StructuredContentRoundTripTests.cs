@@ -47,7 +47,7 @@ public sealed class StructuredContentRoundTripTests
         using var scope = AmbientGateMetrics.BeginRequest();
         var payload = new SampleDto("ws-1", 42, true);
         var input = StructuredToolResult.Create(payload);
-        var result = StructuredCallToolFilter.InjectMetaIntoContent(input, "sample_tool");
+        var result = StructuredResultProjector.InjectMetaIntoContent(input, "sample_tool");
 
         // Channel 1: text content carries the JSON body PLUS _meta.
         var text = ((TextContentBlock)result.Content![0]).Text;

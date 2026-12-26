@@ -307,14 +307,11 @@ public sealed class ServerSurfaceCatalogAnalyzer : DiagnosticAnalyzer
         // RMCP001: attributed methods whose name is not present in the catalog.
         foreach (var kind in AllKinds)
         {
-            if (state.HasUnresolvedCatalogEntries(kind))
-            {
-                // If any catalog entry was non-literal, we cannot be sure whether a given
-                // attribute is "missing". Skip RMCP001 for this kind to avoid false-positives.
-                // RMCP002 still runs (orphan detection does not depend on attribute presence
-                // being provable in isolation).
-            }
-            else
+            // If any catalog entry was non-literal, we cannot be sure whether a given
+            // attribute is "missing". Skip RMCP001 for this kind to avoid false-positives.
+            // RMCP002 still runs (orphan detection does not depend on attribute presence
+            // being provable in isolation).
+            if (!state.HasUnresolvedCatalogEntries(kind))
             {
                 foreach (var (name, occurrence) in state.GetAttributed(kind))
                 {
