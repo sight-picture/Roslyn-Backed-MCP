@@ -9,11 +9,12 @@ Thank you for your interest in contributing. This guide covers the essentials.
 - [PowerShell 7+](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) (`pwsh`) — required for the `eng/*.ps1` gates such as `verify-release.ps1`
 - [`just`](https://github.com/casey/just) — optional, for the local CI mirror (`just ci`)
 
-## Build and Test
+## Build / test / run from source
 
 ```bash
-dotnet build RoslynMcp.slnx
-dotnet test RoslynMcp.slnx
+dotnet build RoslynMcp.slnx --nologo
+dotnet test RoslynMcp.slnx --nologo
+dotnet run --project src/RoslynMcp.Host.Stdio
 ```
 
 For a full release verification (restore, build, test, publish, hash manifests):
@@ -21,6 +22,8 @@ For a full release verification (restore, build, test, publish, hash manifests):
 ```powershell
 ./eng/verify-release.ps1
 ```
+
+`dotnet run` starts the stdio host, which then waits silently on stdin for MCP frames. To use a source build from an MCP client, point the client at that command and set `ROSLYNMCP_SANCTIONED_ROOTS` (see [`docs/setup.md`](docs/setup.md#configure-the-filesystem-boundary)).
 
 ## Branch Workflow
 
@@ -57,16 +60,6 @@ See `ai_docs/workflow.md` for the canonical branch, worktree, and pull-request p
 If you find a bug or behaviour gap while running [`/mcp-server-surface-test`](skills/mcp-server-surface-test/README.md) against your own C# repo, share it back via the [Surface-test finding](https://github.com/sight-picture/Roslyn-Backed-MCP/issues/new?template=mcp-server-surface-test-finding.yml) issue template. The shipped skill renders findings into a copy-paste body block by default; pass `--auto-file` and the skill calls `gh issue create` for you.
 
 P0 / `area: security` findings are refused for public filing; see [SECURITY.md](SECURITY.md) for the private-disclosure path.
-
-## Building And Running From Source
-
-```bash
-dotnet build RoslynMcp.slnx --nologo
-dotnet test RoslynMcp.slnx --nologo
-dotnet run --project src/RoslynMcp.Host.Stdio
-```
-
-`dotnet run` starts the stdio host, which then waits silently on stdin for MCP frames. To use a source build from an MCP client, point the client at that command and set `ROSLYNMCP_SANCTIONED_ROOTS` (see [`docs/setup.md`](docs/setup.md#configure-the-filesystem-boundary)).
 
 ## Reporting Issues
 
