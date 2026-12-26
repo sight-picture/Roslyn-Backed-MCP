@@ -4,7 +4,7 @@
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Helpers/DocumentResolution.cs:85`
+- `src/RoslynMcp.Roslyn/Helpers/DocumentResolution.cs:61` — GetDocumentInSolutionOrThrow raises the current InvalidOperationException.
 - `src/RoslynMcp.Roslyn/Services/WorkspaceExecutionGate.cs:407`
 - `src/RoslynMcp.Roslyn/Services/ClassSplitOrchestrator.cs:36`
 - `src/RoslynMcp.Roslyn/Services/TypeExtractionService.cs:35`
