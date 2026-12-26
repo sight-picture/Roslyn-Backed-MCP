@@ -5,23 +5,23 @@ namespace RoslynMcp.Tests.Skills;
 
 /// <summary>
 /// audit-deep-archive-and-surface-audit-integration: behavior tests for the
-/// `.claude/skills/mcp-server-stress/scripts/archive-old-reports.ps1` PowerShell wrapper.
+/// `skills/mcp-server-surface-test/scripts/archive-old-reports.ps1` PowerShell wrapper.
 ///
-/// The script ships alongside the mcp-server-stress skill and is invoked manually via
+/// The script ships alongside the mcp-server-surface-test skill and is invoked manually via
 /// `pwsh -NoProfile -File <path> [-OlderThanDays N] [-DryRun]`. Two contracts matter:
 ///
 ///   1. Dry-run mode performs no filesystem mutations and reports the planned moves.
-///      The test seeds a synthetic ai_docs/audit-reports/ tree with a mix of old and
+///      The test seeds a synthetic audit-reports/ tree with a mix of old and
 ///      young .md files, runs the script with -DryRun, and asserts every old file is
 ///      still present at its original path while every "DRY-RUN move" line in stdout
 ///      references the expected destination layout (archive/&lt;YYYY&gt;/&lt;file&gt;).
 ///
 ///   2. Apply mode is idempotent and respects the pinned-name allowlist
-///      (README.md, deep-review-session-checklist.md). Running twice does not duplicate
+///      (README.md). Running twice does not duplicate
 ///      the move, and pinned files are never archived even when they pre-date the cutoff.
 ///
 /// HARD INVARIANT: every test runs against an isolated temp directory (Path.GetTempPath()
-/// + Guid.NewGuid()); the repo's actual ai_docs/audit-reports/ tree is never touched.
+/// + Guid.NewGuid()); the repo's actual audit-reports/ tree is never touched.
 /// </summary>
 [TestClass]
 public sealed class ArchiveOldReportsScriptTests
@@ -89,7 +89,7 @@ public sealed class ArchiveOldReportsScriptTests
         var reportsDir = SeedAuditReports(_tempRoot, oldFileCount: 0, youngFileCount: 0);
 
         // Seed pinned files with a back-dated LastWriteTime (very old).
-        var pinned = new[] { "README.md", "deep-review-session-checklist.md" };
+        var pinned = new[] { "README.md" };
         var ancient = DateTime.UtcNow.AddDays(-365);
         foreach (var name in pinned)
         {
@@ -163,17 +163,17 @@ public sealed class ArchiveOldReportsScriptTests
     private static string ResolveScriptPath()
     {
         var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
-        return Path.Combine(repoRoot, ".claude", "skills", "mcp-server-stress", "scripts", "archive-old-reports.ps1");
+        return Path.Combine(repoRoot, "skills", "mcp-server-surface-test", "scripts", "archive-old-reports.ps1");
     }
 
     /// <summary>
-    /// Creates an isolated ai_docs/audit-reports/ directory under <paramref name="testRoot"/>
+    /// Creates an isolated audit-reports/ directory under <paramref name="testRoot"/>
     /// with the requested counts of old (LastWriteTime=now-365d) and young (LastWriteTime=now-1d)
     /// .md files. Returns the audit-reports directory path.
     /// </summary>
     private static string SeedAuditReports(string testRoot, int oldFileCount, int youngFileCount)
     {
-        var reportsDir = Path.Combine(testRoot, "ai_docs", "audit-reports");
+        var reportsDir = Path.Combine(testRoot, "audit-reports");
         Directory.CreateDirectory(reportsDir);
 
         var oldStamp = DateTime.UtcNow.AddDays(-365);

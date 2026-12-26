@@ -35,7 +35,6 @@ public sealed class CiEvidenceTierConsumerContractTests
     private static readonly Dictionary<string, string> _reviewedConsumers = new(StringComparer.Ordinal)
     {
         ["eng/aggregate-promotion-scorecards.ps1"] = "Maintainer tool. CI runs it through AggregatePromotionScorecardsScriptTests: against synthetic temp roots, and once with -IncludeSelf, where it reads this repository's audit-reports/_latest-promotion-scorecard.json (an evidence exclusion).",
-        ["eng/intake-from-issues.py"] = "Maintainer intake tool; never run by CI.",
         ["eng/process-audit-reports.ps1"] = "Maintainer tool; never run by CI.",
         ["eng/propose-promotion-scorecard-backlog-rows.ps1"] = "Maintainer tool. CI runs it through AggregatePromotionScorecardsScriptTests with a synthetic aggregated scorecard; its other default input is ai_docs/backlog.md (docs tier). Its evidence-root default path is never used by CI.",
         ["eng/resolve-ci-topology.ps1"] = "Defines the evidence tier.",

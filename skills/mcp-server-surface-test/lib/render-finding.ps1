@@ -23,10 +23,10 @@
           are sorted, so two runs with the same logical input produce byte-identical
           output (renderer determinism).
 
-      Render-FindingFragment
+          Render-FindingFragment
           Renders a `backlog.d/<id>.md` fragment — YAML frontmatter (id, source_audit,
           source_repo, severity, area, server_version, anchors) + the same body block
-          Render-FindingBody emits. Used by the maintainer overlay's Phase 19.
+          Render-FindingBody emits. Used by `--output-mode=fragments` Phase 19.
 
       Render-FindingIssue
           Renders a `[pscustomobject]` carrying the Issue title, labels, and body. The
@@ -56,16 +56,17 @@ $ErrorActionPreference = 'Stop'
 # ---------- Constants (single source of truth) ----------
 #
 # `$script:UpstreamRepo` is the only place the upstream repo name is hardcoded inside the
-# executable surface of this skill. The maintainer login is derived from it. If the repo is
-# renamed or transferred, update this one literal — every probe, refusal banner, and
-# `gh issue create --repo` call sourced through this lib follows.
+# executable surface of this skill. `$script:MaintainerLogin` is pinned separately (GitHub
+# user login, not the org slug). If the repo is renamed or transferred, update the repo
+# literal; if the maintainer account changes, update the login literal. Every probe, refusal
+# banner, and `gh issue create --repo` call sourced through this lib follows.
 #
 # Documentation files (SKILL.md, prompts/*.md, README.md) carry their own literal copies
 # of the string for readability; those need a separate doc-edit pass on rename, but the
 # load-bearing routing logic stays correct from this constant alone.
 
 $script:UpstreamRepo     = 'sight-picture/Roslyn-Backed-MCP'
-$script:MaintainerLogin  = ($script:UpstreamRepo -split '/', 2)[0]
+$script:MaintainerLogin  = 'darylmcd'
 $script:SecurityAdvisoryUrl = "https://github.com/$($script:UpstreamRepo)/security/advisories/new"
 
 function Get-UpstreamRepo     { return $script:UpstreamRepo }
@@ -74,8 +75,8 @@ function Get-MaintainerLogin  { return $script:MaintainerLogin }
 function Test-IsMaintainer {
     <#
     .SYNOPSIS
-        Probe the operator's GitHub identity and return $true when it matches the upstream
-        repo owner. Used by Phase 19 routing to decide whether to auto-file by default.
+        Probe the operator's GitHub identity and return $true when it matches the pinned
+        maintainer login. Used by Phase 19 routing to decide whether to auto-file by default.
     .DESCRIPTION
         Runs `gh api user --jq .login`. Treats any of {gh missing, gh unauthenticated,
         network failure, login mismatch} as **not maintainer** — the safe default. Never

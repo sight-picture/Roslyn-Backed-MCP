@@ -157,23 +157,23 @@ After the block, print a one-line human summary (e.g. `"Recovered 4 modified fil
 
 ## Example
 
-**Input:** `/recover-stalled-subagent remediation/workspace-health-triage-subagent`
+**Input:** `/recover-stalled-subagent remediation/pr-reconciler-subagent`
 
 ```
 Classification: full-recovery (4 modified files, 0 unpushed commits).
 Staging explicit paths:
-  A  .claude/agents/workspace-health-triage.md
+  A  .claude/agents/pr-reconciler.md
   M  ai_docs/workflow.md
   M  README.md
-Committing as wip(workspace): remediation/workspace-health-triage-subagent-partial (subagent stalled)... 1f3a9c2
+Committing as wip(workspace): remediation/pr-reconciler-subagent-partial (subagent stalled)... 1f3a9c2
 Pushing to origin... ok
 cd back to primary repo root...
 Running dotnet build-server shutdown... (Build server didn't shut down due to an error or it wasn't running.)
-Removing worktree .worktrees/workspace-health-triage-subagent... ok
+Removing worktree .worktrees/pr-reconciler-subagent... ok
 
 RECOVERY_SUMMARY:
 recovery: full-recovery
-branch: remediation/workspace-health-triage-subagent
+branch: remediation/pr-reconciler-subagent
 wip-commit: 1f3a9c2
 origin-status: pushed
 worktree: removed

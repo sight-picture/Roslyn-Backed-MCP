@@ -1,5 +1,6 @@
 param(
-    [string]$SolutionPath = "D:\OrchardCore\OrchardCore.slnx",
+    [Parameter(Mandatory)]
+    [string]$SolutionPath,
     [string]$McpCommand = "roslynmcp",
     [string[]]$McpArguments = @(),
     [int]$Iterations = 5,

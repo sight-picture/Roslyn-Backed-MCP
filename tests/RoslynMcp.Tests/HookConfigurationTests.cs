@@ -238,6 +238,8 @@ public sealed class HookConfigurationTests
         Assert.IsGreaterThan(0, bareTools.Count, "The local Roslyn allowlist must not be empty.");
         CollectionAssert.AreEquivalent(bareTools, pluginTools,
             "Every read-side Roslyn tool allowed under one supported prefix must be allowed under the other.");
+        CollectionAssert.Contains(bareTools, "document_symbols");
+        CollectionAssert.Contains(bareTools, "test_related_files");
     }
 
     [TestMethod]

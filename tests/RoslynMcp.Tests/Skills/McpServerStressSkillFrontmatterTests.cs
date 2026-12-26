@@ -83,18 +83,13 @@ public sealed class McpServerStressSkillFrontmatterTests
             "mcp-server-stress SKILL.md must reference `/mcp-server-surface-test --output-mode=fragments` — the canonical invocation it aliases. " +
             "If you renamed the flag or restructured the alias, update this assertion to match.");
 
-        // The hard precondition — server-or-halt — must still be inherited or documented (since the alias
-        // delegates to surface-test, which enforces this gate; the SKILL.md should at minimum mention the
-        // tool name so the contract is auditable from inside this file).
         Assert.IsTrue(
-            contents.Contains("name ends in `server_info`", StringComparison.Ordinal),
-            "mcp-server-stress SKILL.md must resolve Roslyn server_info dynamically. " +
-            "The alias must not require a registration-specific prefix.");
-        Assert.IsTrue(contents.Contains("Roslyn-shaped response", StringComparison.Ordinal));
-        Assert.IsTrue(contents.Contains("Pin its prefix", StringComparison.Ordinal));
-        Assert.IsTrue(contents.Contains("Accept `idle` before workspace load", StringComparison.Ordinal));
-        Assert.IsTrue(contents.Contains("require `connection.state` of `ready`", StringComparison.Ordinal));
-        Assert.IsTrue(contents.Contains("Halt if no Roslyn server is callable", StringComparison.Ordinal));
+            contents.Contains("skills/mcp-server-surface-test/SKILL.md", StringComparison.Ordinal),
+            "mcp-server-stress SKILL.md must point at the shipped surface-test SKILL.md for canonical rules. " +
+            "If you inlined the rules again, restore the pointer instead of duplicating them.");
+        Assert.IsTrue(
+            contents.Contains("Inherit the hard rules", StringComparison.Ordinal),
+            "mcp-server-stress SKILL.md must inherit hard rules from mcp-server-surface-test rather than restating them.");
     }
 
     [TestMethod]

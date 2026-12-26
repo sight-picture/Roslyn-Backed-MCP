@@ -1,14 +1,14 @@
 ---
 name: mcp-server-stress
 installed_as: mcp-server-stress
-description: "Maintainer-only thin alias for `/mcp-server-surface-test --output-mode=fragments`. Repo-local skill (lives under `.claude/skills/`, only discoverable from a Claude Code session whose project root is Roslyn-Backed-MCP). Invokes the canonical audit prompt at `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/prompts/full.md` with fragments-mode emission so findings land as `<audited-repo-root>/backlog.d/<finding-id>.md` files for `/backlog-intake` to consume — the maintainer's intake-pipeline destination, distinct from the consumer auto-file path to GitHub Issues. The single prompt (full.md) drives both consumer surface-test runs and maintainer stress runs; the only difference is the output-mode flag. The legacy `maintainer-overlay.md` prompt was deleted in v1.X.Y when its repo-coupled phases were folded into the canonical prompt behind auto-detection (reports path) and the `--output-mode=fragments` flag (Phase 19 destination). Use when: running an audit against a maintainer-managed repo with a `backlog.d/` ingestion pipeline. **Limitation:** the Roslyn MCP server's sanctioned-root restriction means `workspace_load` refuses paths outside the current session's repo root, so `--target=<other-repo>` does NOT work from this skill — open Claude Code in the audited repo directly and use `/mcp-server-surface-test --output-mode=fragments` from that session instead."
+description: "Maintainer-only thin alias for `/mcp-server-surface-test --output-mode=fragments`. Repo-local skill (lives under `.claude/skills/`, only discoverable from a Claude Code session whose project root is Roslyn-Backed-MCP). Invokes the canonical audit prompt at `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/prompts/full.md` with fragments-mode emission so findings land as `<audited-repo-root>/backlog.d/<finding-id>.md` files for `/backlog-intake` to consume — the maintainer's intake-pipeline destination, distinct from the consumer auto-file path to GitHub Issues. The single prompt (full.md) drives both consumer surface-test runs and maintainer stress runs; the only difference is the output-mode flag. Prose reports write to `audit-reports/`. Use when: running an audit against a maintainer-managed repo with a `backlog.d/` ingestion pipeline. **Limitation:** the Roslyn MCP server's sanctioned-root restriction means `workspace_load` refuses paths outside the current session's repo root, so `--target=<other-repo>` does NOT work from this skill — open Claude Code in the audited repo directly and use `/mcp-server-surface-test --output-mode=fragments` from that session instead."
 user-invocable: true
 argument-hint: "[--no-worktree] [--single-agent]"
 ---
 
 # /mcp-server-stress $ARGUMENTS
 
-Maintainer-only repo-local alias for `/mcp-server-surface-test --output-mode=fragments`. Routes to the canonical audit prompt at `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/prompts/full.md` with fragments-mode emission so findings produce `<audited-repo-root>/backlog.d/<finding-id>.md` files for the `/backlog-intake` pipeline.
+Maintainer-only repo-local alias for `/mcp-server-surface-test --output-mode=fragments`. Routes to the canonical audit prompt at `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/prompts/full.md` with fragments-mode emission so findings produce `<audited-repo-root>/backlog.d/<finding-id>.md` files for the `/backlog-intake` pipeline. Prose reports write to `audit-reports/`.
 
 ## What this skill does
 
@@ -16,13 +16,13 @@ Invoke `/mcp-server-surface-test --output-mode=fragments` against the current Cl
 
 ## Why this skill exists
 
-`/mcp-server-stress` is a one-line alias for `/mcp-server-surface-test --output-mode=fragments`. Fragments mode (backlog.d/ fragment emission, `ai_docs/audit-reports/` report path, `ai_docs/backlog.md` regression cross-check) lives in the shared `full.md` prompt, so the alias carries no prompt text of its own. It exists because the maintainer types it reflexively, and because it is discoverable only from sessions rooted in this repo (`.claude/skills/` discovery), which signals that fragments mode is the maintainer-standard invocation.
+`/mcp-server-stress` is a one-line alias for `/mcp-server-surface-test --output-mode=fragments`. Fragments mode (backlog.d/ fragment emission, `audit-reports/` report path) lives in the shared `full.md` prompt, so the alias carries no prompt text of its own. It exists because the maintainer types it reflexively, and because it is discoverable only from sessions rooted in this repo (`.claude/skills/` discovery), which signals that fragments mode is the maintainer-standard invocation.
 
 ## Invocation
 
 The skill body delegates entirely to `/mcp-server-surface-test`. The agent should:
 
-1. Read `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/SKILL.md` for the canonical preconditions, flag handling, and prompt-execution flow.
+1. Read `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/SKILL.md` for the canonical preconditions, flag handling, hard rules, and prompt-execution flow.
 2. Execute that skill with `--output-mode=fragments` prepended to any `$ARGUMENTS` the operator passed.
 3. The audited repo is the current Claude Code session's repo root (no `--target=<path>` — see *Limitations*).
 
@@ -32,13 +32,9 @@ Functionally equivalent to typing `/mcp-server-surface-test --output-mode=fragme
 
 - **No cross-repo `--target=<path>` flag.** The Roslyn MCP server's `workspace_load` refuses any path outside the Claude Code client's sanctioned root, which is fixed at session-start time to the directory Claude Code was opened in. To audit a different repo, **open Claude Code in that repo** and invoke `/mcp-server-surface-test --output-mode=fragments` from that session (the skill is plugin-shipped, so it's available from any repo). This is a structural limitation of the MCP root-sanction model; the cross-repo `--target=` invocation that the prior version of this skill advertised never actually worked end-to-end and has been removed.
 
-## Hard rules (inherited from `/mcp-server-surface-test`)
+## Hard rules
 
-- **Server-required.** No generic non-MCP fallback exists. Resolve the Roslyn server by calling each available tool whose name ends in `server_info` until one returns a Roslyn-shaped response. Pin its prefix for subsequent calls. Accept `idle` before workspace load; after Phase 0 `workspace_load`, require `connection.state` of `ready`. Halt if no Roslyn server is callable or either state gate fails.
-- **Read-only against `main`.** Phase 6 apply-mode mutations confine to the disposable worktree the prompt creates. Never push or merge from inside this skill.
-- **Mutation isolation contract.** Phase 7 / 8b / 13 writes target the disposable worktree only. Run-end primary-checkout `git status` MUST be empty (Phase 0 baseline + Final surface closure step 3a hard gate).
-- **No silent truncation.** Subagent phases that return `skipped-budget` / `skipped-context` / `truncated` markers are hard FAILs; orchestrator re-dispatches or records `phase-failed-budget` as P1.
-- **P0 / security findings never go to GitHub Issues** under findings mode. Under fragments mode, `area: security` triggers `/backlog-intake --publish`'s refusal contract when the fragment is later published.
+Inherit the hard rules from `${CLAUDE_PLUGIN_ROOT}/skills/mcp-server-surface-test/SKILL.md`. Do not restate them here.
 
 ## Exit annotation
 
