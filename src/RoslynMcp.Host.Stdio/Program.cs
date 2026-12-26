@@ -300,7 +300,7 @@ static SecurityOptions BindSecurityOptions()
 
 static ScriptingServiceOptions BindScriptingServiceOptions()
 {
-    return ScriptingOptionsEnvironmentBinder.Bind(Environment.GetEnvironmentVariable);
+    return ScriptingOptionsEnvironmentBinder.Bind(ReadEnv);
 }
 
 // Reads a ROSLYNMCP_* environment variable, but treats unresolved Claude Code

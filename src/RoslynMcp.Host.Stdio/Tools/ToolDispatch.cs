@@ -28,9 +28,9 @@ namespace RoslynMcp.Host.Stdio.Tools;
 ///     that don't derive from <see cref="IPreviewStore"/>
 ///     (<c>ICompositePreviewStore</c>, <c>IProjectMutationPreviewStore</c>).
 ///   </item>
-///   <item><see cref="PreviewWithWorkspaceIdAsync{TDto}(IWorkspaceExecutionGate, string, Func{CancellationToken, Task{TDto}}, CancellationToken)"/>
-///     — <c>*_preview</c> tools that accept an explicit <c>workspaceId</c> and stage
-///     changes into the preview store under the per-workspace write gate.
+///   <item><see cref="WriteByWorkspaceIdAsync{TDto}(IWorkspaceExecutionGate, string, Func{CancellationToken, Task{TDto}}, CancellationToken)"/>
+///     — direct-write tools that accept an explicit <c>workspaceId</c> and persist
+///     changes under the per-workspace write gate.
 ///   </item>
 ///   <item><see cref="ReadByWorkspaceIdAsync{TDto}(IWorkspaceExecutionGate, string, Func{CancellationToken, Task{TDto}}, CancellationToken)"/>
 ///     — read-only tools that accept an explicit <c>workspaceId</c> and run under the
@@ -488,9 +488,10 @@ internal static class ToolDispatch
             $"Preview token '{previewToken}' has expired or was invalidated: the workspace was reloaded after the preview was created, dropping the stored solution snapshot. Re-issue the paired *_preview call against the current workspace.");
 
     /// <summary>
-    /// Dispatch body for <c>*_preview</c> tools that take an explicit
-    /// <paramref name="workspaceId"/> and stage changes into the preview store under
-    /// the per-workspace write gate.
+    /// Dispatch body for direct-write tools that take an explicit
+    /// <paramref name="workspaceId"/> and persist changes under the per-workspace
+    /// write gate. Current callers are suppression and editorconfig writes, which
+    /// apply immediately rather than staging a preview token.
     /// </summary>
     /// <typeparam name="TDto">The DTO type returned by the underlying service call.</typeparam>
     /// <param name="gate">The workspace execution gate.</param>
@@ -502,7 +503,7 @@ internal static class ToolDispatch
     /// </param>
     /// <param name="ct">The caller's cancellation token.</param>
     /// <returns>The DTO serialized with <see cref="JsonDefaults.Indented"/>.</returns>
-    public static Task<string> PreviewWithWorkspaceIdAsync<TDto>(
+    public static Task<string> WriteByWorkspaceIdAsync<TDto>(
         IWorkspaceExecutionGate gate,
         string workspaceId,
         Func<CancellationToken, Task<TDto>> serviceCall,

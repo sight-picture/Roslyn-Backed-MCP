@@ -1,4 +1,5 @@
 using System.Globalization;
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
 
 namespace RoslynMcp.Host.Stdio.Configuration;
@@ -36,7 +37,7 @@ internal static class ScriptingOptionsEnvironmentBinder
 
         if ((long)timeout + watchdogGrace > ScriptingServiceOptions.MaxTimerDurationSeconds)
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"{TimeoutVariable} plus {WatchdogGraceVariable} must not exceed " +
                 $"{ScriptingServiceOptions.MaxTimerDurationSeconds.ToString(CultureInfo.InvariantCulture)} seconds.");
         }
@@ -90,7 +91,7 @@ internal static class ScriptingOptionsEnvironmentBinder
             parsed < minimum ||
             parsed > maximum)
         {
-            throw new InvalidOperationException(
+            throw InvalidOperationErrors.Internal(
                 $"{variableName} must be an integer between " +
                 $"{minimum.ToString(CultureInfo.InvariantCulture)} and " +
                 $"{maximum.ToString(CultureInfo.InvariantCulture)}.");

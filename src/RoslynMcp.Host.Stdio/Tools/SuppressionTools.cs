@@ -27,7 +27,7 @@ public static class SuppressionTools
         [Description("Severity: error, warning, suggestion, silent, or none")] string severity,
         [Description("(required) Absolute path to any C# file used to locate the applicable .editorconfig. Without this the server can't pick which .editorconfig to mutate.")] string filePath,
         CancellationToken ct = default)
-        => ToolDispatch.PreviewWithWorkspaceIdAsync(
+        => ToolDispatch.WriteByWorkspaceIdAsync(
             gate,
             workspaceId,
             c => suppressionService.SetDiagnosticSeverityAsync(
@@ -47,7 +47,7 @@ public static class SuppressionTools
         [Description("1-based line number: pragma is inserted before this line")] int line,
         [Description("Diagnostic id (e.g. CS0168)")] string diagnosticId,
         CancellationToken ct = default)
-        => ToolDispatch.PreviewWithWorkspaceIdAsync(
+        => ToolDispatch.WriteByWorkspaceIdAsync(
             gate,
             workspaceId,
             async c =>
@@ -127,7 +127,7 @@ public static class SuppressionTools
         [Description("1-based line number that must be covered after the widen (the diagnostic fire site)")] int line,
         [Description("Diagnostic id whose 'restore' is being moved (e.g. CA2025)")] string diagnosticId,
         CancellationToken ct = default)
-        => ToolDispatch.PreviewWithWorkspaceIdAsync(
+        => ToolDispatch.WriteByWorkspaceIdAsync(
             gate,
             workspaceId,
             async c =>

@@ -102,18 +102,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Host.Stdio/Configuration/ScriptingOptionsEnvironmentBinder.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Configuration.ScriptingOptionsEnvironmentBinder.Bind(System.Func{System.String,System.String})",
-    "Fingerprint": "DF767F74B8E55D532517FC0C7C629AF073E75EA81F6B22B51FECD82241DAEE3E",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Host.Stdio/Configuration/ScriptingOptionsEnvironmentBinder.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Configuration.ScriptingOptionsEnvironmentBinder.ReadInteger(System.Func{System.String,System.String},System.String,System.Int32,System.Int32,System.Int32)",
-    "Fingerprint": "11849043762173729A243689B81BFC258F486F87D9D4FD103C38DD8016EA4272",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Host.Stdio/Diagnostics/ServerObservability.cs",
     "Member": "M:RoslynMcp.Host.Stdio.Diagnostics.ServerObservabilityOptions.Parse(System.String)",
     "Fingerprint": "BEFACD3FFF5EE0BBFA48D34C4A6EBFC69BD61FC9F90C419ED3F800D1A6438901",
@@ -159,12 +147,6 @@
     "Path": "src/RoslynMcp.Host.Stdio/Program.cs",
     "Member": "M:Program.{Main}$(System.String[])",
     "Fingerprint": "C0442DB4346C1DB495AC9DCA38CE1BC93F224E03DA10A22A553DC91C566F545D",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Host.Stdio/Tools/ApplyWithVerifyTool.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Tools.ApplyWithVerifyTool.ApplyWithVerify(RoslynMcp.Core.Services.IWorkspaceExecutionGate,RoslynMcp.Roslyn.Services.IApplyUndoWorkflowService,RoslynMcp.Roslyn.Contracts.IPreviewStore,System.String,System.Boolean,System.Boolean,System.Threading.CancellationToken)",
-    "Fingerprint": "84D4F7DB5FD501B80231CCC354C3AA43881D03C6408C303947F71FAEF8CDF51E",
     "Count": 1
   },
   {

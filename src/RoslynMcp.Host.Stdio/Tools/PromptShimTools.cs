@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
@@ -213,30 +214,21 @@ public static class PromptShimTools
     {
         try
         {
-            return JsonSerializer.Deserialize(element.GetRawText(), p.ParameterType);
+            // Match prompts/get: the SDK prompt binder uses McpJsonUtilities.DefaultOptions,
+            // which reads numbers from numeric strings.
+            return JsonSerializer.Deserialize(
+                element.GetRawText(),
+                p.ParameterType,
+                McpJsonUtilities.DefaultOptions);
         }
         catch (JsonException ex)
         {
             throw PublicArgumentException.FromPromptParameterBindingFailure(
                 $"parametersJson property '{p.Name}' must be compatible with " +
-                $"{GetExpectedJsonType(p.ParameterType)}. " +
+                $"{PromptParameterClassifier.DescribeExpectedJsonType(p.ParameterType)}. " +
                 $"Example: {{\"{p.Name}\":{GetExpectedJsonValue(p.ParameterType)}}}.",
                 ex);
         }
-    }
-
-    private static string GetExpectedJsonType(Type parameterType)
-    {
-        var effectiveType = Nullable.GetUnderlyingType(parameterType) ?? parameterType;
-        if (effectiveType == typeof(string) || effectiveType == typeof(char) || effectiveType.IsEnum)
-            return $"a JSON string ({effectiveType.Name})";
-        if (effectiveType == typeof(bool))
-            return "a JSON boolean (Boolean)";
-        if (effectiveType.IsPrimitive || effectiveType == typeof(decimal))
-            return $"a JSON number ({effectiveType.Name})";
-        if (effectiveType.IsArray || typeof(System.Collections.IEnumerable).IsAssignableFrom(effectiveType))
-            return $"a JSON array ({effectiveType.Name})";
-        return $"a JSON object ({effectiveType.Name})";
     }
 
     private static string GetExpectedJsonValue(Type parameterType)
@@ -255,19 +247,10 @@ public static class PromptShimTools
 
     private static async Task<IEnumerable<PromptMessage>> UnwrapPromptResultAsync(object? result)
     {
-        if (result is null) return Array.Empty<PromptMessage>();
-
-        if (result is Task task)
-        {
-            await task.ConfigureAwait(false);
-            // Pull Result via reflection to support Task<IEnumerable<PromptMessage>>.
-            var resultProp = task.GetType().GetProperty("Result");
-            var inner = resultProp?.GetValue(task);
-            if (inner is IEnumerable<PromptMessage> messages) return messages;
-            return Array.Empty<PromptMessage>();
-        }
-
-        if (result is IEnumerable<PromptMessage> direct) return direct;
+        if (result is Task<IEnumerable<PromptMessage>> task)
+            return await task.ConfigureAwait(false);
+        if (result is IEnumerable<PromptMessage> messages)
+            return messages;
         return Array.Empty<PromptMessage>();
     }
 

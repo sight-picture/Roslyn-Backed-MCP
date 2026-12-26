@@ -108,7 +108,7 @@ public static class ApplyWithVerifyTool
                     message = unverified.Message,
                 }, JsonDefaults.Indented),
 
-                _ => throw new InvalidOperationException($"Unhandled apply-verify outcome: {outcome.GetType().Name}"),
+                _ => throw InvalidOperationErrors.Internal($"Unhandled apply-verify outcome: {outcome.GetType().Name}"),
             };
         }, ct);
     }
