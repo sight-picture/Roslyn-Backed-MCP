@@ -9,7 +9,7 @@ Verified against `.github/workflows/ci.yml`, `eng/get-test-shard-plan.ps1` and `
 | Fact | Detail |
 |---|---|
 | Plan source | `eng/get-test-shard-plan.ps1` reads compiled MSTest metadata; exact `ClassName=` predicates |
-| Fail-closed | Invalid index/count, missing assembly, unreadable metadata, unsafe class name, zero classes, empty shard, overlap, incomplete assignment |
+| Fail-closed | Same refusals as `CI_POLICY.md` § Pull-Request Test Partition |
 | Weighting | Hosted legs: duration profile (below). Local and unsharded runs: static case weight |
 | Assignment | Greedy: classes sorted by balance weight descending (ties by ordinal class name), each placed on the lowest-score shard (cumulative weight); every shard must end non-empty |
 | Windows and Linux partitions | Fixed by `eng/shard-duration-profile.json` and the commit's compiled test metadata; the workflow passes no per-run input (next section) |
@@ -17,7 +17,7 @@ Verified against `.github/workflows/ci.yml`, `eng/get-test-shard-plan.ps1` and `
 
 ## Cross-leg independence (no per-run calibration)
 
-Rule and reasons: `CI_POLICY.md` § Cross-leg independence. Decision 2026-12-22.
+Rules, forbidden coupling, and the re-check trigger live in `CI_POLICY.md` § Cross-leg independence (decision 2026-12-22). Implementation facts only:
 
 | Fact | Detail |
 |---|---|

@@ -160,13 +160,7 @@ This drift check is automated: `eng/verify-version-drift.ps1` runs at the top of
 
 ## Agent Session Release Gate
 
-Before declaring a session complete for release-impacting work:
-
-- build and tests pass
-- machine-readable catalog and written docs agree
-- stable vs experimental placement is intentional and documented
-- changed behavior is covered by tests or explicitly deferred with rationale
-- for material surface or tiering work, audit evidence exists or the lack of a deep-review pass is explicitly deferred with rationale
+Session-complete rules for release-impacting work live in [`AGENTS.md`](../AGENTS.md) (Standing Engineering Directives, including verify-before-done).
 
 ## CI Gate
 
