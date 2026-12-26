@@ -45,7 +45,9 @@ imports them. This decision does not change that.
 
 | Area | Effect |
 |---|---|
-| Response shapes and error categories | Unchanged |
+| Response shapes; new error categories | Unchanged; none |
+| Error categories, stable tools | Unchanged |
+| Error categories, experimental tools | `add_central_package_version_preview` and `migrate_package_preview` can answer the root-boundary refusal (`InvalidArgument`) where they succeeded or answered `InvalidOperation`; `migrate_package_preview` can also answer `InvalidOperation` where it succeeded |
 | Stable text | New `warnings` and `guidanceMessage` text |
 | Previously successful previews | May now return an empty `previewToken` |
 | Previous errors ("not enabled", `Directory.Packages.props` not found) for a declared id | Now success with `guidanceMessage` |
