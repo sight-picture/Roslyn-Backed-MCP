@@ -28,7 +28,6 @@ public static class CohesionAnalysisTools
         [Description("When true, exclude test classes (names/paths suggesting tests) from results after metrics are computed")] bool excludeTests = false,
         CancellationToken ct = default)
     {
-        ParameterValidation.ValidatePagination(0, limit, "offset", nameof(limit));
         return gate.RunReadAsync(workspaceId, async c =>
         {
             var scan = await cohesionAnalysisService.GetCohesionMetricsDetailedAsync(

@@ -368,14 +368,14 @@ public sealed class SymbolSearchPaginationTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
-    [DataRow(-3, "greater than 0")]
-    [DataRow(0, "greater than 0")]
-    [DataRow(51, "must not exceed 50")]
-    public async Task SymbolSearch_InvalidLimit_PublishesRange(int limit, string bound)
+    [DataRow(-3)]
+    [DataRow(0)]
+    [DataRow(51)]
+    public async Task SymbolSearch_InvalidLimit_PublishesRange(int limit)
     {
         var exception = await Assert.ThrowsExactlyAsync<PublicArgumentException>(() =>
             SymbolTools.SearchSymbols(null, WorkspaceExecutionGate, SymbolSearchService, WorkspaceId, "Animal", limit: limit));
-        ParameterValidationTests.AssertPublicEnvelope(exception, "limit", bound);
+        ParameterValidationTests.AssertPublicEnvelope(exception, "limit", "between 1 and 50");
     }
 
     [TestMethod]

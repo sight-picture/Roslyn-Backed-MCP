@@ -67,10 +67,10 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
     [TestMethod]
     [DataRow("limit", 0, "greater than 0")]
     [DataRow("limit", -1, "greater than 0")]
-    [DataRow("offset", -1, "greater than or equal to 0")]
+    [DataRow("offset", -1, "non-negative")]
     [DataRow("failuresLimit", 0, "greater than 0")]
     [DataRow("failuresLimit", -1, "greater than 0")]
-    [DataRow("failuresOffset", -1, "greater than or equal to 0")]
+    [DataRow("failuresOffset", -1, "non-negative")]
     public async Task ValidationRefusal_PreservesParameterAndBounds(string parameter, int value, string correction)
     {
         var isRun = parameter.StartsWith("failures", StringComparison.Ordinal);
@@ -111,10 +111,10 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
 
         foreach (var (tool, parameter, value, correction) in new[]
         {
-            ("test_discover", "limit", 0, "Limit must be greater than 0."),
-            ("test_discover", "offset", -1, "Offset must be greater than or equal to 0."),
-            ("test_run", "failuresLimit", 0, "Limit must be greater than 0."),
-            ("test_run", "failuresOffset", -1, "Offset must be greater than or equal to 0."),
+            ("test_discover", "limit", 0, "limit must be greater than 0."),
+            ("test_discover", "offset", -1, "offset must be non-negative."),
+            ("test_run", "failuresLimit", 0, "failuresLimit must be greater than 0."),
+            ("test_run", "failuresOffset", -1, "failuresOffset must be non-negative."),
             ("impact_analysis", "declarationsLimit", 0, "declarationsLimit must be >= 1."),
             ("get_source_text", "maxChars", 0, "maxChars must be greater than 0 (got 0)."),
             ("get_source_text", "startLine", 0, "startLine must be >= 1 (got 0)."),
@@ -205,6 +205,27 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
             StringAssert.Contains(description, "same value");
             Assert.IsFalse(description.Contains("exactly one", StringComparison.OrdinalIgnoreCase), description);
         }
+    }
+
+    [TestMethod]
+    [DataRow("test_discover", "limit", 1001)]
+    [DataRow("test_run", "failuresLimit", 1001)]
+    [DataRow("get_cohesion_metrics", "limit", -1)]
+    [DataRow("get_cohesion_metrics", "limit", 0)]
+    [DataRow("get_cohesion_metrics", "limit", 1001)]
+    [DataRow("suggest_refactorings", "limit", -1)]
+    [DataRow("suggest_refactorings", "limit", 0)]
+    [DataRow("suggest_refactorings", "limit", 1001)]
+    public async Task StableTools_KeepAcceptingPageSizesTheyNeverCapped(string tool, string parameter, int value)
+    {
+        await using var harness = await ProductionParityMcpHarness.CreateAsync("host-accepted-page-sizes", "2025-11-25");
+        var (workspaceId, _, _) = await LoadWireWorkspaceAsync(harness);
+        var args = new Dictionary<string, object?> { ["workspaceId"] = workspaceId, [parameter] = value };
+        if (tool == "test_run") args["filter"] = "FullyQualifiedName~NoSuchTest";
+
+        var result = await harness.Client.CallToolAsync(tool, args, cancellationToken: CancellationToken.None);
+
+        Assert.IsFalse(result.IsError == true, result.Content.OfType<TextContentBlock>().Single().Text);
     }
 
     private static async Task<(string WorkspaceId, string FilePath, int LineCount)> LoadWireWorkspaceAsync(
