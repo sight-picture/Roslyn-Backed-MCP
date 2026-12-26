@@ -206,7 +206,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
             ct).ConfigureAwait(false);
         var newSolution = formattedSource.Project.Solution;
 
-        // Add new document. Item #1 — pass folders so MSBuildWorkspace's TryApplyChanges
+        // Add new document. Pass folders so MSBuildWorkspace's TryApplyChanges
         // resolves the disk path consistently with our explicit write.
         var targetFileName = Path.GetFileName(resolvedTargetPath);
         var targetProject = newSolution.GetProject(sourceDocument.Project.Id)!;

@@ -24,14 +24,13 @@ public interface IWorkspaceManager : IWorkspaceReloader
     /// reloaded workspace's identifier.
     /// </summary>
     /// <remarks>
-    /// Item #7 (<c>compile-check-stale-assembly-refs-post-reload</c>) — version-keyed caches
-    /// already invalidate themselves on the next read when the workspace version changes, but
-    /// some Roslyn internals hold references that survive across the <c>OpenSolutionAsync</c>
-    /// refresh. Exposing an explicit reload signal lets caches drop their entries synchronously
-    /// with the reload, eliminating the small-but-real window where a tool can observe a
-    /// stale cached <see cref="Microsoft.CodeAnalysis.Compilation"/> (and its associated
-    /// <see cref="Microsoft.CodeAnalysis.MetadataReference"/> handles) between reload
-    /// completion and the version check. Handlers must not throw; the manager swallows
+    /// Version-keyed caches already invalidate themselves on the next read when the workspace
+    /// version changes, but some Roslyn internals hold references that survive across the
+    /// <c>OpenSolutionAsync</c> refresh. Exposing an explicit reload signal lets caches drop
+    /// their entries synchronously with the reload, eliminating the small-but-real window where
+    /// a tool can observe a stale cached <see cref="Microsoft.CodeAnalysis.Compilation"/> (and
+    /// its associated <see cref="Microsoft.CodeAnalysis.MetadataReference"/> handles) between
+    /// reload completion and the version check. Handlers must not throw; the manager swallows
     /// handler exceptions so a misbehaving subscriber cannot break the reload path.
     /// </remarks>
     event Action<string>? WorkspaceReloaded;
@@ -98,20 +97,26 @@ public interface IWorkspaceManager : IWorkspaceReloader
     /// Returns the current status for the specified workspace session.
     /// </summary>
     /// <remarks>
-    /// Prefer <see cref="GetStatusAsync"/> when the call site can await — it uses the workspace load lock asynchronously
-    /// instead of blocking a thread while the lock is held.
+    /// Lock-free read of thread-safe session fields. Prefer <see cref="GetStatusAsync"/> when
+    /// the call site can await — the async overload only honors cancellation; neither waits on
+    /// the load lock.
     /// </remarks>
     /// <param name="workspaceId">The workspace session identifier.</param>
-    /// <exception cref="System.Collections.Generic.KeyNotFoundException">Thrown when no session with <paramref name="workspaceId"/> exists.</exception>
+    /// <exception cref="WorkspaceNotFoundException">Thrown when no session with <paramref name="workspaceId"/> exists.</exception>
+    /// <exception cref="WorkspaceEvictedException">Thrown when the session was evicted from the live set.</exception>
     WorkspaceStatusDto GetStatus(string workspaceId);
 
     /// <summary>
-    /// Returns the current status for the specified workspace session, waiting on the same load lock as
-    /// <see cref="GetStatus"/> without blocking a thread while the lock is held.
+    /// Returns the current status for the specified workspace session.
     /// </summary>
+    /// <remarks>
+    /// Lock-free read of the same thread-safe session fields as <see cref="GetStatus"/>. The
+    /// only extra work is honoring <paramref name="cancellationToken"/> before returning.
+    /// </remarks>
     /// <param name="workspaceId">The workspace session identifier.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <exception cref="System.Collections.Generic.KeyNotFoundException">Thrown when no session with <paramref name="workspaceId"/> exists.</exception>
+    /// <exception cref="WorkspaceNotFoundException">Thrown when no session with <paramref name="workspaceId"/> exists.</exception>
+    /// <exception cref="WorkspaceEvictedException">Thrown when the session was evicted from the live set.</exception>
     Task<WorkspaceStatusDto> GetStatusAsync(string workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>

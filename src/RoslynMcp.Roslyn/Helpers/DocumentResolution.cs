@@ -21,38 +21,16 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// had just resolved successfully on the same turn.
 /// </para>
 /// <para>
-/// <see cref="GetDocumentOrThrow"/> and <see cref="GetDocumentFromFreshSolutionOrThrow"/>
-/// centralize the resolver: both ask the <see cref="IWorkspaceManager"/> for <i>its current</i>
-/// snapshot at the moment of the call — never a cached reference — and raise a single consistent
-/// <see cref="InvalidOperationException"/> when the file is not in the workspace. Preview tools
-/// that need the solution alongside the document use the second overload, which returns the same
-/// snapshot used to resolve the document so subsequent diff / apply steps stay internally
-/// consistent.
+/// <see cref="GetDocumentFromFreshSolutionOrThrow"/> centralizes the resolver: it asks the
+/// <see cref="IWorkspaceManager"/> for <i>its current</i> snapshot at the moment of the call —
+/// never a cached reference — and raises a single consistent <see cref="InvalidOperationException"/>
+/// when the file is not in the workspace. Preview tools that need the solution alongside the
+/// document get the same snapshot used to resolve the document so subsequent diff / apply steps
+/// stay internally consistent.
 /// </para>
 /// </remarks>
 internal static class DocumentResolution
 {
-    /// <summary>
-    /// Re-acquires the current <see cref="Solution"/> from <paramref name="workspace"/> and
-    /// resolves <paramref name="filePath"/> to its matching <see cref="Document"/>. Throws a
-    /// consistent <see cref="InvalidOperationException"/> when the file is not part of the
-    /// workspace session.
-    /// </summary>
-    /// <remarks>
-    /// Use this overload when the caller only needs the document. Callers that also need the
-    /// owning solution (for later diffing or preview storage) should use
-    /// <see cref="GetDocumentFromFreshSolutionOrThrow"/> to guarantee both references come from
-    /// the same snapshot.
-    /// </remarks>
-    public static Document GetDocumentOrThrow(
-        IWorkspaceManager workspace,
-        string workspaceId,
-        string filePath)
-    {
-        var (_, document) = GetDocumentFromFreshSolutionOrThrow(workspace, workspaceId, filePath);
-        return document;
-    }
-
     /// <summary>
     /// Re-acquires the current <see cref="Solution"/> from <paramref name="workspace"/> and
     /// resolves <paramref name="filePath"/> to its matching <see cref="Document"/>, returning

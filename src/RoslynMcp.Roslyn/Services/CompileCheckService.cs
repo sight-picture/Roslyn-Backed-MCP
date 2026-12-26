@@ -255,7 +255,7 @@ public sealed class CompileCheckService : ICompileCheckService
     }
 
     /// <summary>
-    /// Combines the zero-projects diagnostic hint (Item #6) with the CS0234-flood
+    /// Combines the zero-projects diagnostic hint with the CS0234-flood
     /// restore hint into a single user-facing message, returning <see langword="null"/>
     /// when neither applies. Mirrors the pre-extraction ordering (zero-projects
     /// first, space, then restore) to preserve the exact wire string that existing
@@ -276,7 +276,6 @@ public sealed class CompileCheckService : ICompileCheckService
               "Run 'dotnet restore' on the solution, then call workspace_reload."
             : null;
 
-        // Item #6: compile-check-zero-projects-claimed-success-after-reload.
         // When the filter (or a mid-reload race) leaves us with zero projects to evaluate,
         // returning Success=true with CompletedProjects=0 lets agents trust a vacuous pass
         // and ship broken code. Fail loud with a structured hint — this mirrors what the
@@ -347,7 +346,7 @@ public sealed class CompileCheckService : ICompileCheckService
         // them can match a path that is not in the workspace), so a solution carrying thousands
         // of real errors reported Success=true/ErrorCount=0. Returning an empty project list
         // drives CompletedProjects==0/TotalProjects==0, which the Success precondition already
-        // treats as a failure — the same contract Item #6 established for a projectFilter miss.
+        // treats as a failure — the same contract as a projectFilter miss.
         if (owningProjects.Count == 0)
         {
             return ([],

@@ -270,12 +270,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Roslyn/ServiceCollectionExtensions.cs",
-    "Member": "M:RoslynMcp.Roslyn.ServiceCollectionExtensions.AddRoslynServices(Microsoft.Extensions.DependencyInjection.IServiceCollection)",
-    "Fingerprint": "A9AF8D9A6F46CEA95F93B4BCD8D43745D1247B0ADCCEC7EC3B25B46E2D3AAD5A",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Roslyn/Services/BatchTestScaffolder.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.BatchTestScaffolder.CreateBatchScaffoldContext(System.String,RoslynMcp.Core.Models.ScaffoldTestBatchDto)",
     "Fingerprint": "3C0D6F2451264AFCD7AD66E3D7536F45951B28C3A91E250D8E2FA7E8E9FEFD55",
