@@ -43,7 +43,7 @@ internal static class StructuredWorkspaceResolver
         RequestContext<CallToolRequestParams> context,
         string toolName) =>
         context.Services?.GetService<IWorkspaceManager>() is not null &&
-        ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(toolName);
+        ElicitationAllowlistPolicy.IsWorkspaceIdEligible(toolName);
 
     internal static bool HasAuthoritativeWorkspacePathResponse(
         RequestContext<CallToolRequestParams> context) =>
@@ -61,7 +61,7 @@ internal static class StructuredWorkspaceResolver
     {
         var workspaceManager = context.Services?.GetService<IWorkspaceManager>();
         if (workspaceManager is null ||
-            !ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(toolName))
+            !ElicitationAllowlistPolicy.IsWorkspaceIdEligible(toolName))
         {
             return default;
         }
@@ -151,10 +151,6 @@ internal static class StructuredWorkspaceResolver
                         ? new ResolutionOutcome(TerminalException: null, ShouldTryPathRecovery: true)
                         : new ResolutionOutcome(autoLoadFastFail, ShouldTryPathRecovery: false);
                 }
-
-            case WorkspaceIdAutoResolution.Explicit:
-                // Explicit input is short-circuited above. Keep this defensive branch silent.
-                return default;
 
             default:
                 throw new InvalidOperationException($"Unknown workspace resolution result '{resolution}'.");

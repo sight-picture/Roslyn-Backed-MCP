@@ -131,56 +131,38 @@ public sealed class ElicitationAllowlistPolicyTests
         Assert.IsFalse(ElicitationAllowlistPolicy.IsElicitationAllowedFor(null, null));
     }
 
-    // ── IsWorkspaceIdRecoveryAllowedFor ───────────────────────────────────────
+    // ── IsWorkspaceIdEligible ─────────────────────────────────────────────────
 
     [TestMethod]
-    public void IsWorkspaceIdRecoveryAllowedFor_OptionalWorkspaceIdReadOnlyTool_ReturnsTrue()
+    public void IsWorkspaceIdEligible_OptionalWorkspaceIdReadOnlyTool_ReturnsTrue()
     {
-        // The recovery gate is decoupled from the Required flag, so read-only tools that flipped
-        // workspaceId to Required:false keep live pre-dispatch path elicitation recovery.
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("go_to_definition", "workspaceId"),
-            "Recovery must stay eligible for go_to_definition after workspaceId flipped to optional.");
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("find_references", "workspaceId"));
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("document_symbols", "workspaceId"));
+        // Eligibility is decoupled from the Required flag, so read-only tools that flipped
+        // workspaceId to Required:false keep live auto-resolution and path elicitation recovery.
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("go_to_definition"),
+            "Eligibility must stay true for go_to_definition after workspaceId flipped to optional.");
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("find_references"));
+        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("document_symbols"));
     }
 
     [TestMethod]
-    public void IsWorkspaceIdRecoveryAllowedFor_NonWorkspaceIdParam_ReturnsFalse()
+    public void IsElicitationAllowedFor_NonWorkspaceIdParam_OnEligibleTool_ReturnsFalse()
     {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("go_to_definition", "path"),
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsElicitationAllowedFor("go_to_definition", "path"),
             "Only the workspaceId parameter is eligible for the workspaceId recovery gate.");
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("find_references", "query"));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsElicitationAllowedFor("find_references", "query"));
     }
 
     [TestMethod]
-    public void IsWorkspaceIdRecoveryAllowedFor_DestructiveTool_ReturnsFalse()
+    public void IsWorkspaceIdEligible_DestructiveTool_ReturnsFalse()
     {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdRecoveryAllowedFor("apply_text_edit", "workspaceId"),
-            "Recovery must not auto-load-and-retry a destructive tool.");
-    }
-
-    // ── IsWorkspaceIdAutoResolveAllowedFor ────────────────────────────────────
-
-    [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_ReadOnlyWorkspaceScopedTool_ReturnsTrue()
-    {
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("go_to_definition"),
-            "Read-only, non-destructive tools declaring a string workspaceId are auto-resolve eligible.");
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("find_references"));
-        Assert.IsTrue(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("document_symbols"));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible("apply_text_edit"),
+            "Destructive edit tools must not have workspaceId auto-resolved or recovered.");
     }
 
     [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_DestructiveTool_ReturnsFalse()
+    public void IsWorkspaceIdEligible_NullOrEmpty_ReturnsFalse()
     {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor("apply_text_edit"),
-            "Destructive edit tools must not have workspaceId auto-resolved pre-dispatch.");
-    }
-
-    [TestMethod]
-    public void IsWorkspaceIdAutoResolveAllowedFor_NullOrEmpty_ReturnsFalse()
-    {
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(null));
-        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdAutoResolveAllowedFor(""));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible(null));
+        Assert.IsFalse(ElicitationAllowlistPolicy.IsWorkspaceIdEligible(""));
     }
 }

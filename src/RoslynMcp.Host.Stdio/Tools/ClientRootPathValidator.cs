@@ -87,7 +87,7 @@ internal static class ClientRootPathValidator
         }
 
         var canonicalPath = ResolvePath(path);
-        if (!ConfiguredRootBoundary.IsPathAllowed(
+        if (!ConfiguredRootBoundary.IsPathUnderAnyRoot(
                 canonicalPath,
                 configuredRoots,
                 expandSanctionedRoots))
@@ -124,15 +124,6 @@ internal static class ClientRootPathValidator
         "Path validation failed: no sanctioned roots are configured. " +
         "Configure ROSLYNMCP_SANCTIONED_ROOTS or explicitly set " +
         "ROSLYNMCP_PATH_VALIDATION_FAIL_OPEN=true for compatibility.";
-
-    internal static Task<string> ResolvePathAsync(string path, CancellationToken ct) =>
-        Task.Run(() => ResolvePath(path), ct);
-
-    internal static bool IsPathUnderAnyRoot(
-        string fullPath,
-        IReadOnlyList<string> rootPaths,
-        bool expandSanctionedRoots) =>
-        ConfiguredRootBoundary.IsPathUnderAnyRoot(fullPath, rootPaths, expandSanctionedRoots);
 
     internal static string ResolvePath(string path) =>
         ConfiguredRootBoundary.ResolvePath(path);

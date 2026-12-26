@@ -34,7 +34,7 @@ public static partial class ServerSurfaceCatalog
 
     // solutiondiscoveryhelper-hotpath-perf: name-keyed index over the same Tools list, built once
     // (Tools is a build-once immutable Lazy, never mutated), so hot-path eligibility checks in the
-    // ElicitationAllowlistPolicy (IsWorkspaceIdRecoveryAllowedFor / IsWorkspaceIdAutoResolveAllowedFor) are
+    // ElicitationAllowlistPolicy.IsWorkspaceIdEligible is
     // O(1) instead of an O(n) linear FirstOrDefault scan of the full catalog per read-only call.
     // Built from Tools itself — never from the six partial arrays — to avoid drift.
     private static readonly Lazy<IReadOnlyDictionary<string, SurfaceEntry>> s_toolsByName = new(

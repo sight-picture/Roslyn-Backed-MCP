@@ -976,7 +976,7 @@ public class ClientRootPathValidatorTests
     public void IsPathUnderAnyRoot_Path_Inside_Root_Allowed()
     {
         var roots = new[] { P(@"C:\repo\main") };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\main\src\file.cs"), roots, expandSanctionedRoots: false));
     }
 
@@ -984,7 +984,7 @@ public class ClientRootPathValidatorTests
     public void IsPathUnderAnyRoot_Path_Equal_To_Root_Allowed()
     {
         var roots = new[] { P(@"C:\repo\main") };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\main"), roots, expandSanctionedRoots: false));
     }
 
@@ -994,7 +994,7 @@ public class ClientRootPathValidatorTests
         // The whole reason this initiative exists: a sibling worktree at parent/.worktrees/foo
         // is structurally OUTSIDE parent/main — without the opt-in flag it must be rejected.
         var roots = new[] { P(@"C:\repo\main") };
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\sibling\src\file.cs"), roots, expandSanctionedRoots: false));
     }
 
@@ -1004,7 +1004,7 @@ public class ClientRootPathValidatorTests
         // With expandSanctionedRoots=true, the parent directory (/repo on Linux, C:\repo on Windows)
         // is also accepted, so a sibling at {parent}/sibling falls under the widened allowlist.
         var roots = new[] { P(@"C:\repo\main") };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\sibling\src\file.cs"), roots, expandSanctionedRoots: true));
     }
 
@@ -1014,7 +1014,7 @@ public class ClientRootPathValidatorTests
         // An external sibling worktree at ../<repo>-<suffix> of a root whose parent is a drive root
         // (every local repo lives at D:\<repo>): admitted by prefix-scoped widening.
         var roots = new[] { P(@"D:\TradeWise") };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\TradeWise-surface-audit-20260511\src\App.csproj"),
             roots,
             expandSanctionedRoots: true));
@@ -1025,7 +1025,7 @@ public class ClientRootPathValidatorTests
     {
         // Widening is exactly ONE level — a grandparent path must still be rejected.
         var roots = new[] { P(@"D:\Dev\TradeWise") };
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\Other\anything.cs"), roots, expandSanctionedRoots: true));
     }
 
@@ -1037,34 +1037,34 @@ public class ClientRootPathValidatorTests
         var roots = new[] { P(@"D:\repo") };
 
         // Positive cases: rejected by the previous implementation (red before the fix).
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo-audit-x\src\a.cs"), roots, expandSanctionedRoots: true));
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo-x"), roots, expandSanctionedRoots: true));
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo--double\a.cs"), roots, expandSanctionedRoots: true));
 
         // Controls: also rejected by the previous implementation, pinned so the new
         // implementation cannot regress into whole-drive or loose-prefix acceptance.
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo-\a.cs"), roots, expandSanctionedRoots: true), "empty suffix");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo2\a.cs"), roots, expandSanctionedRoots: true), "no separator after the root name");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repository\a.cs"), roots, expandSanctionedRoots: true), "name merely starts with the root name");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\other\a.cs"), roots, expandSanctionedRoots: true), "unrelated sibling");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\a-repo-x\a.cs"), roots, expandSanctionedRoots: true), "prefix must anchor at the sibling name");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\other\repo-x\a.cs"), roots, expandSanctionedRoots: true), "only direct siblings, not nested");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\"), roots, expandSanctionedRoots: true), "the drive root itself");
 
         // Controls: the flag is required.
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo-audit-x\src\a.cs"), roots, expandSanctionedRoots: false));
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo-x"), roots, expandSanctionedRoots: false));
     }
 
@@ -1072,7 +1072,7 @@ public class ClientRootPathValidatorTests
     public void IsPathUnderAnyRoot_Drive_Root_Parent_Widening_Uses_Platform_Case_Comparison()
     {
         var roots = new[] { P(@"D:\repo") };
-        var accepted = ClientRootPathValidator.IsPathUnderAnyRoot(
+        var accepted = ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\REPO-x\a.cs"), roots, expandSanctionedRoots: true);
         Assert.AreEqual(OperatingSystem.IsWindows(), accepted,
             "Prefix matching must use the boundary's platform comparison, like every other root check.");
@@ -1085,9 +1085,9 @@ public class ClientRootPathValidatorTests
         // sibling prefix "-" (accepting "<root>-x"). Decision: '/' on Linux behaves like 'D:\'.
         var driveRoot = Path.GetPathRoot(P(@"D:\repo"))!;
         var roots = new[] { driveRoot };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\repo\a.cs"), roots, expandSanctionedRoots: true), "control: the root itself covers its subtree");
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             "-x" + Path.DirectorySeparatorChar + "a.cs", roots, expandSanctionedRoots: true));
     }
 
@@ -1096,9 +1096,9 @@ public class ClientRootPathValidatorTests
     {
         // Control: unchanged one-level widening for ordinary parents (D:\Dev, /Dev).
         var roots = new[] { P(@"D:\Dev\repo") };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\Dev\anything\a.cs"), roots, expandSanctionedRoots: true));
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"D:\other\a.cs"), roots, expandSanctionedRoots: true));
     }
 
@@ -1108,7 +1108,7 @@ public class ClientRootPathValidatorTests
         // Trailing separator in the root must not cause a false negative.
         var trailingSlash = P(@"C:\repo\main") + Path.DirectorySeparatorChar;
         var roots = new[] { trailingSlash };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\main\src\file.cs"), roots, expandSanctionedRoots: false));
     }
 
@@ -1118,14 +1118,14 @@ public class ClientRootPathValidatorTests
         // Naive prefix match would allow /repo/main2 against root /repo/main —
         // normalized comparison must reject this.
         var roots = new[] { P(@"C:\repo\main") };
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\repo\main2\file.cs"), roots, expandSanctionedRoots: false));
     }
 
     [TestMethod]
     public void IsPathUnderAnyRoot_Empty_Roots_Rejects()
     {
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             P(@"C:\any\path"), Array.Empty<string>(), expandSanctionedRoots: true));
     }
 
@@ -1141,7 +1141,7 @@ public class ClientRootPathValidatorTests
         }
 
         var roots = new[] { @"C:\Repo\Main" };
-        Assert.IsTrue(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsTrue(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             @"C:\repo\main\src\file.cs", roots, expandSanctionedRoots: false));
     }
 
@@ -1154,34 +1154,10 @@ public class ClientRootPathValidatorTests
             return;
         }
 
-        Assert.IsFalse(ClientRootPathValidator.IsPathUnderAnyRoot(
+        Assert.IsFalse(ConfiguredRootBoundary.IsPathUnderAnyRoot(
             "/repo/main/src/file.cs",
             ["/repo/Main"],
             expandSanctionedRoots: false));
-    }
-
-    [TestMethod]
-    public async Task ResolvePathAsync_MatchesCanonicalSyncResult()
-    {
-        var path = Path.Combine(TestTempRoot.Current, "RoslynMcp", "..", "RoslynMcp", "future.cs");
-
-        var resolved = await ClientRootPathValidator.ResolvePathAsync(
-            path,
-            CancellationToken.None);
-
-        Assert.AreEqual(ClientRootPathValidator.ResolvePath(path), resolved);
-    }
-
-    [TestMethod]
-    public async Task ResolvePathAsync_PreCancelled_DoesNotStartFilesystemWork()
-    {
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-
-        await Assert.ThrowsExactlyAsync<TaskCanceledException>(
-            () => ClientRootPathValidator.ResolvePathAsync(
-                Path.Combine(TestTempRoot.Current, "future.cs"),
-                cancellation.Token));
     }
 
     /// <summary>

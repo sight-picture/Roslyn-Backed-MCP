@@ -70,12 +70,6 @@ internal static class ConfiguredRootBoundary
         return roots;
     }
 
-    internal static bool IsPathAllowed(
-        string canonicalPath,
-        IReadOnlyList<string> canonicalConfiguredRoots,
-        bool expandSanctionedRoots) =>
-        IsPathUnderAnyRoot(canonicalPath, canonicalConfiguredRoots, expandSanctionedRoots);
-
     internal static bool IsPathUnderAnyRoot(
         string canonicalPath,
         IReadOnlyList<string> canonicalRoots,

@@ -2,8 +2,8 @@
 // analyzers/ServerSurfaceCatalogAnalyzer/StdoutWriteAnalyzer.cs for the analyzer
 // implementation; these tests exercise its stdout/stderr boundary:
 //
-//   (a) current Program.cs contents (Console.Out.Flush() + Console.Error.WriteLine
-//       in ReadEnv) pass — analyzer emits zero diagnostics
+//   (a) a Host.Stdio-shaped compilation with allow-listed Flush and Console.Error
+//       writes passes — analyzer emits zero diagnostics
 //   (b) a synthetic Console.WriteLine("test") fails with RMCP010
 //   (c) Console.Out.WriteLine, Console.Out.Write, Trace.WriteLine all flagged
 //   (d) Console.Error.* calls pass (stderr is the canonical diagnostic channel)
@@ -30,10 +30,8 @@ public sealed class StdoutWriteAnalyzerTests
     [TestMethod]
     public async Task NoDiagnostics_ForCurrentProgramContents_OnlyFlushAndStderrWrites()
     {
-        // Mirrors the actual Program.cs surface circa 2026-04-26: the only stdout-adjacent
-        // calls are Console.Out.Flush() (protocol framing) and Console.Out.FlushAsync(); all
-        // diagnostic writes go through Console.Error.WriteLine. Analyzer must emit zero
-        // diagnostics on this shape — that is the entire premise of the audit.
+        // Allow-listed Flush plus stderr diagnostics must emit zero RMCP010 diagnostics.
+        // Program.cs no longer calls Console.Out.Flush(); this surrogate pins the allow-list.
         var source = """
             using System;
 

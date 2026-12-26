@@ -23,7 +23,7 @@ public sealed class StructuredCallToolFilterElicitationTests
             paramName: "arguments");
 
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult("workspace_load", binderException);
+        var result = StructuredResultProjector.BuildErrorResult("workspace_load", binderException);
 
         Assert.IsTrue(result.IsError,
             "The fallback envelope retains IsError=true so the caller can self-correct on retry.");

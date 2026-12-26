@@ -171,7 +171,7 @@ public sealed class WorkspaceToolsIntegrationTests : SharedWorkspaceTestBase
         {
             var json = result.TextPayload();
             using var metrics = AmbientGateMetrics.BeginRequest();
-            var projected = StructuredCallToolFilter.InjectMetaIntoContent(
+            var projected = StructuredResultProjector.InjectMetaIntoContent(
                 result,
                 tool);
 

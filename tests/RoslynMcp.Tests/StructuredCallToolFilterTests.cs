@@ -23,14 +23,14 @@ namespace RoslynMcp.Tests;
 ///   <item>Handler-thrown exceptions classified by <see cref="Tools.ToolErrorHandler.ClassifyError"/>.</item>
 ///   <item><see cref="OperationCanceledException"/> propagation (cooperative cancellation is
 ///         a protocol-level signal, not a tool-execution error).</item>
-///   <item><see cref="StructuredCallToolFilter.InjectMetaIntoContent"/> forwards success projection to
-///         <see cref="StructuredResultProjector"/>, which delegates to <see cref="StructuredCallContentProjector"/>.</item>
+///   <item><see cref="StructuredResultProjector.InjectMetaIntoContent"/> success projection,
+///         which delegates to <see cref="StructuredCallContentProjector"/>.</item>
 /// </list>
 ///
 /// <para>
-/// Error-envelope assertions target <see cref="StructuredCallToolFilter.BuildErrorResult"/>.
+/// Error-envelope assertions target <see cref="StructuredResultProjector.BuildErrorResult"/>.
 /// Success projection behavior is owned by <see cref="StructuredCallContentProjectorTests"/>;
-/// this suite retains one thin assertion for the filter's forwarding delegate. The cancellation
+/// this suite retains one thin assertion against the projector. The cancellation
 /// assertion executes the outer filter with a real <see cref="RequestContext{TParams}"/> so it
 /// pins the catch ordering rather than merely documenting it.
 /// </para>
@@ -52,7 +52,7 @@ public sealed class StructuredCallToolFilterTests
             paramName: "arguments");
 
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult("workspace_load", binderException);
+        var result = StructuredResultProjector.BuildErrorResult("workspace_load", binderException);
 
         Assert.IsTrue(result.IsError, "Pre-binding failures must surface as IsError=true per SEP-1303.");
         Assert.AreEqual(1, result.Content!.Count, "Error envelope should contain exactly one content block.");
@@ -73,7 +73,7 @@ public sealed class StructuredCallToolFilterTests
         var binderException = new ArgumentNullException(paramName: "workspaceId");
 
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult("workspace_status", binderException);
+        var result = StructuredResultProjector.BuildErrorResult("workspace_status", binderException);
 
         var text = ((TextContentBlock)result.Content![0]).Text;
         using var document = JsonDocument.Parse(text);
@@ -90,7 +90,7 @@ public sealed class StructuredCallToolFilterTests
         var binderException = new JsonException("Unexpected token 'Number' while parsing 'path'.");
 
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult("workspace_load", binderException);
+        var result = StructuredResultProjector.BuildErrorResult("workspace_load", binderException);
 
         var text = ((TextContentBlock)result.Content![0]).Text;
         using var document = JsonDocument.Parse(text);
@@ -106,7 +106,7 @@ public sealed class StructuredCallToolFilterTests
     public void BuildErrorResult_KeyNotFound_ClassifiesAsNotFound()
     {
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult(
+        var result = StructuredResultProjector.BuildErrorResult(
             "symbol_info",
             new KeyNotFoundException("No symbol resolved for 'Foo.Bar'."));
 
@@ -120,7 +120,7 @@ public sealed class StructuredCallToolFilterTests
     public void BuildErrorResult_UnrecognizedException_ClassifiesAsInternalError()
     {
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult(
+        var result = StructuredResultProjector.BuildErrorResult(
             "compile_check",
             new NullReferenceException("Object reference not set to an instance of an object."));
 
@@ -138,7 +138,7 @@ public sealed class StructuredCallToolFilterTests
     public void BuildErrorResult_ValidateRecentGitChanges_UsesCanonicalStructuredEnvelope()
     {
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult(
+        var result = StructuredResultProjector.BuildErrorResult(
             "validate_recent_git_changes",
             new InvalidOperationException("injected validation failure"));
 
@@ -161,7 +161,7 @@ public sealed class StructuredCallToolFilterTests
         var transportEx = new InvalidOperationException("Not connected");
 
         using var scope = AmbientGateMetrics.BeginRequest();
-        var result = StructuredCallToolFilter.BuildErrorResult("compile_check", transportEx);
+        var result = StructuredResultProjector.BuildErrorResult("compile_check", transportEx);
 
         Assert.IsTrue(result.IsError,
             "Transport-disconnect errors must surface as IsError=true per SEP-1303.");
@@ -192,15 +192,15 @@ public sealed class StructuredCallToolFilterTests
             Content = [new TextContentBlock { Text = """{"result":"ok"}""" }],
         };
 
-        var result = StructuredCallToolFilter.InjectMetaIntoContent(input, "test_tool");
+        var result = StructuredResultProjector.InjectMetaIntoContent(input, "test_tool");
 
         Assert.AreSame(input, result,
-            "The compatibility delegate must preserve the projector's in-place result contract.");
+            "The projector must preserve its in-place result contract.");
         var text = ((TextContentBlock)result.Content![0]).Text;
         using var document = JsonDocument.Parse(text);
         var payload = document.RootElement;
         Assert.IsTrue(payload.TryGetProperty("_meta", out var meta),
-            "The compatibility delegate must forward object projection to StructuredCallContentProjector.");
+            "Object projection must inject _meta via StructuredCallContentProjector.");
         Assert.IsTrue(meta.TryGetProperty("queuedMs", out _));
     }
 

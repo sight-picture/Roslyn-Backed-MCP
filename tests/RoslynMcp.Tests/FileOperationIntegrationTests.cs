@@ -224,7 +224,7 @@ public sealed class FileOperationIntegrationTests : IsolatedWorkspaceTestBase
         var json = ToolErrorHandler.ClassifyAndFormat(error, "refusal_test");
         using var envelope = JsonDocument.Parse(json);
         var root = envelope.RootElement;
-        Assert.IsTrue(StructuredCallToolFilter.BuildErrorResult("refusal_test", error).IsError);
+        Assert.IsTrue(StructuredResultProjector.BuildErrorResult("refusal_test", error).IsError);
         Assert.AreEqual(parameter is null ? "InvalidOperation" : "InvalidArgument", root.GetProperty("category").GetString());
         Assert.AreEqual(parameter is null ? "InvalidOperationException" : "ArgumentException", root.GetProperty("exceptionType").GetString());
         StringAssert.Contains(root.GetProperty("message").GetString(), guidance);
