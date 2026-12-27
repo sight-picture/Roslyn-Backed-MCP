@@ -46,6 +46,41 @@ public sealed class CleanupFailureCollectorTests
     }
 
     [TestMethod]
+    public async Task DeleteDirectoriesAsync_RealFileSystemFailureIsReportedAndLaterDirectoryStillRuns()
+    {
+        var root1 = Path.Combine(TestTempRoot.Current, nameof(CleanupFailureCollectorTests), Guid.NewGuid().ToString("N"));
+        var root2 = Path.Combine(TestTempRoot.Current, nameof(CleanupFailureCollectorTests), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root1);
+        Directory.CreateDirectory(root2);
+        var expectedFailure = new IOException("Injected delete failure.");
+        try
+        {
+            var ex = await Assert.ThrowsExactlyAsync<AggregateException>(async () =>
+                await CleanupFailureCollector.DeleteDirectoriesAsync(
+                    [root1, root2],
+                    root =>
+                    {
+                        if (string.Equals(root, root1, StringComparison.Ordinal))
+                        {
+                            throw expectedFailure;
+                        }
+
+                        Directory.Delete(root, recursive: true);
+                    }));
+
+            Assert.AreEqual(1, ex.InnerExceptions.Count);
+            Assert.AreSame(expectedFailure, ex.InnerExceptions[0]);
+            Assert.IsFalse(Directory.Exists(root2),
+                "The second root's delete must still be attempted despite the first root's failure.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root1);
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root2);
+        }
+    }
+
+    [TestMethod]
     public async Task RunAfterFailureAsync_PrimaryAndCleanupFailuresRemainObservable()
     {
         var primaryFailure = new InvalidOperationException("injected assertion failure");

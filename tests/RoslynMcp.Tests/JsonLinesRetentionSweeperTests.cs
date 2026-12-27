@@ -12,7 +12,6 @@ namespace RoslynMcp.Tests;
 public sealed class JsonLinesRetentionSweeperTests
 {
     private const int OwnPid = 4242;
-    private const long Kilo = 1024;
     private static readonly DateTime _now = new(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
     private static readonly string _secretSentinel = "SWEEP-SECRET-SENTINEL";
 

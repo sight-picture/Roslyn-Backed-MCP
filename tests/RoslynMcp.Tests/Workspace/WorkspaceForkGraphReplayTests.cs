@@ -425,16 +425,19 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
         }
     }
 
-    internal static RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry CapturePreviewEntry(IPreviewStore store, string token)
+    internal static RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry? TryCapturePreviewEntry(IPreviewStore store, string token)
     {
         // The public tuple omits creation time, provenance and redemption ceiling.
         // Invoke the store's protected lookup to compare the complete authority without changing it.
         var lookup = typeof(BoundedStore<RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry>)
             .GetMethod("RetrieveEntry", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new AssertFailedException("Preview entry lookup is missing.");
-        return (RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry)(lookup.Invoke(store, [token])
-            ?? throw new AssertFailedException("Preview authority was consumed."));
+        return (RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry?)lookup.Invoke(store, [token]);
     }
+
+    internal static RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry CapturePreviewEntry(IPreviewStore store, string token)
+        => TryCapturePreviewEntry(store, token)
+            ?? throw new AssertFailedException("Preview authority was consumed.");
 
     private sealed class ChildConsumerBoundaryRunner(string sourceRoot, IDotnetCommandRunner inner) : IDotnetCommandRunner
     {

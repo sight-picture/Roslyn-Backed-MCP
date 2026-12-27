@@ -223,7 +223,7 @@ public sealed class DiagnosticIdentitySetTests
     }
 
     [TestMethod]
-    public void DiffTrigger_PreExistingErrorWithSeverityFlip_DoesNotFireWhenStillError()
+    public void DiffTrigger_UnchangedPreExistingError_DoesNotFire()
     {
         // The retro evidence cited a "pre-existing diagnostic flipped severity class on the
         // post-apply build path". When the diagnostic is still Error severity post-apply

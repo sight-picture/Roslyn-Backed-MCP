@@ -63,7 +63,7 @@ public sealed class McpServerSurfaceTestSkillTests
     {
         var skillPath = ResolveSkillPath();
         var contents = File.ReadAllText(skillPath);
-        var frontmatter = ExtractFrontmatter(contents, skillPath);
+        var frontmatter = SkillFrontmatterParser.Extract(contents, skillPath);
 
         AssertFrontmatterField(frontmatter, "name", expectedValue: SkillName, skillPath);
         AssertFrontmatterField(frontmatter, "description", expectedValue: null, skillPath);
@@ -455,30 +455,6 @@ public sealed class McpServerSurfaceTestSkillTests
     {
         var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
         return Path.Combine(repoRoot, "skills", SkillName, "SKILL.md");
-    }
-
-    private static Dictionary<string, string> ExtractFrontmatter(string contents, string skillPath)
-    {
-        var match = Regex.Match(contents, @"^---\s*\r?\n(?<body>.*?)\r?\n---\s*\r?\n", RegexOptions.Singleline);
-        Assert.IsTrue(match.Success,
-            $"mcp-server-surface-test SKILL.md at {skillPath} is missing a `---`-delimited frontmatter block at the file head.");
-
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var raw in match.Groups["body"].Value.Split('\n'))
-        {
-            var line = raw.TrimEnd('\r');
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var colon = line.IndexOf(':');
-            if (colon < 0) continue;
-            var key = line[..colon].Trim();
-            var value = line[(colon + 1)..].Trim();
-            if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            {
-                value = value[1..^1];
-            }
-            dict[key] = value;
-        }
-        return dict;
     }
 
     private static void AssertFrontmatterField(
