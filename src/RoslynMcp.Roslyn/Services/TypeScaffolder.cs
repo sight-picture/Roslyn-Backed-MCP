@@ -268,14 +268,11 @@ internal sealed class TypeScaffolder
             var parameters = string.Join(", ", method.Parameters.Select(FormatParameter));
             var constraints = BuildTypeParameterConstraints(method.TypeParameters);
             var returnType = method.ReturnsVoid ? "void" : method.ReturnType.ToMinimalDisplay();
-            var body = method.ReturnsVoid
-                ? "throw new NotImplementedException();"
-                : "throw new NotImplementedException();";
 
             return
                 $"    public {returnType} {method.Name}{typeParams}({parameters}){constraints}\n" +
                 "    {\n" +
-                $"        {body}\n" +
+                "        throw new NotImplementedException();\n" +
                 "    }\n";
         }
 

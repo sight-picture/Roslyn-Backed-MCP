@@ -251,7 +251,7 @@ public abstract class TestBase
             {
                 var workspaceId = getWorkspaceId();
                 if (workspaceId is not null)
-                    Assert.IsFalse(WorkspaceManager.HasSession(workspaceId),
+                    Assert.IsFalse(WorkspaceManager.ContainsWorkspace(workspaceId),
                         "The copied workspace must be closed before its fixture root is deleted.");
             }),
             CleanupFailureCollector.FromAction(() => DeleteDirectoryIfExists(copiedRoot))

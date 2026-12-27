@@ -5,48 +5,15 @@ using Microsoft.Extensions.Logging;
 namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
-/// Compares two csproj (or any MSBuild XML) files for <em>semantic</em> equivalence — that is,
-/// equality of the parsed XML tree ignoring trivia that does not affect MSBuild evaluation.
+/// Compares two csproj (or any MSBuild XML) files for semantic equivalence: equality of the
+/// parsed XML tree, ignoring trivia that does not affect MSBuild evaluation (whitespace, BOM,
+/// line endings).
 /// </summary>
 /// <remarks>
-/// <para>
-/// Closes <c>create-file-apply-csproj-side-effect-all-projects</c> (P2). When
-/// <see cref="Microsoft.CodeAnalysis.MSBuild.MSBuildWorkspace.TryApplyChanges(Microsoft.CodeAnalysis.Solution)"/>
-/// runs, MSBuild's project-file writer can reserialize untouched csprojs in the workspace —
-/// adding a UTF-8 BOM, converting LF line endings to CRLF, collapsing blank lines, and stripping
-/// the trailing newline. These changes are <em>semantically</em> equivalent (the build graph is
-/// identical) but they show up as noise in <c>git diff</c>, which pollutes PRs and confuses
-/// source-control tooling.
-/// </para>
-/// <para>
-/// <c>DocumentSetPersistenceService</c> snapshots every
-/// csproj before <c>TryApplyChanges</c>, then — after the call — compares on-disk bytes against
-/// the snapshot via this helper. If the diff is semantic (new <c>PackageReference</c>, new
-/// <c>Compile Include</c>, property change), the new bytes are kept. If the diff is trivia-only
-/// (whitespace, BOM, line endings), the snapshot is restored.
-/// </para>
-/// <para>
-/// Comparison strategy: parse both sides as <see cref="XDocument"/> with
-/// <see cref="LoadOptions.None"/> (so insignificant whitespace is normalized), then walk the
-/// element tree comparing:
-/// </para>
-/// <list type="bullet">
-///   <item><description>Element expanded name (namespace + local name).</description></item>
-///   <item><description>Attributes: set equality keyed by expanded name; values compared ordinally.</description></item>
-///   <item><description>Child elements: compared in order (MSBuild ordering is significant — <c>&lt;PackageReference&gt;</c> order inside an <c>&lt;ItemGroup&gt;</c> can affect transitive resolution, and <c>&lt;Target&gt;</c>s fire in definition order).</description></item>
-///   <item><description>Leaf text content: whitespace-trimmed ordinal comparison (MSBuild property values are whitespace-trimmed at evaluation — e.g., <c>&lt;TargetFramework&gt; net10.0 &lt;/TargetFramework&gt;</c> and <c>&lt;TargetFramework&gt;net10.0&lt;/TargetFramework&gt;</c> are semantically identical).</description></item>
-/// </list>
-/// <para>
-/// Leaf text content comparison is conservative: it only applies to elements that have no child
-/// elements and whose text is a single scalar value. Element content that mixes text and children
-/// (uncommon in MSBuild files but legal in XML) is compared ordinally on the combined content
-/// string, which is stricter than needed but never produces a false positive.
-/// </para>
-/// <para>
-/// <see cref="AreXmlEquivalent"/> is pure (no I/O) and returns <see langword="false"/> if XML parsing fails,
-/// which signals the caller to keep the new bytes (the safe default: preserve whatever
-/// MSBuild wrote rather than restore a snapshot that might have been intentionally changed).
-/// </para>
+/// Parse both sides as <see cref="XDocument"/> with <see cref="LoadOptions.None"/>, then walk
+/// the element tree comparing expanded names, attributes (set equality), child elements in
+/// order, and whitespace-trimmed leaf text. <see cref="AreXmlEquivalent"/> is pure and returns
+/// <see langword="false"/> if XML parsing fails so the caller keeps the new bytes.
 /// </remarks>
 internal static class CsprojSemanticEquality
 {

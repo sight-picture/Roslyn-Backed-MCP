@@ -1852,11 +1852,6 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         return session;
     }
 
-    /// <summary>
-    /// Checks whether a workspace session exists without throwing.
-    /// </summary>
-    public bool HasSession(string workspaceId) => _sessions.ContainsKey(workspaceId);
-
     private static string ValidateWorkspacePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path))

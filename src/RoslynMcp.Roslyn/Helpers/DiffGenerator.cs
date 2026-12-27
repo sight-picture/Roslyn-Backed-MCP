@@ -16,7 +16,7 @@ public static class DiffGenerator
     private const char NoNewlineMarker = '\uE003';
 
     /// <summary>
-    /// FLAG-6A: hard cap on per-file diff size in characters. If a generated diff would
+    /// Hard cap on per-file diff size in characters. If a generated diff would
     /// exceed this, the remainder is truncated with a marker. Caller-facing protection
     /// against single-letter identifier renames and similar pathological cases that can
     /// produce 70 KB+ diffs for trivial logical changes.
@@ -26,7 +26,7 @@ public static class DiffGenerator
     /// <summary>
     /// Produces a unified-diff string comparing <paramref name="oldText"/> with <paramref name="newText"/>.
     /// The output follows the standard <c>--- a/…</c> / <c>+++ b/…</c> unified format with 3-line context.
-    /// FLAG-6A: the output is capped at <see cref="DefaultMaxDiffChars"/> characters; any further
+    /// The output is capped at <see cref="DefaultMaxDiffChars"/> characters; any further
     /// hunks are replaced by a truncation marker so callers always get a self-contained, bounded diff.
     /// </summary>
     /// <param name="oldText">The original text.</param>
@@ -116,7 +116,7 @@ public static class DiffGenerator
         if (truncated)
         {
             sb.AppendLine($"@@ truncated @@");
-            sb.AppendLine($"# FLAG-6A: diff exceeded {maxChars} chars; {hunksWritten} hunk(s) shown, {hunksSkipped} hunk(s) omitted.");
+            sb.AppendLine($"# truncated: diff exceeded {maxChars} chars; {hunksWritten} hunk(s) shown, {hunksSkipped} hunk(s) omitted.");
             sb.AppendLine($"# Re-read the full file with the Read tool or rerun with a smaller scope.");
         }
 
