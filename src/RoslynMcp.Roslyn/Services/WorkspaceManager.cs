@@ -331,35 +331,12 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
     public bool IsStale(string workspaceId) =>
         ContainsWorkspace(workspaceId) && _fileWatcher.IsStale(workspaceId);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the file-watcher stale reason for the workspace, or <see langword="null"/> when
+    /// the workspace is unknown or not stale.
+    /// </summary>
     public string? GetStaleReason(string workspaceId) =>
         ContainsWorkspace(workspaceId) ? _fileWatcher.GetStaleReason(workspaceId) : null;
-
-    /// <inheritdoc />
-    public void EnsureFreshForWritePreview(string workspaceId)
-    {
-        // workspace-stale-after-external-edit-feedback: write-preview tools (change_signature_
-        // preview, move_type_to_file_preview, etc.) must refuse when the file watcher has
-        // observed an external edit the server did NOT produce. Applying against a drifted
-        // tree would compose edits from a snapshot that no longer matches disk, so the caller
-        // could silently clobber the external change at *_apply time. Auto-reload is the wrong
-        // remedy here — it would transparently swallow the drift. The caller must explicitly
-        // decide (workspace_reload to accept the new on-disk state, or revert the external
-        // edit and retry).
-        //
-        // The message contains "stale" so ToolErrorHandler.BuildExceptionMessage (which scans
-        // for stale-workspace indicators) appends the workspace_reload suggestion to the error
-        // envelope; the explicit workspace_reload mention below is the human-readable hint.
-        var reason = GetStaleReason(workspaceId);
-        if (reason == StaleReasons.ExternalEdit)
-        {
-            throw new InvalidOperationException(
-                $"Workspace '{workspaceId}' is stale due to an external edit (staleReason='{reason}'). " +
-                "A tracked .cs/.csproj/.slnx file changed on disk outside this server's apply channel. " +
-                "Write-preview tools refuse in this state to avoid composing edits against a drifted snapshot. " +
-                "Call workspace_reload to accept the on-disk state, then re-run the preview.");
-        }
-    }
 
     /// <summary>
     /// Returns the first live session whose <see cref="WorkspaceSession.LoadedPath"/> matches
@@ -1851,11 +1828,6 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
 
         return session;
     }
-
-    /// <summary>
-    /// Checks whether a workspace session exists without throwing.
-    /// </summary>
-    public bool HasSession(string workspaceId) => _sessions.ContainsKey(workspaceId);
 
     private static string ValidateWorkspacePath(string path)
     {

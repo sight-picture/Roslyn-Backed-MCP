@@ -1387,12 +1387,6 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceManager.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceManager.EnsureFreshForWritePreview(System.String)",
-    "Fingerprint": "E74D02711C33972106581F0E099EB8D9A78A2320C9A13B2925D5BDE543E110A6",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceManager.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceManager.LoadAsync(System.String,RoslynMcp.Roslyn.Contracts.EvictPolicy,System.Collections.Generic.IDictionary{System.String,System.String},System.Threading.CancellationToken)",
     "Fingerprint": "EFF46E95DF3AE1184797782F203AD8E5691215D09ECAFD3FA83EC6CEEB511C52",
     "Count": 1

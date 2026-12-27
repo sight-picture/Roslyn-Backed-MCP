@@ -416,7 +416,7 @@ public sealed class TruncatedPreviewApplyGateTests : IsolatedWorkspaceTestBase
         var truncatedChanges = new List<FileChangeDto>
         {
             new("Some/Real/File.cs", "@@ -1 +1 @@\n-old\n+new"),
-            new(SolutionDiffHelper.TruncatedSentinelFilePath, "# FLAG-6A omitted 12 files"),
+            new(SolutionDiffHelper.TruncatedSentinelFilePath, "# truncated: omitted 12 files"),
         };
 
         var workspaceId = await GetOrLoadWorkspaceIdAsync(SampleSolutionPath, CancellationToken.None);
