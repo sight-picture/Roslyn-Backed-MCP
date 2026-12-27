@@ -8,14 +8,14 @@ namespace InsecureLib;
 /// </summary>
 public static class InsecureCode
 {
-    /// <summary>Weak hashing: SHA1 (triggers CA5350 / SCS0006).</summary>
+    /// <summary>Weak hashing: SHA1 (triggers CA5350).</summary>
     public static byte[] WeakHash(byte[] data)
     {
         using var sha1 = SHA1.Create();
         return sha1.ComputeHash(data);
     }
 
-    /// <summary>Broken cipher: DES (triggers CA5351 / SCS0010).</summary>
+    /// <summary>Broken cipher: DES (triggers CA5351).</summary>
     public static byte[] BrokenEncrypt(byte[] data, byte[] key, byte[] iv)
     {
         using var des = DES.Create();
@@ -25,7 +25,7 @@ public static class InsecureCode
         return encryptor.TransformFinalBlock(data, 0, data.Length);
     }
 
-    /// <summary>Weak hashing: MD5 (triggers SCS0006).</summary>
+    /// <summary>Weak hashing: MD5 (triggers CA5350).</summary>
     public static byte[] AlsoWeakHash(byte[] data)
     {
         using var md5 = MD5.Create();

@@ -2697,7 +2697,6 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
         var error = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
             TypeExtractionService.PreviewExtractTypeAsync(id, path, "MalformedDestinationProbe",
                 ["Get"], "Extracted", destination, CancellationToken.None));
-        Console.WriteLine("TYPE-PATH-PROBE:" + error.GetType().Name + ":" + error.ParamName + ":" + error.InnerException?.GetType().Name);
         Assert.AreEqual("newFilePath", error.ParamName);
         if (longPath)
             Assert.IsInstanceOfType<PathTooLongException>(error.InnerException);

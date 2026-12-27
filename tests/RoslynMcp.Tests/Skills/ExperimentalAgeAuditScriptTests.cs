@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests.Skills;
 
@@ -51,7 +51,7 @@ public sealed class ExperimentalAgeAuditScriptTests
     }
 
     [TestMethod]
-    public void Script_NoEntriesFound_EmitsNoEntriesMessage()
+    public async Task Script_NoEntriesFound_EmitsNoEntriesMessage()
     {
         // Catalog dir with a file that has NO experimental entries.
         var catalogDir = CreateCatalogDir();
@@ -59,7 +59,7 @@ public sealed class ExperimentalAgeAuditScriptTests
             Path.Combine(catalogDir, "ServerSurfaceCatalog.Empty.cs"),
             "// No experimental entries here.\n");
 
-        var result = RunScript(repoRoot: _tempDir, thresholdDays: 0);
+        var result = await RunScriptAsync(repoRoot: _tempDir, thresholdDays: 0);
 
         Assert.AreEqual(0, result.ExitCode, $"Script exited non-zero: stderr={result.StdErr}");
         Assert.IsTrue(
@@ -68,10 +68,10 @@ public sealed class ExperimentalAgeAuditScriptTests
     }
 
     [TestMethod]
-    public void Script_ExperimentalEntryPresent_WithThresholdZeroAndRealGit_EmitsEntryInTable()
+    public async Task Script_ExperimentalEntryPresent_WithThresholdZeroAndRealGit_EmitsEntryInTable()
     {
         // Seed a minimal git repo in _tempDir so git blame can return real output.
-        InitGitRepo(_tempDir);
+        await InitGitRepoAsync(_tempDir);
 
         var catalogDir = CreateCatalogDir();
         var catalogFile = Path.Combine(catalogDir, "ServerSurfaceCatalog.Test.cs");
@@ -81,10 +81,10 @@ public sealed class ExperimentalAgeAuditScriptTests
                       "    static object[] Tools = { Tool(\"test_audit_tool\", \"tools\", \"experimental\", true, false, \"desc\") };\n" +
                       "}\n";
         File.WriteAllText(catalogFile, content);
-        CommitFile(_tempDir, catalogFile, "add test catalog entry");
+        await CommitFileAsync(_tempDir, catalogFile, "add test catalog entry");
 
         // ThresholdDays=0 means emit ALL entries regardless of age.
-        var result = RunScript(repoRoot: _tempDir, thresholdDays: 0);
+        var result = await RunScriptAsync(repoRoot: _tempDir, thresholdDays: 0);
 
         Assert.AreEqual(0, result.ExitCode, $"Script exited non-zero: stderr={result.StdErr}");
         Assert.IsTrue(
@@ -96,9 +96,9 @@ public sealed class ExperimentalAgeAuditScriptTests
     }
 
     [TestMethod]
-    public void Script_MultipleKinds_AllAppearInTableWithThresholdZero()
+    public async Task Script_MultipleKinds_AllAppearInTableWithThresholdZero()
     {
-        InitGitRepo(_tempDir);
+        await InitGitRepoAsync(_tempDir);
         var catalogDir = CreateCatalogDir();
 
         // Seed one Tool, one Resource, one Prompt — all experimental.
@@ -110,9 +110,9 @@ public sealed class ExperimentalAgeAuditScriptTests
             "}\n";
         var catalogFile = Path.Combine(catalogDir, "ServerSurfaceCatalog.Multi.cs");
         File.WriteAllText(catalogFile, content);
-        CommitFile(_tempDir, catalogFile, "add multi-kind catalog entries");
+        await CommitFileAsync(_tempDir, catalogFile, "add multi-kind catalog entries");
 
-        var result = RunScript(repoRoot: _tempDir, thresholdDays: 0);
+        var result = await RunScriptAsync(repoRoot: _tempDir, thresholdDays: 0);
 
         Assert.AreEqual(0, result.ExitCode, $"Script exited non-zero: stderr={result.StdErr}");
         Assert.IsTrue(result.StdOut.Contains("my_tool", StringComparison.Ordinal),
@@ -124,9 +124,9 @@ public sealed class ExperimentalAgeAuditScriptTests
     }
 
     [TestMethod]
-    public void Script_HighThreshold_SkipsRecentEntries()
+    public async Task Script_HighThreshold_SkipsRecentEntries()
     {
-        InitGitRepo(_tempDir);
+        await InitGitRepoAsync(_tempDir);
         var catalogDir = CreateCatalogDir();
 
         var catalogFile = Path.Combine(catalogDir, "ServerSurfaceCatalog.Recent.cs");
@@ -135,10 +135,10 @@ public sealed class ExperimentalAgeAuditScriptTests
             "namespace X; public static partial class S {\n" +
             "    static object x = Tool(\"recent_tool\", \"tools\", \"experimental\", true, false, \"d\");\n" +
             "}\n");
-        CommitFile(_tempDir, catalogFile, "add recent tool");
+        await CommitFileAsync(_tempDir, catalogFile, "add recent tool");
 
         // ThresholdDays=9999 — a brand-new commit will NEVER be this old.
-        var result = RunScript(repoRoot: _tempDir, thresholdDays: 9999);
+        var result = await RunScriptAsync(repoRoot: _tempDir, thresholdDays: 9999);
 
         Assert.AreEqual(0, result.ExitCode, $"Script exited non-zero: stderr={result.StdErr}");
         Assert.IsFalse(
@@ -163,78 +163,55 @@ public sealed class ExperimentalAgeAuditScriptTests
         return dir;
     }
 
-    private static void InitGitRepo(string dir)
+    private static async Task InitGitRepoAsync(string dir)
     {
-        RunGit(dir, "init", "-b", "main");
-        RunGit(dir, "config", "user.email", "test@test.local");
-        RunGit(dir, "config", "user.name", "Test");
+        await RunGitAsync(dir, "init", "-b", "main");
+        await RunGitAsync(dir, "config", "user.email", "test@test.local");
+        await RunGitAsync(dir, "config", "user.name", "Test");
+        await RunGitAsync(dir, "config", "commit.gpgsign", "false");
         // Create an initial commit so HEAD exists.
         var readme = Path.Combine(dir, "README.md");
         File.WriteAllText(readme, "test");
-        RunGit(dir, "add", "README.md");
-        RunGit(dir, "commit", "-m", "init");
+        await RunGitAsync(dir, "add", "README.md");
+        await RunGitAsync(dir, "commit", "-m", "init");
     }
 
-    private static void CommitFile(string repoDir, string absoluteFilePath, string message)
+    private static async Task CommitFileAsync(string repoDir, string absoluteFilePath, string message)
     {
         // Stage using relative path from repo root.
         var relPath = Path.GetRelativePath(repoDir, absoluteFilePath).Replace('\\', '/');
-        RunGit(repoDir, "add", relPath);
-        RunGit(repoDir, "commit", "-m", message);
+        await RunGitAsync(repoDir, "add", relPath);
+        await RunGitAsync(repoDir, "commit", "-m", message);
     }
 
-    private static void RunGit(string workDir, params string[] args)
+    private static async Task RunGitAsync(string workDir, params string[] args)
     {
-        var psi = new ProcessStartInfo
+        var result = await PwshScriptRunner.RunExecutableAsync(
+            "git",
+            args,
+            environment: null,
+            workingDirectory: workDir,
+            timeout: TimeSpan.FromSeconds(30),
+            description: $"git {string.Join(' ', args)}");
+        if (result.ExitCode != 0)
         {
-            FileName = "git",
-            WorkingDirectory = workDir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start git.");
-        proc.WaitForExit(10_000);
+            throw new InvalidOperationException(
+                $"git {string.Join(' ', args)} exited {result.ExitCode}. stdout=[{result.StdOut}] stderr=[{result.StdErr}]");
+        }
     }
 
-    private PwshResult RunScript(string repoRoot, int thresholdDays)
+    private Task<PwshScriptResult> RunScriptAsync(string repoRoot, int thresholdDays)
     {
         var scriptPath = ResolveScriptPath();
-        var pwsh = OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh";
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = pwsh,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        psi.ArgumentList.Add("-NoProfile");
-        psi.ArgumentList.Add("-NonInteractive");
-        psi.ArgumentList.Add("-File");
-        psi.ArgumentList.Add(scriptPath);
-        psi.ArgumentList.Add("-RepoRoot");
-        psi.ArgumentList.Add(repoRoot);
-        psi.ArgumentList.Add("-ThresholdDays");
-        psi.ArgumentList.Add(thresholdDays.ToString());
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Failed to start '{pwsh}'.");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        if (!proc.WaitForExit(milliseconds: 60_000))
-        {
-            proc.Kill(entireProcessTree: true);
-            throw new TimeoutException("audit-experimental-age.ps1 timed out after 60s.");
-        }
-
-        return new PwshResult(proc.ExitCode, stdout, stderr);
+        return PwshScriptRunner.RunAsync(
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-File", scriptPath,
+                "-RepoRoot", repoRoot,
+                "-ThresholdDays", thresholdDays.ToString()
+            ],
+            timeout: TimeSpan.FromSeconds(60),
+            description: "pwsh audit-experimental-age.ps1");
     }
-
-    private sealed record PwshResult(int ExitCode, string StdOut, string StdErr);
 }

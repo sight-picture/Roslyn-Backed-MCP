@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,7 +71,7 @@ public sealed class WorkspaceForkSourceSessionTests
             Assert.IsTrue(preview.Changes.Count > 0, "Use a genuine, nonempty document-only rename preview.");
             var originalSolution = manager.GetCurrentSolution(source.WorkspaceId);
             var originalStatus = manager.GetStatus(source.WorkspaceId);
-            var originalEntry = ReadFullEntry(store, preview.PreviewToken);
+            var originalEntry = WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(store, preview.PreviewToken);
             Assert.IsNotNull(originalEntry);
             Assert.AreEqual(PreviewKind.SymbolRename, originalEntry.Kind);
             Assert.IsFalse(originalEntry.DiffTruncated);
@@ -107,7 +106,7 @@ public sealed class WorkspaceForkSourceSessionTests
 
             // Observe every source authority before asserting, and before fixture cleanup.
             var sourcePresent = manager.ContainsWorkspace(source.WorkspaceId);
-            var entryAfter = ReadFullEntry(store, preview.PreviewToken);
+            var entryAfter = WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(store, preview.PreviewToken);
             var statusAfter = sourcePresent ? manager.GetStatus(source.WorkspaceId) : null;
             var solutionAfter = sourcePresent ? manager.GetCurrentSolution(source.WorkspaceId) : null;
             var bytesPreserved = sourceBytes.All(pair => File.Exists(pair.Key)
@@ -196,13 +195,6 @@ public sealed class WorkspaceForkSourceSessionTests
                 }));
         }
     }
-
-    // Read the real store's complete immutable entry without changing its TTL, policy,
-    // contents or production API. Retrieve exposes only six of its nine authority fields.
-    private static PreviewStore.PreviewEntry? ReadFullEntry(PreviewStore store, string token) =>
-        (PreviewStore.PreviewEntry?)typeof(BoundedStore<PreviewStore.PreviewEntry>)
-            .GetMethod("RetrieveEntry", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(store, [token]);
 
     private static object? EntryEvidence(PreviewStore.PreviewEntry? entry) => entry is null ? null : new
     {

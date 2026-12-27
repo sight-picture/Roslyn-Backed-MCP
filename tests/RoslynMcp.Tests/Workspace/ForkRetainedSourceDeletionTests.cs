@@ -185,7 +185,7 @@ public sealed class ForkRetainedSourceDeletionTests
             await writer.WaitAsync(fixture.Token);
             await closed.Task.WaitAsync(fixture.Token);
             Assert.IsFalse(fixture.Manager.ContainsWorkspace(loaded.WorkspaceId));
-            Assert.IsNull(FullEntry(fixture.Store, authority.PreviewToken), "Actual watcher retirement invalidates the source preview.");
+            Assert.IsNull(WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(fixture.Store, authority.PreviewToken), "Actual watcher retirement invalidates the source preview.");
             var retired = await Assert.ThrowsExactlyAsync<WorkspaceNotFoundException>(() => fixture.Service.ApplyAsync(
                 loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "retired", force: false, fixture.Token));
             Assert.AreEqual(loaded.WorkspaceId, retired.WorkspaceId);
@@ -217,7 +217,7 @@ public sealed class ForkRetainedSourceDeletionTests
             Assert.AreSame(authority.Solution, fixture.Manager.GetCurrentSolution(loaded.WorkspaceId));
             Assert.AreEqual(authority.Status.WorkspaceVersion, fixture.Manager.GetCurrentVersion(loaded.WorkspaceId));
             Assert.AreEqual(authority.Status.SnapshotToken, fixture.Manager.GetStatus(loaded.WorkspaceId).SnapshotToken);
-            Assert.AreSame(authority.Entry, FullEntry(fixture.Store, authority.PreviewToken));
+            Assert.AreSame(authority.Entry, WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(fixture.Store, authority.PreviewToken));
             Assert.IsFalse(closed.Task.IsCompleted, "Watcher retirement must wait for the actual source writer.");
             AssertNoEffects();
         }
@@ -454,7 +454,7 @@ public sealed class ForkRetainedSourceDeletionTests
         internal Authority Capture(string id)
         {
             var token = Preview(id);
-            var entry = FullEntry(Store, token);
+            var entry = WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(Store, token);
             Assert.IsNotNull(entry);
             var status = Manager.GetStatus(id);
             var bytes = Directory.GetFiles(Path.GetDirectoryName(status.LoadedPath!)!, "*", SearchOption.AllDirectories)
@@ -473,9 +473,6 @@ public sealed class ForkRetainedSourceDeletionTests
         }
     }
 
-    private static object? FullEntry(PreviewStore store, string token) => typeof(BoundedStore<PreviewStore.PreviewEntry>)
-        .GetMethod("RetrieveEntry", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(store, [token]);
-
     private sealed record Authority(string Id, string PreviewToken, Solution Solution, WorkspaceStatusDto Status, object? Entry,
         Dictionary<string, byte[]> Bytes)
     {
@@ -485,7 +482,7 @@ public sealed class ForkRetainedSourceDeletionTests
             Assert.AreSame(Solution, fixture.Manager.GetCurrentSolution(Id));
             Assert.AreEqual(Status.WorkspaceVersion, fixture.Manager.GetCurrentVersion(Id));
             Assert.AreEqual(Status.SnapshotToken, fixture.Manager.GetStatus(Id).SnapshotToken);
-            Assert.AreSame(Entry, FullEntry(fixture.Store, PreviewToken));
+            Assert.AreSame(Entry, WorkspaceForkGraphReplayTests.TryCapturePreviewEntry(fixture.Store, PreviewToken));
             foreach (var pair in Bytes)
             {
                 Assert.IsTrue(File.Exists(pair.Key), "Retained source file deleted: " + pair.Key);
