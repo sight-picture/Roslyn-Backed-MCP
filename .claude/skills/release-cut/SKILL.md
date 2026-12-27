@@ -85,7 +85,8 @@ $AllowedBumpPaths = @(
     'manifest.json',
     '.claude-plugin/mcp.json',
     '.claude-plugin/server.json',
-    'CHANGELOG.md'
+    'CHANGELOG.md',
+    'SECURITY.md'
 )
 
 function Test-AllowedBumpWorktreeState {
@@ -185,12 +186,13 @@ Display current -> new (`$V`) and the planned flow (Bump, Verify, Ship, Tag, Rei
 
 Enter `$WORKTREE` (`Push-Location $WORKTREE`) and invoke the `/bump` skill with the same `$ARGUMENTS` value. That skill:
 - Edits all 7 version files (`Directory.Build.props`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `manifest.json`, `.claude-plugin/mcp.json`, `.claude-plugin/server.json`, `CHANGELOG.md`).
+- Retargets `SECURITY.md`'s `{major}.{minor}.x` Yes row when `major.minor` changes.
 - Prepends a `## [X.Y.Z] - YYYY-MM-DD` header to `CHANGELOG.md`.
-- Runs `eng/verify-version-drift.ps1` to confirm all 7 files agree.
+- Runs `eng/verify-version-drift.ps1` to confirm all 7 files agree and `SECURITY.md` matches `{major}.{minor}.x`.
 
 After `/bump` returns, verify:
 - `eng/verify-version-drift.ps1` exit 0.
-- `git diff --name-only` shows the 7 version-file paths plus the consumed `changelog.d/*.md` fragment deletions.
+- `git diff --name-only` shows the 7 version-file paths plus the consumed `changelog.d/*.md` fragment deletions, plus `SECURITY.md` when `major.minor` changed.
 
 If the CHANGELOG.md `## [Unreleased]` section had content, `/bump` moved it under the new version header. If the section was empty, remind the user: "CHANGELOG.md section is empty — fill in before Ship, or stop and explicitly revert the reviewed version-file edits." Pause for the user to review/edit before Step 3. Never discard a working tree with `git reset --hard`.
 
@@ -209,7 +211,7 @@ if ($LASTEXITCODE -ne 0) { throw "Refusing: AI docs gate failed." }
 
 | Gate | Why |
 |---|---|
-| `verify-version-drift.ps1` | All 7 version files name `$V` |
+| `verify-version-drift.ps1` | All 7 version files name `$V`; `SECURITY.md` lists `{major}.{minor}.x` |
 | `verify-breaking-version-bump.ps1 -RequireConsumedFragments` | C3: pending fragments and the breaking-to-major rule can only be judged on the release tree, never on the base |
 | `verify-ai-docs.ps1` | Shipped-skill generality and link check |
 
@@ -238,7 +240,7 @@ Run `/land` from `$WORKTREE` (`Push-Location $WORKTREE` .. `Pop-Location`; never
 
 **Contract assumed from `/land` (user-global skill at `~/.claude/skills/land/SKILL.md`, not version-pinned to this repo):**
 - Uses the release branch `release/v$V` (created in Step 1 for `$WORKTREE`).
-- Commits ONLY the verified `/bump` change set (the 7 version-file edits plus the consumed `changelog.d/*.md` fragment deletions, staged via explicit `--path` args — never `git add -A`) with message `release: v$V` (exact casing per precedent).
+- Commits ONLY the verified `/bump` change set (the 7 version-file edits, optional `SECURITY.md` retarget, plus the consumed `changelog.d/*.md` fragment deletions, staged via explicit `--path` args — never `git add -A`) with message `release: v$V` (exact casing per precedent).
 - Pushes the branch with `-u origin`.
 - Opens a PR with title `release: v$V`.
 - Waits for checks to go green on the exact PR head `RELEASE_HEAD_SHA`.

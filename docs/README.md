@@ -15,7 +15,7 @@ Human-facing documentation for the Roslyn-Backed MCP Server.
 | [upgrade-matrix.md](upgrade-matrix.md) | SDK, Roslyn, MSBuild, analyzers, and related dependency coupling; what to bump together |
 | [roadmap.md](roadmap.md) | Strategic roadmap decisions and planned feature directions |
 | [parity-gap-matrix.md](parity-gap-matrix.md) | Hard boundaries vs roadmap opportunities (release decisions are a historical snapshot) |
-| [parity-gap-implementation-plan.md](parity-gap-implementation-plan.md) | Status and next steps for matrix "must-have" items; release verify vs roadmap |
+| [parity-gap-implementation-plan.md](parity-gap-implementation-plan.md) | Historical v1.x closeout (frozen 2026-04); not current status |
 | [coverage-baseline.md](coverage-baseline.md) | Aggregate coverage expectations; ties to CI Cobertura artifacts |
 | [experimental-promotion-analysis.md](experimental-promotion-analysis.md) | Promotion history and criteria for experimental -> stable changes |
 | [large-solution-profiling-baseline.md](large-solution-profiling-baseline.md) | Methodology and notes for profiling large MSBuild solutions |

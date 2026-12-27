@@ -62,6 +62,22 @@ public sealed class ReleaseEvidenceContractTests
                     File.ReadAllText(Path.Combine(work, ".claude-plugin", "plugin.json")).Replace("1.1.0", "1.0.0", StringComparison.Ordinal)),
                 "missing version edit: .claude-plugin/plugin.json"),
             new("fragment README deleted", work => File.Delete(Path.Combine(work, "changelog.d", "README.md")), "D changelog.d/README.md"),
+            new(
+                "valid bump with SECURITY.md supported-line retarget",
+                work => File.WriteAllText(
+                    Path.Combine(work, "SECURITY.md"),
+                    File.ReadAllText(Path.Combine(work, "SECURITY.md")).Replace("1.0.x", "1.1.x", StringComparison.Ordinal)),
+                null),
+            new(
+                "SECURITY.md edited beyond its supported-versions line",
+                work =>
+                {
+                    File.WriteAllText(
+                        Path.Combine(work, "SECURITY.md"),
+                        File.ReadAllText(Path.Combine(work, "SECURITY.md")).Replace("1.0.x", "1.1.x", StringComparison.Ordinal)
+                            .Replace("Reporting", "Disclosure", StringComparison.Ordinal));
+                },
+                "edits SECURITY.md beyond its supported-versions line"),
         };
 
         foreach (var testCase in cases)
@@ -365,6 +381,7 @@ public sealed class ReleaseEvidenceContractTests
         Write(".claude-plugin/mcp.json", "{\n  \"args\": [\n    \"Darylmcd.RoslynMcp@1.0.0\",\n    \"--source\"\n  ]\n}\n");
         Write(".claude-plugin/server.json", "{\n  \"version\": \"1.0.0\",\n  \"packages\": [\n    {\n      \"version\": \"1.0.0\"\n    }\n  ]\n}\n");
         Write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n- old entry\n");
+        Write("SECURITY.md", "# Security Policy\n\n## Supported Versions\n\n| Version | Supported |\n|---------|-----------|\n| 1.0.x   | Yes       |\n| < 1.0   | No        |\n\n## Reporting a Vulnerability\n");
         Write("changelog.d/README.md", "# fragments\n");
         Write("changelog.d/fix-a.md", FragmentText);
         Write("src/Code.cs", "class Code {}\n");

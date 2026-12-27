@@ -118,4 +118,4 @@ The shipped `.claude-plugin/mcp.json` descriptor is distinct from external user/
 
 ## Deep Material
 
-Historical rationale and superseded investigations belong in `archive/`.
+Historical rationale and superseded investigations belong in `reports/` and `audits/` (see `reports/README.md`).
