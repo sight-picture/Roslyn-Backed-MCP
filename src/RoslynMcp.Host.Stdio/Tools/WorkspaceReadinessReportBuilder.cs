@@ -46,7 +46,7 @@ internal static class WorkspaceReadinessReportBuilder
             LoadedWorkspaces: loadedWorkspaces,
             Workspace: target,
             Limitations: limitations,
-            NextRecommendedWorkflows: BuildReadinessWorkflows(verdict, summary));
+            NextRecommendedWorkflows: BuildReadinessWorkflows(verdict));
     }
 
     internal static WorkspaceReadinessReportDto CreateWithoutTarget(
@@ -167,8 +167,7 @@ internal static class WorkspaceReadinessReportBuilder
     }
 
     private static IReadOnlyList<WorkspaceRecommendedWorkflowDto> BuildReadinessWorkflows(
-        string verdict,
-        WorkspaceStatusSummaryDto summary)
+        string verdict)
     {
         return verdict switch
         {

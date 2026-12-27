@@ -61,8 +61,6 @@ public static class BulkRefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "bulk_replace_type_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             // Both bulk_replace_type_preview and replace_invocation_preview mint this kind — they
             // deliberately share this single apply route.
             expectedKind: PreviewKind.BulkReplaceType,

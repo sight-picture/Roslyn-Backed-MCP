@@ -24,6 +24,15 @@ internal static class MetaSerializer
 internal static class ToolErrorHandler
 {
     private const string _roslynMcpMetaPropertyName = "roslynMcp";
+    /// <summary>
+    /// Canonical error-category enum this classifier emits. Every category the classification
+    /// tables (and <see cref="ClassifyError"/>'s post-classification hooks) produce is declared
+    /// here, and <c>ResourceReadResultFilter.MapErrorCode</c> gives each current category an
+    /// explicit switch arm. Keep both surfaces synchronized when changing this set; the resource
+    /// mapper retains an <c>InternalError</c> fallback for an unknown runtime value. A newly
+    /// added category needs an explicit mapper decision: caller fault (-32602) or server fault
+    /// (-32603).
+    /// </summary>
     internal enum ToolErrorCategory
     {
         NotFound,
@@ -43,44 +52,11 @@ internal static class ToolErrorHandler
         WorkspaceNotFound,
     }
 
-    /// <summary>
-    /// Compatibility aliases for the canonical error-category enum this classifier emits. Every category the
-    /// classification tables (and <see cref="ClassifyError"/>'s post-classification hooks)
-    /// produce is declared here, and <c>ResourceReadResultFilter.MapErrorCode</c> gives each
-    /// current category an explicit switch arm. Keep both surfaces synchronized when changing
-    /// this set; the resource mapper retains an <c>InternalError</c> fallback for defensive
-    /// handling of an unknown runtime value.
-    /// <list type="bullet">
-    ///   <item><description>Call sites reuse these constants instead of duplicating wire-visible
-    ///         string literals.</description></item>
-    ///   <item><description>A newly added category needs an explicit mapper decision: caller
-    ///         fault (-32602) or server fault (-32603).</description></item>
-    /// </list>
-    /// </summary>
-    internal static class ErrorCategories
-    {
-        public const ToolErrorCategory NotFound = ToolErrorCategory.NotFound;
-        public const ToolErrorCategory FileNotFound = ToolErrorCategory.FileNotFound;
-        public const ToolErrorCategory DirectoryNotFound = ToolErrorCategory.DirectoryNotFound;
-        public const ToolErrorCategory PermissionDenied = ToolErrorCategory.PermissionDenied;
-        public const ToolErrorCategory WorkspaceEvicted = ToolErrorCategory.WorkspaceEvicted;
-        public const ToolErrorCategory InvalidArgument = ToolErrorCategory.InvalidArgument;
-        public const ToolErrorCategory InternalError = ToolErrorCategory.InternalError;
-        public const ToolErrorCategory StaleWorkspaceTransition = ToolErrorCategory.StaleWorkspaceTransition;
-        public const ToolErrorCategory Timeout = ToolErrorCategory.Timeout;
-        public const ToolErrorCategory PreviewTokenStale = ToolErrorCategory.PreviewTokenStale;
-        public const ToolErrorCategory Disconnected = ToolErrorCategory.Disconnected;
-        public const ToolErrorCategory RateLimited = ToolErrorCategory.RateLimited;
-        public const ToolErrorCategory InvalidOperation = ToolErrorCategory.InvalidOperation;
-        public const ToolErrorCategory WorkspaceReloadedDuringCall = ToolErrorCategory.WorkspaceReloadedDuringCall;
-        public const ToolErrorCategory WorkspaceNotFound = ToolErrorCategory.WorkspaceNotFound;
-    }
-
     private static readonly Dictionary<Type, Func<Exception, string, ErrorInfo>> _errorHandlers = new()
     {
         // autoreload-cascade-stdio-host-crash: wraps a state-read that raced with (or followed)
         // an auto-reload transition. The nearest registered base type owns classification.
-        [typeof(StaleWorkspaceTransitionException)] = (_, _) => new(ErrorCategories.StaleWorkspaceTransition,
+        [typeof(StaleWorkspaceTransitionException)] = (_, _) => new(ToolErrorCategory.StaleWorkspaceTransition,
             "Workspace is transitioning between snapshots. Retry the request against the refreshed workspace."),
         // mcp-error-category-workspace-evicted-on-host-recycle: a workspace lookup miss that
         // originated from a host recycle (graceful prior-process exit) or an explicit Close.
@@ -90,7 +66,7 @@ internal static class ToolErrorHandler
         // miss; hierarchy lookup selects this handler before its base type.
         [typeof(WorkspaceEvictedException)] = (ex, _) =>
         {
-            return new(ErrorCategories.WorkspaceEvicted,
+            return new(ToolErrorCategory.WorkspaceEvicted,
                 "The workspace session is no longer available because it was closed, evicted, or owned by a prior host process. " +
                 "Call workspace_load with the original solution or project path, then retry with the new workspaceId.");
         },
@@ -98,33 +74,33 @@ internal static class ToolErrorHandler
         // (4.x reported NotFound / KeyNotFoundException plus a reason discriminator, dropped in
         // 5.0). Derives from KeyNotFoundException; the nearest-base lookup selects this handler
         // before the generic KeyNotFoundException one.
-        [typeof(WorkspaceNotFoundException)] = (_, _) => new(ErrorCategories.WorkspaceNotFound,
+        [typeof(WorkspaceNotFoundException)] = (_, _) => new(ToolErrorCategory.WorkspaceNotFound,
             "The workspaceId is unknown to this server (never loaded, or lost after a restart). " +
             "Call workspace_list to see active sessions, then workspace_load to create one and retry with its workspaceId."),
-        [typeof(FileNotFoundException)] = (_, _) => new(ErrorCategories.FileNotFound,
+        [typeof(FileNotFoundException)] = (_, _) => new(ToolErrorCategory.FileNotFound,
             "The requested file was not found. Verify the file path is absolute and the file exists on disk. " +
             "If the workspace was recently reloaded, the file may have been removed."),
-        [typeof(DirectoryNotFoundException)] = (_, _) => new(ErrorCategories.DirectoryNotFound,
+        [typeof(DirectoryNotFoundException)] = (_, _) => new(ToolErrorCategory.DirectoryNotFound,
             "The requested directory was not found. Verify the directory path is absolute and exists on disk."),
-        [typeof(UnauthorizedAccessException)] = (_, _) => new(ErrorCategories.PermissionDenied,
+        [typeof(UnauthorizedAccessException)] = (_, _) => new(ToolErrorCategory.PermissionDenied,
             "The operation was denied by the configured access policy or operating-system permissions. " +
             "Verify the requested path is within an allowed root and that the server account has access."),
         // A PublicNotFoundException carries an authored, safe message for an identifier that resolved
         // to nothing (unknown project name, unresolvable symbol handle); any other lookup miss keeps
         // the generic sanitized message.
         [typeof(KeyNotFoundException)] = (ex, _) => new(
-            ErrorCategories.NotFound,
+            ToolErrorCategory.NotFound,
             ex is IPublicMessageException publicMessageException
                 ? publicMessageException.PublicMessage
                 : BuildSafeNotFoundMessage(ex.Message)),
         [typeof(ArgumentException)] = (ex, _) =>
         {
             var argument = (ArgumentException)ex;
-            return new(ErrorCategories.InvalidArgument,
+            return new(ToolErrorCategory.InvalidArgument,
                 BuildSafeArgumentMessage(argument),
                 ParamName: argument.ParamName);
         },
-        [typeof(TimeoutException)] = (ex, _) => new(ErrorCategories.Timeout,
+        [typeof(TimeoutException)] = (ex, _) => new(ToolErrorCategory.Timeout,
             ex is OperationTimeoutException timed
                 ? $"The {timed.Timer} timer expired after {timed.ElapsedDuration.TotalSeconds:F1}s " +
                   $"(configured for {timed.ConfiguredDuration.TotalSeconds:F1}s). " +
@@ -139,7 +115,7 @@ internal static class ToolErrorHandler
         // it carries its own authored message, which names the changed file and nothing else.
         [typeof(PreviewTokenStaleException)] = (ex, _) =>
         {
-            return new(ErrorCategories.PreviewTokenStale,
+            return new(ToolErrorCategory.PreviewTokenStale,
                 ex is PreviewSourceChangedException sourceChanged
                     ? sourceChanged.PublicMessage
                     : "The preview token has expired because the workspace was reloaded after the preview was created. " +
@@ -153,19 +129,19 @@ internal static class ToolErrorHandler
         {
             if (ex is IPublicMessageException publicMessageException)
             {
-                return new(ErrorCategories.InvalidOperation, publicMessageException.PublicMessage);
+                return new(ToolErrorCategory.InvalidOperation, publicMessageException.PublicMessage);
             }
 
             if (ex.Message.Contains("Not connected", StringComparison.OrdinalIgnoreCase))
             {
-                return new(ErrorCategories.Disconnected,
+                return new(ToolErrorCategory.Disconnected,
                     "The stdio transport disconnected because the MCP client closed the pipe. " +
                     "Reconnect and call workspace_reload to restore the session.");
             }
 
             return ex.Message.Contains("Rate limit")
-                ? new(ErrorCategories.RateLimited, "The request rate limit was exceeded. Wait for the current rate-limit window to reset, then retry.")
-                : new(ErrorCategories.InvalidOperation,
+                ? new(ToolErrorCategory.RateLimited, "The request rate limit was exceeded. Wait for the current rate-limit window to reset, then retry.")
+                : new(ToolErrorCategory.InvalidOperation,
                     ShouldSuggestReloadAfterInvalidOperation(ex.Message)
                         ? "The operation is not valid for the current workspace state. Call workspace_reload if the state is stale, then retry."
                         : "The operation is not valid in the current state. Check the tool contract and retry.");
@@ -175,13 +151,13 @@ internal static class ToolErrorHandler
     // Binding-like exceptions use the same nearest-base lookup as execution failures.
     private static readonly Dictionary<Type, Func<Exception, ErrorInfo>> _bindingLikeHandlers = new()
     {
-        [typeof(System.Text.Json.JsonException)] = _ => new(ErrorCategories.InvalidArgument,
+        [typeof(System.Text.Json.JsonException)] = _ => new(ToolErrorCategory.InvalidArgument,
             "Parameter binding failed during JSON deserialization. " +
             "Check that JSON property names match the tool schema exactly (camelCase)."),
         [typeof(ArgumentNullException)] = ex =>
         {
             var nullArgEx = (ArgumentNullException)ex;
-            return new(ErrorCategories.InvalidArgument,
+            return new(ToolErrorCategory.InvalidArgument,
                 $"Required parameter '{nullArgEx.ParamName ?? "<unknown>"}' is missing or null. " +
                 "Provide a value for this parameter and retry.",
                 ParamName: nullArgEx.ParamName);
@@ -189,18 +165,18 @@ internal static class ToolErrorHandler
         [typeof(ArgumentOutOfRangeException)] = ex =>
         {
             var rangeEx = (ArgumentOutOfRangeException)ex;
-            return new(ErrorCategories.InvalidArgument,
+            return new(ToolErrorCategory.InvalidArgument,
                 BuildSafeArgumentMessage(rangeEx),
                 ParamName: rangeEx.ParamName);
         },
         [typeof(ArgumentException)] = ex =>
         {
             var argEx = (ArgumentException)ex;
-            return new(ErrorCategories.InvalidArgument,
+            return new(ToolErrorCategory.InvalidArgument,
                 BuildSafeArgumentMessage(argEx),
                 ParamName: argEx.ParamName);
         },
-        [typeof(FormatException)] = _ => new(ErrorCategories.InvalidArgument,
+        [typeof(FormatException)] = _ => new(ToolErrorCategory.InvalidArgument,
             "A parameter value has an invalid format. " +
             "Check that values match the expected format (e.g., integers, booleans, paths)."),
     };
@@ -403,7 +379,7 @@ internal static class ToolErrorHandler
             AmbientGateMetrics.Current?.StaleAction == "auto-reloaded" &&
             AmbientGateMetrics.Current?.ReloadConfirmedNotFound != true)
         {
-            info = new(ErrorCategories.WorkspaceReloadedDuringCall,
+            info = new(ToolErrorCategory.WorkspaceReloadedDuringCall,
                 "The workspace was auto-reloaded during this call. The symbol handle " +
                 "or metadata name may target the pre-reload compilation. Re-resolve the symbol " +
                 "(e.g. via symbol_search, symbol_info, or a fresh position-based locator) and retry. " +
@@ -454,10 +430,10 @@ internal static class ToolErrorHandler
             .ProjectUnexpected(ex, correlationId)
             .Public;
         System.Diagnostics.Debug.Assert(
-            string.Equals(publicDetail.Category, ErrorCategories.InternalError.ToString(), StringComparison.Ordinal),
+            string.Equals(publicDetail.Category, ToolErrorCategory.InternalError.ToString(), StringComparison.Ordinal),
             "Unexpected-exception policy must retain the InternalError wire category.");
         return new(
-            ErrorCategories.InternalError,
+            ToolErrorCategory.InternalError,
             $"{publicDetail.Summary} {publicDetail.Remediation}",
             CorrelationId: publicDetail.CorrelationId);
     }
@@ -644,7 +620,7 @@ internal static class ToolErrorHandler
 
     internal static string FormatErrorResponse(ErrorInfo info, string toolName, Exception ex)
     {
-        if (info.Category == ErrorCategories.InternalError)
+        if (info.Category == ToolErrorCategory.InternalError)
         {
             var internalError = new JsonObject
             {
@@ -689,7 +665,7 @@ internal static class ToolErrorHandler
         // shape stable for downstream parsers that do not expect the field.
         // validation-tools-error-envelope-not-iserror: the validation tools additionally hint
         // on every non-InternalError category (InternalError returned its minimal envelope above).
-        var schemaHint = (info.Category == ErrorCategories.InvalidArgument ||
+        var schemaHint = (info.Category == ToolErrorCategory.InvalidArgument ||
                 AnyCategorySchemaHintTools.Contains(toolName)) &&
             !ContainsSanctionedRootBoundaryRefusal(ex)
             ? BuildSchemaHint(toolName, info.ParamName)

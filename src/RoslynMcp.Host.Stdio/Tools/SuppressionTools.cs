@@ -8,9 +8,6 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// MCP tool entry points for diagnostic-severity and pragma-suppression operations.
-/// WS1 phase 1.5 — each shim body delegates to the corresponding
-/// <see cref="ToolDispatch"/> helper instead of carrying the dispatch boilerplate
-/// inline.
 /// </summary>
 [McpServerToolType]
 public static class SuppressionTools

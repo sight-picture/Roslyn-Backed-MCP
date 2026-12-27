@@ -97,8 +97,6 @@ public static class ScaffoldingTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_type_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FileCreate,
             invokedRoute: "scaffold_type_apply");
 
@@ -329,8 +327,6 @@ public static class ScaffoldingTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "scaffold_test_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FileCreate,
             invokedRoute: "scaffold_test_apply");
 

@@ -1,31 +1,8 @@
 // Copyright (c) darylmcd. Licensed under the MIT License.
 //
-// StdoutWriteAnalyzer — preventive build-time invariant gate that flags any direct
-// stdout write inside the `RoslynMcp.Host.Stdio` assembly. Stdio MCP servers MUST
-// keep stdout reserved for the protocol's NDJSON framing channel — a stray
-// `Console.WriteLine`, `Console.Out.Write`, `Trace.WriteLine`, etc. corrupts the
-// stream and silently breaks every downstream client.
-//
-// The original stdout audit found zero protocol-corrupting writes in
-// `Program.cs` (`Console.Out` is reserved for SDK-owned stdio framing; diagnostic
-// writes go to `Console.Error`). This analyzer is a forward-going invariant gate
-// rather than a fix-now. Diagnostic id: RMCP010.
-//
-// ALLOW-LIST (no diagnostic emitted):
-//   * `Console.Out.Flush()`        — synchronous flush of the framing channel
-//   * `Console.Out.FlushAsync()`   — async flush of the framing channel
-//   * Any member access on `Console.Error.*` — stderr is fine for stdio servers
-//
-// FLAGGED (RMCP010 emitted):
-//   * `Console.Write*` / `Console.WriteLine*`
-//   * `Console.Out.Write*` / `Console.Out.WriteLine*`
-//   * `Trace.Write*` / `Trace.WriteLine*`
-//   * Any other `*.Write*` invocation where the receiver is `System.Console.Out`
-//     (covers `var stdout = Console.Out; stdout.WriteLine(...)` patterns)
-//
-// The analyzer is assembly-scoped: it only fires inside the
-// `RoslynMcp.Host.Stdio` assembly. Other assemblies (libraries, tests) keep
-// stdout for their own use.
+// StdoutWriteAnalyzer (RMCP010): flag Write* on Console, Trace, and Console.Out
+// inside RoslynMcp.Host.Stdio. Console.Error.* is allowed. Flush/FlushAsync are
+// not writes.
 
 using System;
 using System.Collections.Immutable;
@@ -38,15 +15,8 @@ namespace RoslynMcp.Analyzers.ServerSurfaceCatalog;
 
 /// <summary>
 /// Flags direct stdout writes inside the <c>RoslynMcp.Host.Stdio</c> assembly.
+/// <c>Console.Error.*</c> is allowed; Flush/FlushAsync are not writes.
 /// </summary>
-/// <remarks>
-/// MCP stdio transports use stdout exclusively for protocol NDJSON framing.
-/// Any stray <c>Console.WriteLine</c> / <c>Console.Out.Write</c> / <c>Trace.WriteLine</c>
-/// call corrupts the framing and silently breaks every downstream client (cf.
-/// IT-Chat-Bot 2026-04-13 §9.4: clients received 0 bytes after stdout pollution).
-/// Allow-listed: <c>Console.Out.Flush()</c> / <c>FlushAsync()</c> (protocol-required)
-/// and the entire <c>Console.Error.*</c> surface (stderr is fine for stdio servers).
-/// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class StdoutWriteAnalyzer : DiagnosticAnalyzer
 {
@@ -68,8 +38,8 @@ public sealed class StdoutWriteAnalyzer : DiagnosticAnalyzer
             "an alias to Console.Out (e.g. `var stdout = Console.Out; stdout.WriteLine(...)`) " +
             "corrupts the framing and silently breaks downstream clients. Use ILogger (the " +
             "host wires AddConsole with LogToStandardErrorThreshold=Trace, so all log output " +
-            "lands on stderr) or call Console.Error.Write* directly. Console.Out.Flush() and " +
-            "FlushAsync() are allow-listed because the protocol framing requires explicit flushes.");
+            "lands on stderr) or call Console.Error.Write* directly. Flush and FlushAsync " +
+            "are not writes and are not flagged.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         ImmutableArray.Create(s_stdoutWrite);
@@ -158,14 +128,13 @@ public sealed class StdoutWriteAnalyzer : DiagnosticAnalyzer
         // the receiver is a local alias for the same property.
         if (textWriterType is null
             || !IsTypeOrDerived(containingType, textWriterType)
-            || !IsWriteOrFlushMethodName(methodName))
+            || !IsWriteMethodName(methodName))
         {
             return;
         }
 
         var receiverExpr = memberAccess.Expression;
-        if (IsConsoleErrorReceiver(receiverExpr, context.SemanticModel, consoleType, context.CancellationToken)
-            || IsFlushMethodName(methodName))
+        if (IsConsoleErrorReceiver(receiverExpr, context.SemanticModel, consoleType, context.CancellationToken))
         {
             return;
         }
@@ -274,13 +243,6 @@ public sealed class StdoutWriteAnalyzer : DiagnosticAnalyzer
         || string.Equals(name, "WriteLine", StringComparison.Ordinal)
         || string.Equals(name, "WriteAsync", StringComparison.Ordinal)
         || string.Equals(name, "WriteLineAsync", StringComparison.Ordinal);
-
-    private static bool IsWriteOrFlushMethodName(string name) =>
-        IsWriteMethodName(name) || IsFlushMethodName(name);
-
-    private static bool IsFlushMethodName(string name) =>
-        string.Equals(name, "Flush", StringComparison.Ordinal)
-        || string.Equals(name, "FlushAsync", StringComparison.Ordinal);
 
     private static void ReportInvocation(
         SyntaxNodeAnalysisContext context,

@@ -54,8 +54,6 @@ public static class ExtractMethodTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "extract_method_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.ExtractMethod,
             invokedRoute: "extract_method_apply");
 

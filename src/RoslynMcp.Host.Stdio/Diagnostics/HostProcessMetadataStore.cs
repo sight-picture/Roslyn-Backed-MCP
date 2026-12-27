@@ -6,46 +6,15 @@ using Microsoft.Extensions.Logging;
 namespace RoslynMcp.Host.Stdio.Diagnostics;
 
 /// <summary>
-/// <c>host-recycle-opacity</c>: lightweight disk-backed lifecycle store that lets a freshly-started
-/// host stdio process surface metadata about the PRIOR process — pid, exit time, recycle reason —
-/// on its first <c>server_info</c> / <c>server_heartbeat</c> probe. Pre-fix, when the host was
-/// recycled mid-session (idle eviction, watchdog kill, client disconnect, crash), every
-/// subsequent workspace-scoped tool call returned <c>NotFound</c> with no recycle reason —
-/// the agent had to guess "did the process die?" by elimination.
-/// <para>
-/// The store has two halves:
-/// </para>
-/// <list type="number">
-///   <item><description><see cref="LoadPrevious"/> — called once at host startup. Reads
-///     the on-disk record (if any), validates it is fresh enough (<see cref="StaleAfter"/>),
-///     and returns a snapshot. It is idempotent: subsequent calls return the same cached
-///     value. Consume-once (a second probe never re-emits previous-* fields) lives in
-///     <see cref="Runtime.ServerProcessMetadata.PreviousProcessSnapshot"/>.</description></item>
-///   <item><description><see cref="WriteCurrent"/> — called on graceful shutdown via the
-///     <c>ApplicationStopping</c> hook. Persists the current PID, exit timestamp, and recycle
-///     reason so the NEXT process can read them.</description></item>
-/// </list>
-/// <para>
-/// <strong>Persistence path:</strong> Windows uses <c>%LOCALAPPDATA%\roslyn-mcp\host-process.json</c>
-/// (per-user, survives reboot, not synced to OneDrive when LocalAppData is at the default location).
-/// Linux / macOS fall back to <c>$XDG_STATE_HOME/roslyn-mcp/host-process.json</c> with
-/// <c>~/.local/state/roslyn-mcp/host-process.json</c> as the XDG default. Tests can override via
-/// constructor injection.
-/// </para>
-/// <para>
-/// <strong>TTL:</strong> a record older than 24 hours is treated as stale. We still surface
-/// <c>previousStdioPid</c> / <c>previousExitedAt</c> if those parsed cleanly, but the recycle
-/// reason is normalized to <c>unknown</c> and the timestamp is preserved verbatim — operators
-/// always get a signal even if the prior session was paused for a long time. A record that
-/// fails to parse at all is silently discarded; the file is best-effort, not load-bearing.
-/// </para>
-/// <para>
-/// <strong>Crash safety:</strong> the file is written via temp-file + atomic-replace so a crash
-/// during the write produces either the prior content or the new content, never a half-file.
-/// We guard against stale writes (TTL) on read rather than on shutdown — a host that crashed
-/// mid-write and left no file is indistinguishable from a cold start, and that is the
-/// correct behavior: emit nothing.
-/// </para>
+/// Disk-backed prior-process metadata (pid, exit time, recycle reason) for the first
+/// <c>server_info</c> / <c>server_heartbeat</c> after a host recycle.
+/// <see cref="LoadPrevious"/> reads once at startup (stale after <see cref="StaleAfter"/>);
+/// consume-once lives in <see cref="Runtime.ServerProcessMetadata.PreviousProcessSnapshot"/>.
+/// <see cref="WriteCurrent"/> persists on graceful shutdown.
+/// Path: <c>%LOCALAPPDATA%\roslyn-mcp\host-process.json</c> (Windows) or
+/// <c>$XDG_STATE_HOME/roslyn-mcp/host-process.json</c> (else <c>~/.local/state/...</c>).
+/// Records older than 24h keep timestamps but normalize reason to <c>unknown</c>.
+/// Unparseable files are discarded. Writes use temp-file + atomic replace.
 /// </summary>
 public sealed class HostProcessMetadataStore
 {

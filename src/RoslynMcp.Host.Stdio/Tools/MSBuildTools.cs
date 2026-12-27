@@ -6,9 +6,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry points for MSBuild property and item evaluation. WS1 phase 1.5 —
-/// each shim body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync"/>
-/// instead of carrying the dispatch boilerplate inline.
+/// MCP tool entry points for MSBuild property and item evaluation.
 /// </summary>
 [McpServerToolType]
 public static class MSBuildTools

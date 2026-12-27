@@ -8,26 +8,10 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// to forward notifications to the client when a ProgressToken is provided.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Stage-fine emissions for long-running tools.</b> The plain
-/// <see cref="Report(System.IProgress{ProgressNotificationValue}?, float, float?)"/> overload
-/// emits only progress fractions (0..1). Long-running tools (workspace_load, workspace_warm,
-/// build_workspace, test_run) should additionally call the
-/// <see cref="ReportStage(System.IProgress{ProgressNotificationValue}?, float, float, string)"/>
-/// overload at coarse-grained stage boundaries — e.g. "evaluating-msbuild", "loading-workspace",
-/// "running-tests", "done" — so MCP clients can render an intermediate label instead of waiting
-/// silently while the tool runs. Stage labels are STAGE-LEVEL ("loading-workspace"), not
-/// per-project counts: the shipped progress contract exposes stable coarse stages rather than
-/// service-specific item totals.
-/// </para>
-/// <para>
-/// <b>Picking stage labels.</b> Labels SHOULD be short (≤ 32 chars), kebab-case, and stable
-/// across releases — clients may key UI strings off them. Avoid embedding mutable state
-/// (project counts, file paths) in the label itself; that's what
-/// <see cref="ProgressNotificationValue.Progress"/> + <see cref="ProgressNotificationValue.Total"/>
-/// are for. The currently emitted labels (used by <c>workspace_load</c>, <c>workspace_warm</c>,
-/// <c>build_workspace</c>, and <c>test_run</c>) are documented inline at each tool's call site.
-/// </para>
+/// Long-running tools (workspace_load, workspace_warm, build_workspace, test_run) should call
+/// <see cref="ReportStage"/> at coarse stage boundaries so clients can render a label. Labels
+/// are kebab-case, ≤32 chars, and stable; put counts and paths on Progress/Total, not in the
+/// label. Emitted labels are documented at each tool's call site.
 /// </remarks>
 public static class ProgressHelper
 {
