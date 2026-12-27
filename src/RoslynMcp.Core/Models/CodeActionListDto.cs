@@ -4,7 +4,7 @@ namespace RoslynMcp.Core.Models;
 /// Result payload for <c>ICodeActionService.GetCodeActionsAsync</c>. Wraps the action
 /// list with a human-readable <see cref="Hint"/> when the list is empty so MCP callers
 /// understand why nothing was returned (the position may not be on a fixable diagnostic
-/// and no refactoring providers may apply to a single-token caret). FLAG-6B.
+/// and no refactoring providers may apply to a single-token caret).
 /// </summary>
 /// <remarks>
 /// The wrapping shape used to live inline in <c>CodeActionTools.GetCodeActions</c>
