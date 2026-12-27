@@ -226,23 +226,9 @@ public static class PromptShimTools
             throw PublicArgumentException.FromPromptParameterBindingFailure(
                 $"parametersJson property '{p.Name}' must be compatible with " +
                 $"{PromptParameterClassifier.DescribeExpectedJsonType(p.ParameterType)}. " +
-                $"Example: {{\"{p.Name}\":{GetExpectedJsonValue(p.ParameterType)}}}.",
+                $"Example: {{\"{p.Name}\":{PromptParameterClassifier.GetExpectedJsonValue(p.ParameterType)}}}.",
                 ex);
         }
-    }
-
-    private static string GetExpectedJsonValue(Type parameterType)
-    {
-        var effectiveType = Nullable.GetUnderlyingType(parameterType) ?? parameterType;
-        if (effectiveType == typeof(string) || effectiveType == typeof(char) || effectiveType.IsEnum)
-            return "\"value\"";
-        if (effectiveType == typeof(bool))
-            return "true";
-        if (effectiveType.IsPrimitive || effectiveType == typeof(decimal))
-            return "1";
-        if (effectiveType.IsArray || typeof(System.Collections.IEnumerable).IsAssignableFrom(effectiveType))
-            return "[]";
-        return "{}";
     }
 
     private static async Task<IEnumerable<PromptMessage>> UnwrapPromptResultAsync(object? result)

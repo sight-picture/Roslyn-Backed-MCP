@@ -6,9 +6,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry points for .editorconfig inspection and mutation. WS1 phase 1.5 —
-/// each shim body delegates to the corresponding <see cref="ToolDispatch"/> helper
-/// instead of carrying the 5–7 line dispatch boilerplate inline.
+/// MCP tool entry points for .editorconfig inspection and mutation.
 /// </summary>
 [McpServerToolType]
 public static class EditorConfigTools

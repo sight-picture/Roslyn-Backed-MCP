@@ -9,11 +9,8 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// MCP tool entry points for security diagnostics and NuGet vulnerability scanning.
-/// WS1 phase 1.6 — <c>GetSecurityDiagnostics</c> and <c>GetSecurityAnalyzerStatus</c>
-/// (pure dispatch) delegate to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>;
-/// <c>ScanNuGetVulnerabilities</c> keeps its hand-written body because it wraps
-/// <see cref="ProgressHelper.Report"/> calls around the service call (non-dispatch
-/// bookkeeping).
+/// <c>ScanNuGetVulnerabilities</c> keeps a hand-written body because it wraps
+/// <see cref="ProgressHelper.Report"/> around the service call.
 /// </summary>
 [McpServerToolType]
 public static class SecurityTools

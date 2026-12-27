@@ -42,11 +42,4 @@
     </PackageReference>
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- Release-tracking files are auto-discovered by the Microsoft.CodeAnalysis.Analyzers
-         build targets — they show up as AdditionalFiles without us declaring them. We
-         just need to make sure they exist on disk and are NOT double-included (that
-         emits a WORKSPACE_WARNING: duplicate source file). -->
-  </ItemGroup>
-
 </Project>

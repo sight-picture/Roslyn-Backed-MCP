@@ -60,8 +60,6 @@ public static class FileOperationTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "create_file_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FileCreate,
             invokedRoute: "create_file_apply");
 
@@ -102,8 +100,6 @@ public static class FileOperationTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "delete_file_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FileDelete,
             invokedRoute: "delete_file_apply");
 
@@ -151,8 +147,6 @@ public static class FileOperationTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "move_file_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FileMove,
             invokedRoute: "move_file_apply");
 }

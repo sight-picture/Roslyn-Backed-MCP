@@ -11,9 +11,6 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// confirms it has zero non-implementation callers, gathers every implementing class member,
 /// and produces a single dead-code removal preview spanning the interface declaration plus
 /// every implementation. Callers can then redeem the preview via <c>remove_dead_code_apply</c>.
-/// WS1 phase 1.6 — the shim body delegates to
-/// <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/> instead of carrying the
-/// dispatch boilerplate inline.
 /// </summary>
 [McpServerToolType]
 public static class RemoveInterfaceMemberTool

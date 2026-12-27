@@ -59,8 +59,6 @@ public static class TypeMoveTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "move_type_to_file_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.MoveTypeToFile,
             invokedRoute: "move_type_to_file_apply");
 

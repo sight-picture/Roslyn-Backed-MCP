@@ -9,11 +9,9 @@ using RoslynMcp.Roslyn.Contracts;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry point for the in-memory compile check. WS1 phase 1.6 — the shim
-/// body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdWithEvictionRetryAsync{TDto}"/>
-/// instead of carrying the dispatch boilerplate inline. Pre-gate
-/// <see cref="ParameterValidation"/> calls run synchronously before dispatch, matching
-/// the pattern established in <c>BulkRefactoringTools.PreviewBulkReplaceType</c>.
+/// MCP tool entry point for the in-memory compile check. Pre-gate
+/// <see cref="ParameterValidation"/> runs synchronously before dispatch, matching
+/// <c>BulkRefactoringTools.PreviewBulkReplaceType</c>.
 /// </summary>
 [McpServerToolType]
 public static class CompileCheckTools
