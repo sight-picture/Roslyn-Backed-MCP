@@ -105,7 +105,7 @@ Invariants:
 
 ## Linux PowerShell startup cache
 
-- Linux `validate` legs and the NuGet `publish` job run `eng/initialize-pwsh-startup-cache.sh` before their first PowerShell step. One normal seed records a fresh job-private `StartupProfileData-NonInteractive`, then the file is set read-only (mode 444); the private cache directory stays writable (mode 700) for module analysis, telemetry and siblings.
+- Linux `validate` legs, the NuGet `publish` job, and the Linux `verify-release-base` job run `eng/initialize-pwsh-startup-cache.sh` before their first PowerShell step. One normal seed records a fresh job-private `StartupProfileData-NonInteractive`, then the file is set read-only (mode 444); the private cache directory stays writable (mode 700) for module analysis, telemetry and siblings.
 - The helper persists the unique `RUNNER_TEMP` cache root through `GITHUB_ENV` (as `XDG_CACHE_HOME`); unchanged test launchers inherit it. Normal JIT and every functional test stay enabled. Runner teardown owns cleanup.
 - Post-seed optional startup recording is intentionally denied. This boundary does not establish the cause or cure of any prior native crash.
 - Routing, quality, evidence, aggregate and SDK-floor jobs keep their existing lifetime. Local operator runs are outside this boundary.
