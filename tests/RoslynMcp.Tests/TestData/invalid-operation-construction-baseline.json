@@ -1,11 +1,5 @@
 [
   {
-    "Path": "src/RoslynMcp.Core/Services/AmbientGateMetrics.cs",
-    "Member": "M:RoslynMcp.Core.Services.GateMetricsBuilder.ExitGate",
-    "Fingerprint": "7C1C85E51F051B89125DA1AB65124853BBC203645EED2732DE258AE36BA7CBD5",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog.cs",
     "Member": "M:RoslynMcp.Host.Stdio.Catalog.ServerSurfaceCatalog.LoadPriorCatalogSnapshot",
     "Fingerprint": "C389200A4D3B826CC37A12C5B0A2385F443CF0534BF9734804556BC07BE6E071",

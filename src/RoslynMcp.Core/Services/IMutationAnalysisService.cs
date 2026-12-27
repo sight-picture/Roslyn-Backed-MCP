@@ -13,12 +13,9 @@ public interface IMutationAnalysisService
         SymbolLocator locator,
         ImpactAnalysisPaging paging,
         CancellationToken ct);
-    Task<IReadOnlyList<PropertyWriteDto>> FindPropertyWritesAsync(string workspaceId, SymbolLocator locator, CancellationToken ct);
-
     /// <summary>
-    /// FLAG-3C: Like <see cref="FindPropertyWritesAsync"/> but also returns the resolved
-    /// symbol kind so callers can disambiguate "property has zero writes" from "position
-    /// resolved to a non-property symbol (e.g., a field)".
+    /// Returns property writes plus the resolved symbol kind so callers can disambiguate
+    /// "property has zero writes" from "position resolved to a non-property symbol (e.g., a field)".
     /// </summary>
     Task<(IReadOnlyList<PropertyWriteDto> Writes, string? ResolvedSymbolKind)> FindPropertyWritesWithMetadataAsync(
         string workspaceId, SymbolLocator locator, CancellationToken ct);

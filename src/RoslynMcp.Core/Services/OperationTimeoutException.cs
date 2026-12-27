@@ -6,10 +6,6 @@ namespace RoslynMcp.Core.Services;
 public enum OperationTimeoutTimer
 {
     Request,
-    Build,
-    Test,
-    VulnerabilityScan,
-    ForkRestore,
 }
 
 /// <summary>A timeout with a known timer and configuration source.</summary>
@@ -34,10 +30,6 @@ public sealed class OperationTimeoutException : TimeoutException
         EnvironmentKnob = timer switch
         {
             OperationTimeoutTimer.Request => "ROSLYNMCP_REQUEST_TIMEOUT_SECONDS",
-            OperationTimeoutTimer.Build => "ROSLYNMCP_BUILD_TIMEOUT_SECONDS",
-            OperationTimeoutTimer.Test => "ROSLYNMCP_TEST_TIMEOUT_SECONDS",
-            OperationTimeoutTimer.VulnerabilityScan => "ROSLYNMCP_VULN_SCAN_TIMEOUT_SECONDS",
-            OperationTimeoutTimer.ForkRestore => "ROSLYNMCP_FORK_RESTORE_TIMEOUT_MINUTES",
             _ => throw new UnreachableException($"Unknown timeout timer: {timer}."),
         };
         ConfiguredDuration = configuredDuration;

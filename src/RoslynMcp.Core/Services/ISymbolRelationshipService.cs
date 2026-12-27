@@ -15,7 +15,7 @@ public interface ISymbolRelationshipService
     /// Combined relationships view. When <paramref name="preferDeclaringMember"/> is true (default),
     /// a caret that lands on a type token inside a member declaration is auto-promoted to the
     /// enclosing member symbol so callers don't accidentally analyze the type instead of the
-    /// member they were pointing at (FLAG-006).
+    /// member they were pointing at.
     /// </summary>
     Task<SymbolRelationshipsDto?> GetSymbolRelationshipsAsync(string workspaceId, SymbolLocator locator, bool preferDeclaringMember, CancellationToken ct);
 
@@ -23,7 +23,7 @@ public interface ISymbolRelationshipService
     /// Signature help for the symbol at the locator. When <paramref name="preferDeclaringMember"/>
     /// is true (default), a caret that lands on a type token inside a method or property declaration
     /// is auto-promoted to the enclosing member symbol so the returned signature describes the
-    /// member, not its return type (FLAG-006).
+    /// member, not its return type.
     /// </summary>
     Task<SignatureHelpDto?> GetSignatureHelpAsync(string workspaceId, SymbolLocator locator, bool preferDeclaringMember, CancellationToken ct);
 

@@ -1,53 +1,15 @@
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Signals that a workspace lookup missed because the session was evicted by a host
-/// recycle (graceful shutdown of the prior MCP stdio process) or by an explicit
-/// <c>workspace_close</c> call earlier in the same process. The structural distinction
-/// from <see cref="System.Collections.Generic.KeyNotFoundException"/> is the
-/// <c>WorkspaceEvicted</c> error category surfaced by
-/// <c>RoslynMcp.Host.Stdio.Tools.ToolErrorHandler</c>: callers can branch on the
-/// envelope category to recover (<c>workspace_load</c> rehydrates the prior
-/// solution) instead of guessing whether they typo'd the <c>workspaceId</c>.
+/// Thrown when a workspace lookup misses because the session was evicted (host recycle
+/// or an earlier <c>workspace_close</c>). <c>ToolErrorHandler</c> maps this to
+/// <c>WorkspaceEvicted</c> so callers recover with <c>workspace_load</c> instead of
+/// treating it as a typo'd workspace id.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Why this exists:</b> the <c>mcp-error-category-workspace-evicted-on-host-recycle</c>
-/// row (self-audit on 2026-04-27) observed that every workspace-scoped tool call from
-/// a prior session returned a bare <see cref="System.Collections.Generic.KeyNotFoundException"/>
-/// with <c>category=NotFound</c> after a graceful host recycle (PID change with
-/// <c>previousRecycleReason="graceful"</c>). The shape was indistinguishable from a
-/// caller-typo'd <c>workspaceId</c> — both produced the same envelope. Agents had no
-/// signal that "the prior process exited; rehydrate via workspace_load" was the
-/// correct recovery rather than "double-check the id you sent."
-/// </para>
-///
-/// <para>
-/// <b>Inheritance choice:</b> derives from <see cref="System.Collections.Generic.KeyNotFoundException"/>
-/// so existing <c>catch (KeyNotFoundException)</c> sites that swallow the lookup miss
-/// (e.g. <c>WorkspaceExecutionGate.AutoReloadAsync</c> handling a workspace closed mid-call,
-/// resource handlers in <c>WorkspaceResources</c>) continue to work. The
-/// <c>ToolErrorHandler</c> selects the nearest registered exception base type, so the
-/// specific category wins independently of registration order while non-tool consumers
-/// retain the existing catch-site contract.
-/// </para>
-///
-/// <para>
-/// <b>Two detection paths in <c>WorkspaceManager</c>:</b>
-/// </para>
-/// <list type="bullet">
-///   <item><description><b>Same-process eviction</b> — <c>Close()</c> and <c>Dispose()</c>
-///     populate an in-memory eviction record keyed by <c>workspaceId</c>, carrying the
-///     original <c>loadedAt</c>. A subsequent lookup for that id throws this exception
-///     with the recorded <c>WorkspaceLoadedAtUtc</c> populated.</description></item>
-///   <item><description><b>Cross-process eviction (host recycle)</b> — <c>Program.cs</c>
-///     publishes a recycle signal via <see cref="WorkspaceEvictionRegistry.PublishRecycleContext"/>
-///     after reading the prior process's metadata. When a lookup misses inside a
-///     freshly-started host with no live sessions and the registry reports a recycle,
-///     this exception is thrown with <c>WorkspaceLoadedAtUtc=null</c> (the prior
-///     <c>loadedAt</c> was lost with the prior process) and the registry-supplied
-///     <see cref="ServerStartedAtUtc"/>.</description></item>
-/// </list>
+/// Derives from <see cref="System.Collections.Generic.KeyNotFoundException"/> so existing
+/// <c>catch (KeyNotFoundException)</c> sites keep working; the handler still selects the
+/// nearer <c>WorkspaceEvicted</c> category.
 /// </remarks>
 public sealed class WorkspaceEvictedException : System.Collections.Generic.KeyNotFoundException
 {
@@ -121,29 +83,13 @@ public sealed class WorkspaceEvictedException : System.Collections.Generic.KeyNo
 }
 
 /// <summary>
-/// Process-wide static publisher for the previous-host-process recycle context that
-/// <c>WorkspaceManager</c> consults when a workspace lookup misses. It is static so the
-/// manager — which lives in <c>RoslynMcp.Roslyn</c> — can read the signal without taking a
-/// layering-violating dependency on the host-stdio assembly. Unlike this registry, the
-/// consume-once <c>server_info</c> snapshot is NOT static: it is per-instance state on the
-/// host's DI-injected <c>ServerProcessMetadata.PreviousProcessSnapshot</c> (in
-/// <c>RoslynMcp.Host.Stdio.Runtime</c>).
+/// Process-wide recycle-context publisher that <c>WorkspaceManager</c> consults on a
+/// workspace lookup miss. Static so Roslyn can read the host-startup signal without
+/// depending on the host-stdio assembly.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Lifecycle:</b> <c>Program.cs</c> reads the prior process's metadata via
-/// <c>HostProcessMetadataStore.LoadPrevious()</c> and immediately calls
-/// <see cref="PublishRecycleContext"/> with the result. The host-startup metadata
-/// snapshot is consume-once for <c>server_info</c> / <c>server_heartbeat</c>
-/// (per the existing snapshot-provider contract); the registry persists the recycle
-/// SIGNAL for the lifetime of the process so every workspace lookup can consult it.
-/// </para>
-///
-/// <para>
-/// <b>Test paths:</b> production code calls <see cref="PublishRecycleContext"/> exactly
-/// once at host startup. Tests stage a recycle context via the same call and call
-/// <see cref="Reset"/> in their teardown to restore the cold-start state.
-/// </para>
+/// <c>Program.cs</c> calls <see cref="PublishRecycleContext"/> once at startup.
+/// Tests call <see cref="Reset"/> in teardown.
 /// </remarks>
 public static class WorkspaceEvictionRegistry
 {
