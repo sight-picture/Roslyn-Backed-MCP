@@ -175,8 +175,11 @@ Path validation is now bounded by a server-owned root list instead of the client
    it and scans only configured roots. Pass a file-path argument, configure a root containing
    exactly one solution, call `workspace_load` explicitly, or pass a `workspaceId`.
 
-If you install via the Claude Code plugin or the Desktop extension, both ship the default, but
-update **both** layers together. A binary-only update leaves a stale config with no boundary set,
+If you install via the Claude Code plugin, `.claude-plugin/mcp.json` ships
+`ROSLYNMCP_SANCTIONED_ROOTS=.`. The same default is mirrored in the legacy DXT
+manifest (`manifest.json`) for Claude Desktop; see the Claude Desktop row in
+[compatibility.md](compatibility.md). Update the plugin pin and the global tool
+together. A binary-only update leaves a stale config with no boundary set,
 which is the fail-closed case above. Rationale and full detail:
 [ADR 0002](decisions/0002-configured-sanctioned-root-boundary.md).
 
@@ -220,11 +223,9 @@ Plugin components:
 | Directory | Contents |
 |-----------|----------|
 | `.claude-plugin/` | Plugin manifest (`plugin.json`) and marketplace descriptor (`marketplace.json`) |
-| `skills/` | 32 SKILL.md files. Analysis/review: analyze, review, complexity, security, test-coverage, dead-code, explain-error, architecture-review, impact-assessment, trace-flow, di-audit, inheritance-explorer, exception-audit. Refactor: refactor, refactor-loop, extract-method, code-actions, migrate-package, modernize. Search: semantic-find. Tests: test-triage, generate-tests. Session / workspace: session-undo, snippet-eval, project-inspection, workspace-health, format-sweep. Documentation: document. Release: update, version-bump, nuget-preflight, mcp-server-surface-test. |
+| `skills/` | 32 SKILL.md files (one per skill). Family list: [README Live Surface](../README.md#live-surface) and [product-contract](product-contract.md). |
 | `agents/` | `audit-phase-runner`, the subagent that the `mcp-server-surface-test` skill delegates context-heavy audit phases to. |
 | `hooks/` | `hooks.json` ships two PostToolUse hooks under both standalone and plugin prefixes. The non-blocking command hook matches every catalog tool whose name ends in `_apply`, plus `apply_composite`, and reminds the agent to verify once at the end of the apply sequence. The `server_info` prompt hook uses `continueOnBlock` to surface the update notice. The server validates tokens for tools that redeem a preview. |
-
-The skill families above are the full skill list (one `SKILL.md` per skill under `skills/`).
 
 ### Which repo does a plugin-launched server analyze?
 
