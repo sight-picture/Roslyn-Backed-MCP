@@ -98,7 +98,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var refactoring = new FakeRefactoring();
 
         var json = await ApplyWithVerifyTool.ApplyWithVerify(
-            new PassThroughGate(),
+            new WritePassthroughWorkspaceExecutionGate(),
             Create(compile, undo, refactoring),
             new FakePreviewStore("ws"),
             previewToken: "tok",
@@ -291,7 +291,7 @@ public sealed class ApplyUndoWorkflowServiceTests
         var compile = new FakeCompileCheck(CleanCheck(), CleanCheck());
         var undo = new FakeUndo();
         var refactoring = new FakeRefactoring { Result = new ApplyResultDto(true, new[] { "A.cs" }, null) };
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var store = new FakePreviewStore("ws") { Kind = PreviewKind.CodeFix };
         var service = Create(compile, undo, refactoring);
 
@@ -307,31 +307,6 @@ public sealed class ApplyUndoWorkflowServiceTests
         StringAssert.Contains(json, "\"applied\"",
             "apply_with_verify must accept a token from any IPreviewStore producer family.");
         Assert.AreEqual(1, gate.WriteCallCount, "The route still runs under the per-workspace write gate.");
-    }
-
-    /// <summary>
-    /// Pass-through <see cref="IWorkspaceExecutionGate"/> so the tool shim can be exercised without
-    /// a live workspace. Load-gate and gate-removal verbs throw: <c>apply_with_verify</c> must not
-    /// route through them.
-    /// </summary>
-    private sealed class PassThroughGate : IWorkspaceExecutionGate
-    {
-        public int WriteCallCount { get; private set; }
-
-        public Task<T> RunReadAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => action(ct);
-
-        public Task<T> RunWriteAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct, bool applyStalenessPolicy = true)
-        {
-            WriteCallCount++;
-            return action(ct);
-        }
-
-        public Task<T> RunLoadGateAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => throw new NotSupportedException("apply_with_verify must not route through RunLoadGateAsync.");
-
-        public void RemoveGate(string workspaceId)
-            => throw new NotSupportedException("apply_with_verify must not call RemoveGate.");
     }
 
     private sealed class FakeRefactoring : IRefactoringService

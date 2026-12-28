@@ -266,9 +266,6 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
     [TestMethod]
     public async Task FLAG_13B_Set_Project_Property_Preview_Emits_MultiLine_PropertyGroup()
     {
-        // FLAG-13B regression: previously the diff added "<PropertyGroup><LangVersion>latest</LangVersion></PropertyGroup>"
-        // on a single line. The fix uses XmlWriter with indentation, so the diff must show the
-        // PropertyGroup elements on separate lines.
         await using var workspace = CreateSingleProjectWorkspace();
         await workspace.LoadAsync(CancellationToken.None);
 
@@ -286,9 +283,6 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
     [TestMethod]
     public async Task FLAG_13A_Add_Package_Reference_Preview_Emits_MultiLine_ItemGroup()
     {
-        // FLAG-13A regression: previously the diff added "</ItemGroup><ItemGroup>" on a single
-        // line. The fix uses XmlWriter with indentation, so the diff must keep ItemGroup tags
-        // on separate lines.
         await using var workspace = CreateSingleProjectWorkspace();
         await workspace.LoadAsync(CancellationToken.None);
 

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -210,19 +211,5 @@ public sealed class CodeActionServiceTests : SharedWorkspaceTestBase
     {
         public override Task ComputeRefactoringsAsync(CodeRefactoringContext context) =>
             Task.FromException(exception);
-    }
-
-    private sealed class RecordingUnexpectedExceptionReporter(string correlationId)
-        : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            return PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId);
-        }
     }
 }

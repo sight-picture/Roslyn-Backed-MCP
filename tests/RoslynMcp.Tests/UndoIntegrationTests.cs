@@ -78,9 +78,6 @@ public sealed class UndoIntegrationTests : IsolatedWorkspaceTestBase
     [TestMethod]
     public async Task FLAG_9A_Revert_Last_Apply_Updates_Disk_File()
     {
-        // FLAG-9A: previously, revert_last_apply returned reverted=true while the on-disk file
-        // still contained the post-rename text. Pin the new behavior: after revert, the on-disk
-        // source file must contain the pre-rename identifier.
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         var workspaceId = workspace.WorkspaceId;
 
