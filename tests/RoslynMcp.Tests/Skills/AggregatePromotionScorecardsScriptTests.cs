@@ -132,39 +132,37 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public async Task Aggregate_PrefersCanonicalRepoRootScorecard_OverStaleAiDocsCopy()
+    public async Task Aggregator_DoesNotConsumeDeprecatedAiDocsPath_ByDefault()
     {
-        // Regression guard for the $ScorecardSearchPaths ordering (PR #937): the canonical
-        // repo-root `audit-reports/_latest-promotion-scorecard.json` MUST be probed BEFORE the
-        // deprecated `ai_docs/audit-reports/...` fallback, so a stale ai_docs copy never shadows
-        // the live scorecard. One sibling repo carries BOTH files with distinguishable tool names:
-        //   * canonical (audit-reports/)        -> tool `canonical_tool`, recommendation `promote`
-        //   * stale fallback (ai_docs/audit-reports/) -> tool `stale_ai_docs_tool`, recommendation `promote`
-        // "First match wins per repo" means the aggregator must consume ONLY the canonical entry.
-        SeedCanonicalScorecard("repo-a", new[] { ("tool", "canonical_tool", "analysis", "experimental", "promote") });
-        SeedScorecard("repo-a", new[] { ("tool", "stale_ai_docs_tool", "analysis", "experimental", "promote") });
+        SeedDeprecatedScorecard("repo-a", new[] { ("tool", "stale_ai_docs_tool", "analysis", "experimental", "promote") });
 
         var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
         var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.AreEqual(0, entries.Length,
+            $"Default search paths must not read ai_docs/audit-reports. JSON: {result.StdOut}");
 
-        // Exactly one entry — the canonical one. If the order regressed and the stale ai_docs copy
-        // were probed first, this entry would be `stale_ai_docs_tool` instead, failing the asserts.
-        Assert.AreEqual(1, entries.Length,
-            $"Expected exactly 1 aggregated entry from the single sibling's winning scorecard, got {entries.Length}. JSON: {result.StdOut}");
-        var names = entries.Select(e => e.GetProperty("name").GetString()).ToArray();
-        CollectionAssert.Contains(names, "canonical_tool",
-            $"Aggregator must consume the canonical repo-root scorecard (tool `canonical_tool`). Names: [{string.Join(", ", names)}]. JSON: {result.StdOut}");
-        CollectionAssert.DoesNotContain(names, "stale_ai_docs_tool",
-            $"Aggregator must NOT consume the stale ai_docs/audit-reports fallback (tool `stale_ai_docs_tool`) when the canonical copy exists — the $ScorecardSearchPaths order regressed. Names: [{string.Join(", ", names)}]. JSON: {result.StdOut}");
-
-        // The sibling counts as having a scorecard (the canonical one), not missing.
-        var withScorecard = doc.RootElement.GetProperty("siblingReposWithScorecard").EnumerateArray()
+        var missing = doc.RootElement.GetProperty("siblingReposMissingScorecard").EnumerateArray()
             .Select(e => e.GetString() ?? string.Empty)
             .ToArray();
-        CollectionAssert.Contains(withScorecard, "repo-a");
+        CollectionAssert.Contains(missing, "repo-a");
+    }
+
+    [TestMethod]
+    public async Task Aggregator_ScorecardSearchPaths_CanProbeDeprecatedAiDocsPath()
+    {
+        SeedDeprecatedScorecard("repo-a", new[] { ("tool", "legacy_ai_docs_tool", "analysis", "experimental", "promote") });
+
+        var result = await RunAggregatorWithSearchPathsAsync(
+            "ai_docs/audit-reports/_latest-promotion-scorecard.json");
+        Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
+
+        using var doc = JsonDocument.Parse(result.StdOut);
+        var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.AreEqual(1, entries.Length, $"JSON: {result.StdOut}");
+        Assert.AreEqual("legacy_ai_docs_tool", entries[0].GetProperty("name").GetString());
     }
 
     [TestMethod]
@@ -459,22 +457,17 @@ public sealed class AggregatePromotionScorecardsScriptTests
 
     /// <summary>
     /// Seeds a synthetic sibling repo at <c>_siblingParent/&lt;repoName&gt;</c> with a scorecard
-    /// JSON at the DEPRECATED <c>ai_docs/audit-reports/</c> fallback path (the location #937
-    /// demoted from canonical). Tuple shape: <c>(kind, name, category, currentTier, recommendation)</c>.
+    /// JSON at the canonical <c>audit-reports/</c> path. Tuple shape:
+    /// <c>(kind, name, category, currentTier, recommendation)</c>.
     /// </summary>
     private void SeedScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
+        => WriteScorecard(repoName, "audit-reports", entries);
+
+    private void SeedDeprecatedScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
         => WriteScorecard(repoName, Path.Combine("ai_docs", "audit-reports"), entries);
 
     /// <summary>
-    /// Seeds a synthetic sibling repo with a scorecard at the CANONICAL repo-root
-    /// <c>audit-reports/</c> path (#937 — written by /mcp-server-surface-test). Used to prove the
-    /// aggregator prefers this over a stale <c>ai_docs/audit-reports/</c> copy.
-    /// </summary>
-    private void SeedCanonicalScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
-        => WriteScorecard(repoName, "audit-reports", entries);
-
-    /// <summary>
-    /// Seeds a synthetic sibling repo with a CANONICAL repo-root scorecard carrying explicit
+    /// Seeds a synthetic sibling repo with a scorecard carrying explicit
     /// staleness metadata (<c>serverVersion</c> / <c>generatedAt</c>). The default
     /// <see cref="WriteScorecard"/> emits a fresh <c>generatedAt</c> and no <c>serverVersion</c>
     /// at all, which is exactly the non-stale shape the other tests rely on.
@@ -534,6 +527,16 @@ public sealed class AggregatePromotionScorecardsScriptTests
             ResolveScriptPath(),
             "aggregate-promotion-scorecards.ps1",
             "-SiblingRepoParent", _siblingParent);
+
+    private Task<PwshScriptResult> RunAggregatorWithSearchPathsAsync(params string[] searchPaths)
+    {
+        var arguments = new List<string> { "-SiblingRepoParent", _siblingParent, "-ScorecardSearchPaths" };
+        arguments.AddRange(searchPaths);
+        return RunPwshScriptAsync(
+            ResolveScriptPath(),
+            "aggregate-promotion-scorecards.ps1 -ScorecardSearchPaths",
+            arguments.ToArray());
+    }
 
     /// <summary>
     /// Variant of <see cref="RunAggregatorAsync"/> that passes <c>-IncludeSelf</c> to the script.
