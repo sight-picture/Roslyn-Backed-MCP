@@ -102,7 +102,7 @@ internal static class ToolErrorHandler
         },
         [typeof(TimeoutException)] = (ex, _) => new(ToolErrorCategory.Timeout,
             ex is OperationTimeoutException timed
-                ? $"The {timed.Timer} timer expired after {timed.ElapsedDuration.TotalSeconds:F1}s " +
+                ? $"The Request timer expired after {timed.ElapsedDuration.TotalSeconds:F1}s " +
                   $"(configured for {timed.ConfiguredDuration.TotalSeconds:F1}s). " +
                   $"Increase {timed.EnvironmentKnob} if this operation needs more time."
                 : "The operation timed out."),

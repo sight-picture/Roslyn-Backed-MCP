@@ -150,7 +150,7 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
             // timeoutCts/linkedCts construction and was therefore exposed to the same gap.
             // The caught OCE is carried as InnerException so cancellation provenance (which token
             // fired, original stack trace) survives the reclassification for logs/diagnostics.
-            throw new OperationTimeoutException(OperationTimeoutTimer.Request, _requestTimeout,
+            throw new OperationTimeoutException(_requestTimeout,
                 _timeProvider.GetElapsedTime(timeoutStarted), oce);
         }
     }
@@ -373,7 +373,7 @@ public sealed class WorkspaceExecutionGate : IWorkspaceExecutionGate, IDisposabl
             // of letting it slip past every structured-envelope layer in the server. The caught OCE
             // is carried as InnerException so cancellation provenance (which token fired, original
             // stack trace) survives the reclassification on the exception chain.
-            throw new OperationTimeoutException(OperationTimeoutTimer.Request, _requestTimeout,
+            throw new OperationTimeoutException(_requestTimeout,
                 _timeProvider.GetElapsedTime(timeoutStarted), oce);
         }
     }

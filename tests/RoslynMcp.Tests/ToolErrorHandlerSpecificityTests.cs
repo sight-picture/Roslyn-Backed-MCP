@@ -109,7 +109,7 @@ public sealed class ToolErrorHandlerSpecificityTests
     [TestMethod]
     public void RequestTimeout_RendersOnlySafeTimerFields()
     {
-        var timeout = new OperationTimeoutException(OperationTimeoutTimer.Request,
+        var timeout = new OperationTimeoutException(
             TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2),
             new OperationCanceledException("private path and caller filter"));
         using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(timeout, "test_run"));
@@ -117,7 +117,7 @@ public sealed class ToolErrorHandlerSpecificityTests
         Assert.AreEqual("Timeout", envelope.GetProperty("category").GetString());
         Assert.AreEqual("TimeoutException", envelope.GetProperty("exceptionType").GetString());
         var message = envelope.GetProperty("message").GetString()!;
-        StringAssert.Contains(message, "ROSLYNMCP_REQUEST_TIMEOUT_SECONDS");
+        StringAssert.Contains(message, OperationTimeoutException.RequestEnvironmentKnob);
         Assert.IsFalse(message.Contains("ROSLYNMCP_BUILD_TIMEOUT_SECONDS", StringComparison.Ordinal));
         Assert.IsFalse(message.Contains("ROSLYNMCP_TEST_TIMEOUT_SECONDS", StringComparison.Ordinal));
         Assert.IsFalse(message.Contains("private", StringComparison.Ordinal));

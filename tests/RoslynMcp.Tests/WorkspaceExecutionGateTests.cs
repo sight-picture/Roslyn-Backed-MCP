@@ -747,8 +747,7 @@ public class WorkspaceExecutionGateTests
                 return 0;
             }, CancellationToken.None));
 
-        Assert.AreEqual(OperationTimeoutTimer.Request, ex.Timer);
-        Assert.AreEqual("ROSLYNMCP_REQUEST_TIMEOUT_SECONDS", ex.EnvironmentKnob);
+        Assert.AreEqual(OperationTimeoutException.RequestEnvironmentKnob, ex.EnvironmentKnob);
         Assert.AreEqual(TimeSpan.FromMilliseconds(150), ex.ConfiguredDuration);
         Assert.IsGreaterThanOrEqualTo(TimeSpan.Zero, ex.ElapsedDuration);
 
@@ -806,8 +805,7 @@ public class WorkspaceExecutionGateTests
                 return 0;
             }, CancellationToken.None));
 
-        Assert.AreEqual(OperationTimeoutTimer.Request, ex.Timer);
-        Assert.AreEqual("ROSLYNMCP_REQUEST_TIMEOUT_SECONDS", ex.EnvironmentKnob);
+        Assert.AreEqual(OperationTimeoutException.RequestEnvironmentKnob, ex.EnvironmentKnob);
 
         // gate-timeout-exception-drops-inner-oce: same provenance guarantee on the load-gate leg.
         Assert.IsInstanceOfType<OperationCanceledException>(ex.InnerException,
@@ -974,7 +972,6 @@ public class WorkspaceExecutionGateTests
         var ex = await Assert.ThrowsExactlyAsync<OperationTimeoutException>(() =>
             gate.RunReadAsync(WorkspaceA, _ => Task.FromResult(0), CancellationToken.None));
 
-        Assert.AreEqual(OperationTimeoutTimer.Request, ex.Timer);
         Assert.AreEqual(1, manager.ReloadCount, "The reload attempt should have started before the timeout fired.");
     }
 
