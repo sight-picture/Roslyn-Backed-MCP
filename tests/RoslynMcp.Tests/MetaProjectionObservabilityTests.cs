@@ -4,6 +4,7 @@ using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio;
 using RoslynMcp.Host.Stdio.Middleware;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -110,21 +111,4 @@ public sealed class MetaProjectionObservabilityTests
         Assert.AreEqual(UnexpectedExceptionCategory.MetaProjection, reporter.Category);
     }
 
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public int ReportCount { get; private set; }
-        public UnexpectedExceptionCategory? Category { get; private set; }
-        public ServerUnexpectedExceptionDiagnostic? ServerDiagnostic { get; private set; }
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            ReportCount++;
-            Category = category;
-            var details = PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId: null);
-            ServerDiagnostic = details.Server;
-            return details;
-        }
-    }
 }

@@ -80,7 +80,7 @@ internal static class GitFixtureRunner
         await RunGitAsync(directory, "commit", "-q", "-m", "seed");
     }
 
-    public static async Task StageFixtureBaselineAsync(string directory)
+    private static async Task StageFixtureBaselineAsync(string directory)
     {
         var pathspecs = FixturePathSpecs
             .Where(path => File.Exists(Path.Combine(directory, path)) || Directory.Exists(Path.Combine(directory, path)))

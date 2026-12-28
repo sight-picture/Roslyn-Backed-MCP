@@ -34,7 +34,6 @@ public sealed class FileWatcherSharedWatcherTests
                 "dotnet", [probe, root], environment: null,
                 timeout: SignalTimeout + TimeSpan.FromSeconds(15),
                 description: "Linux inotify watcher footprint probe");
-            Console.WriteLine(result.AllOutput);
             Assert.AreEqual(0, result.ExitCode, result.AllOutput);
             StringAssert.Contains(result.StdOut, "marginal=10 final=1", result.AllOutput);
             StringAssert.Contains(result.StdOut, "remainingOwned=0 emptyBaselineRetained=true", result.AllOutput);

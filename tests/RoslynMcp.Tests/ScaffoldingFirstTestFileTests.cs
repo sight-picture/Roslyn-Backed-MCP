@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -475,26 +476,6 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
             reporter.LastDetails!.Server.ExceptionTypes.ToList(),
             "System.Xml.XmlException",
             "The server-only projection must retain the benign exception type topology.");
-    }
-
-    /// <summary>
-    /// Recording <see cref="IUnexpectedExceptionReporter"/> double: captures each report and
-    /// delegates the projection to the shared <see cref="PublicExceptionDetailPolicy"/>.
-    /// </summary>
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails? LastDetails { get; private set; }
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            LastDetails = PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId: null);
-            return LastDetails;
-        }
     }
 
     private static string WriteMalformedProjectFile()

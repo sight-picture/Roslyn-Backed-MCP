@@ -230,7 +230,7 @@ public sealed class CompositeTokenCrossHostRedemptionTests
         var orchestrator = new CompositeApplyOrchestrator(hostB.WorkspaceManager, racing);
 
         await Assert.ThrowsExactlyAsync<PreviewTokenStaleException>(() =>
-            OrchestrationTools.ApplyComposite(new PassThroughGate(), orchestrator, racing, token, CancellationToken.None));
+            OrchestrationTools.ApplyComposite(new WritePassthroughWorkspaceExecutionGate(), orchestrator, racing, token, CancellationToken.None));
 
         Assert.IsTrue(racing.Raced, "Premise: the session changed between the peek and the claim.");
         AssertRefusedWithoutConsuming(token);
@@ -372,24 +372,5 @@ public sealed class CompositeTokenCrossHostRedemptionTests
 
             return peeked;
         }
-    }
-
-    private sealed class PassThroughGate : IWorkspaceExecutionGate
-    {
-        public Task<T> RunReadAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => action(ct);
-
-        public Task<T> RunWriteAsync<T>(
-            string workspaceId,
-            Func<CancellationToken, Task<T>> action,
-            CancellationToken ct,
-            bool applyStalenessPolicy = true)
-            => action(ct);
-
-        public Task<T> RunLoadGateAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => throw new NotSupportedException();
-
-        public void RemoveGate(string workspaceId)
-            => throw new NotSupportedException();
     }
 }

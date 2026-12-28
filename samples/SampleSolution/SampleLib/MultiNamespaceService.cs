@@ -15,13 +15,12 @@ public class MultiNamespaceService
 {
     private readonly TextWriter _writer;
     private readonly StringBuilder _buffer;
-    private readonly IList<string> _items;
 
     public MultiNamespaceService(TextWriter writer, StringBuilder buffer, IList<string> items)
     {
         _writer = writer;
         _buffer = buffer;
-        _items = items;
+        _ = items;
     }
 
     public void Flush()
@@ -29,6 +28,4 @@ public class MultiNamespaceService
         _writer.Write(_buffer.ToString());
         _buffer.Clear();
     }
-
-    public int Count() => _items.Count;
 }
