@@ -259,7 +259,7 @@ internal static class CsprojSemanticEquality
     /// </summary>
     /// <param name="snapshots">The path→content map returned by <see cref="SnapshotProjectsAsync"/>.</param>
     /// <param name="skipPaths">Paths to skip (already restored by a more specific pass, such as
-    /// Item #5's SDK-style csproj guard). Pass an empty set when no earlier pass ran.</param>
+    /// SDK-style csproj guard). Pass an empty set when no earlier pass ran.</param>
     /// <param name="logger">Logger for debug/warning output.</param>
     /// <param name="operationTag">Short tag prefixed to log messages to identify the caller
     /// (e.g. <c>"csproj-reserialization-msbuildworkspace"</c>).</param>

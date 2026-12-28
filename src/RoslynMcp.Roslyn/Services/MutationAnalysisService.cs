@@ -60,7 +60,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
                 affectedDeclarations.Add(d);
         }
 
-        // FLAG-3D: Stable sort + paginate references and declarations server-side. The full
+        // Stable sort + paginate references and declarations server-side. The full
         // counts are kept on the DTO so callers can detect when more pages are available.
         var orderedRefs = directRefs
             .OrderBy(r => r.FilePath ?? string.Empty, StringComparer.Ordinal)

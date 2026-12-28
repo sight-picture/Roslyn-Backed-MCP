@@ -190,7 +190,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         var description = $"Extract {movedStatements.Count} statement(s) into method '{methodName}'";
         var token = _previewStore.Store(
-            // Item #4 — pass changes so the store knows whether the diff was truncated.
+            // Pass changes so the store knows whether the diff was truncated.
             workspaceId, newSolution,
             _workspace.GetCurrentVersion(workspaceId), description, changes, PreviewKind.ExtractMethod);
 
@@ -410,8 +410,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         return (signature, flowsOut, carried, variablesDeclaredInRegion, isStatic, dataFlow, outputs);
     }
 
-    // Item #9 — extract-method-preview-fabricates-this-parameter. `DataFlowsIn`
-    // includes the implicit `this` pointer when the extracted region reads instance
+    // `DataFlowsIn` includes the implicit `this` pointer when the extracted region reads instance
     // state via an unqualified member access (e.g. `_field`). Roslyn models `this`
     // as an `IParameterSymbol` subtype (`IThisParameterSymbol`) whose Name is
     // literally "this" and Type is the containing type. Without the explicit

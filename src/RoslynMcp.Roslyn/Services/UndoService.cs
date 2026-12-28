@@ -14,7 +14,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// Retains the last pre-apply snapshot per workspace so that it can be restored via
 /// <see cref="RevertAsync"/>.
 ///
-/// FLAG-9A: <see cref="Microsoft.CodeAnalysis.MSBuild.MSBuildWorkspace"/>'s
+/// <see cref="Microsoft.CodeAnalysis.MSBuild.MSBuildWorkspace"/>'s
 /// <c>TryApplyChanges</c> does not reliably flush document text to disk. Earlier
 /// versions of this service relied solely on <c>Solution.GetChanges()</c> to decide
 /// which documents to restore and wrote disk only for those — but when the post-apply

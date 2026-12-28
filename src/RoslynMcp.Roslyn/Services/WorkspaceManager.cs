@@ -62,36 +62,33 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
     private readonly bool _ownsFileWatcher;
     private readonly WorkspaceManagerOptions _options;
     /// <summary>
-    /// workspace-load-uses-cache-fast-path: optional persistent-cache coordinator. Null when
-    /// not wired, preserving legacy no-cache load behavior.
+    /// Optional persistent-cache coordinator. Null when not wired, preserving legacy no-cache
+    /// load behavior.
     /// </summary>
     private readonly WorkspaceCacheCoordinator? _cacheCoordinator;
     /// <summary>
-    /// workspace-manager-loadintosession-split: per-load workspace construction (MSBuild
-    /// init + global-properties wiring + open + analyzer-reference retargeting). Injectable
-    /// for failure-path testing via <see cref="WorkspaceSessionLoader"/>'s virtual surface.
+    /// Per-load workspace construction (MSBuild init + global-properties wiring + open +
+    /// analyzer-reference retargeting). Injectable for failure-path testing via
+    /// <see cref="WorkspaceSessionLoader"/>'s virtual surface.
     /// </summary>
     private readonly WorkspaceSessionLoader _sessionLoader;
     /// <summary>
-    /// workspace-manager-decompose-restore-and-analyzer-subsystems: restore-staleness detection
-    /// (restore-race wait + package-version drift check), extracted alongside
-    /// <see cref="_analyzerReferenceStripper"/> so the concern is independently testable.
+    /// Restore-staleness detection (restore-race wait + package-version drift check), extracted
+    /// alongside <see cref="_analyzerReferenceStripper"/> so the concern is independently testable.
     /// </summary>
     private readonly RestoreStalenessDetector _restoreStalenessDetector;
     /// <summary>
-    /// workspace-manager-load-finalization-collaborator-extraction: post-open physical-path
-    /// validation plus status / document-index / readiness projection. Shares
-    /// <see cref="_restoreStalenessDetector"/> so an injected detector flows through both uses.
+    /// Post-open physical-path validation plus status / document-index / readiness projection.
+    /// Shares <see cref="_restoreStalenessDetector"/> so an injected detector flows through both uses.
     /// </summary>
     private readonly WorkspaceLoadFinalizer _loadFinalizer;
     /// <summary>
-    /// workspace-manager-decompose-restore-and-analyzer-subsystems: unresolved-analyzer-
-    /// reference stripping, extracted from <see cref="LoadIntoSessionAsync"/>.
+    /// Unresolved-analyzer-reference stripping, extracted from <see cref="LoadIntoSessionAsync"/>.
     /// </summary>
     private readonly UnresolvedAnalyzerReferenceStripper _analyzerReferenceStripper;
     /// <summary>
-    /// lru-eviction-gate-layer-execution: lazily-resolved back-reference to the execution gate,
-    /// used to run cap-pressure LRU eviction under the evicted workspace's per-workspace WRITER
+    /// Lazily-resolved back-reference to the execution gate, used to run cap-pressure LRU
+    /// eviction under the evicted workspace's per-workspace WRITER
     /// lock so in-flight gated readers/writers drain before the session is disposed.
     /// <para>
     /// The indirection is load-bearing: <see cref="WorkspaceExecutionGate"/>'s own constructor
@@ -591,7 +588,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
     }
 
     /// <summary>
-    /// lru-eviction-gate-layer-execution: close a cap-pressure LRU eviction candidate under
+    /// Close a cap-pressure LRU eviction candidate under
     /// <see cref="IWorkspaceExecutionGate"/>'s per-workspace WRITER lock, so any in-flight gated
     /// reader or writer on that workspace drains before the session is removed and disposed.
     /// </summary>
@@ -725,7 +722,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         // disk before the load began, so they are cleared; a delayed or duplicate watcher event for a
         // write that preceded the capture matches it and is cleared too.
         _fileWatcher.ClearStaleIfLoadInputsUnchanged(workspaceId, generation);
-        // Item #7: explicit reload signal for per-workspace caches. The version bump inside
+        // Explicit reload signal for per-workspace caches. The version bump inside
         // LoadIntoSessionAsync is enough for caches that version-check on every read, but
         // firing the event synchronously here (a) makes the invalidation contract explicit,
         // (b) lets caches drop references immediately rather than on next read (freeing
@@ -1515,8 +1512,8 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
                 globalProperties = new Dictionary<string, string>(oldWorkspace.Properties, StringComparer.OrdinalIgnoreCase);
             }
 
-            // workspace-load-uses-cache-fast-path: probe the persistent cache before the
-            // restore-race wait so a warm-cache hit can elide it. Computing the solution-content
+            // Probe the persistent cache before the restore-race wait so a warm-cache hit can
+            // elide it. Computing the solution-content
             // hash + sdk-version (the first two key components) is cheap (one file read + an
             // SHA-256). The third key component — the MSBuild graph hash — is only known after
             // OpenSolutionAsync, so the cache-key triple is finalized post-load and we look up
@@ -1542,8 +1539,8 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
             // to stabilise before opening. Bounded by RestoreRaceWaitMs (default 2000 ms,
             // 0 disables entirely); no-op when no such files exist.
             //
-            // workspace-load-uses-cache-fast-path: when a usable cache entry exists for this
-            // (solution, sdk) pair AND every cached metadata-reference is still on disk with the
+            // When a usable cache entry exists for this (solution, sdk) pair AND every cached
+            // metadata-reference is still on disk with the
             // same mtime, the warm process already saw stable artefacts on the prior load — skip
             // the wait. Cache validation against the actual MSBuild graph happens after
             // OpenSolutionAsync (the cache key's third component requires the post-load graph),
@@ -1556,8 +1553,8 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
                 await _restoreStalenessDetector.WaitForStableRestoreArtifactsAsync(path, _options.RestoreRaceWaitMs, _logger, ct).ConfigureAwait(false);
             }
 
-            // workspace-manager-loadintosession-split: delegate MSBuild creation + global-
-            // properties wiring + Open + analyzer-reference retargeting to the loader. The
+            // Delegate MSBuild creation + global-properties wiring + Open + analyzer-reference
+            // retargeting to the loader. The
             // loader self-disposes on failure before returning, so the manager only handles
             // disposal of post-loader-success state (strip-analyzers, project-statuses,
             // cache-write failures).
@@ -1576,15 +1573,15 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
             // earlier per-service guards in CompilationCache/FixAllService are now unnecessary.
             await _analyzerReferenceStripper.StripAsync(session.WorkspaceId, newWorkspace, diagnosticsSink.Queue, MaxDiagnosticsPerWorkspace, _logger, ct).ConfigureAwait(false);
 
-            // workspace-manager-load-finalization-collaborator-extraction: refuse link-bearing
-            // paths, then project the opened solution into the status / document-index /
+            // Refuse link-bearing paths, then project the opened solution into the status /
+            // document-index /
             // readiness state published below. The finalizer never touches the session, so a
             // throw here leaves the prior session untouched and the finally disposes the new
             // workspace.
             var projection = _loadFinalizer.BuildLoadProjection(newWorkspace, diagnosticsSink.Queue, _logger);
 
-            // workspace-load-uses-cache-fast-path: capture the post-load project graph + per-
-            // project metadata-reference list for cache write-back. Building the graph first
+            // Capture the post-load project graph + per-project metadata-reference list for
+            // cache write-back. Building the graph first
             // (so the third cache-key component — graphHash — can be computed) lets a cache hit
             // be validated against the just-loaded snapshot, and a cache miss persist a fresh
             // entry. Best-effort: serialization failure or store-write failure must NOT abort

@@ -13,8 +13,8 @@ namespace RoslynMcp.Roslyn.Services;
 /// in-flight-restore race (concurrent out-of-process restore mutating <c>obj/</c> artefacts while
 /// MSBuild opens the solution) and the after-the-fact drift check (installed package versions in
 /// <c>project.assets.json</c> no longer matching the csproj's requested versions). Extracted from
-/// <see cref="WorkspaceManager.LoadIntoSessionAsync"/> — workspace-manager-decompose-restore-and-
-/// analyzer-subsystems — as a zero-external-caller, purely code-moved collaborator.
+/// <see cref="WorkspaceManager.LoadIntoSessionAsync"/> as a zero-external-caller, purely
+/// code-moved collaborator.
 /// </summary>
 /// <remarks>
 /// Not sealed so a future failure-path test double can derive and override the virtual surface,

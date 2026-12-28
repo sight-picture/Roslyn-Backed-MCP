@@ -20,8 +20,8 @@ namespace RoslynMcp.Roslyn.Services;
 /// SymbolFinder, Compilation.GetDiagnostics, and similar APIs. Each strip emits a
 /// <c>WORKSPACE_UNRESOLVED_ANALYZER</c> warning (severity Warning, not Error) so callers can
 /// still discover that something was filtered. Extracted from
-/// <see cref="WorkspaceManager.LoadIntoSessionAsync"/> — workspace-manager-decompose-restore-and-
-/// analyzer-subsystems — as a zero-external-caller, purely code-moved collaborator.
+/// <see cref="WorkspaceManager.LoadIntoSessionAsync"/> as a zero-external-caller, purely
+/// code-moved collaborator.
 /// </summary>
 /// <remarks>
 /// Not sealed so a future test double can derive and override the virtual surface, mirroring

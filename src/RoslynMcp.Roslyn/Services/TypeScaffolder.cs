@@ -78,7 +78,7 @@ internal sealed class TypeScaffolder
     }
 
     /// <summary>
-    /// Item 2: when <see cref="ScaffoldTypeDto.ImplementInterface"/> is true and the scaffolded
+    /// When <see cref="ScaffoldTypeDto.ImplementInterface"/> is true and the scaffolded
     /// type is a class (not an interface/record/enum), walk any interface candidates in
     /// <c>BaseType</c> and <c>Interfaces</c>, resolve each to an <see cref="INamedTypeSymbol"/>,
     /// and build textual stub declarations for all interface members. Falls back to
@@ -373,7 +373,7 @@ internal sealed class TypeScaffolder
             ? "public"
             : "internal sealed";
 
-        // Item 2: deduplicate usings against the implied namespace. Skip any using equal to the
+        // Deduplicate usings against the implied namespace. Skip any using equal to the
         // scaffolded type's own namespace — we're already in it.
         var usingsBlock = new System.Text.StringBuilder();
         foreach (var ns in interfaceResolution.RequiredUsings
