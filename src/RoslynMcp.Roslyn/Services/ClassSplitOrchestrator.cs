@@ -89,7 +89,6 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         }
         var updatedRoot = root.ReplaceNode(originalChild, rewrittenChild);
 
-        // FORMAT-BUG-006 (dr-9-11-format-bug-006-duplicates-leading-trivia-into-b):
         // The original type declaration's leading trivia (XML doc comments, license headers,
         // explanatory single-line comments) and attribute lists must NOT be duplicated onto
         // the second partial. They stay with the first partial; the new partial gets only
@@ -182,7 +181,6 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         TypeDeclarationSyntax sourceType, TypeDeclarationSyntax declaration, NamespaceHeader header,
         CSharpParseOptions receivingOptions)
     {
-        // FORMAT-BUG-006 (dr-9-11-format-bug-006-duplicates-leading-trivia-into-b):
         // The first directive in the source carries the file-level license header in
         // its leading trivia. Copying the source imports verbatim duplicates that header
         // into the new partial. Only that header is dropped; complete directive chains travel.

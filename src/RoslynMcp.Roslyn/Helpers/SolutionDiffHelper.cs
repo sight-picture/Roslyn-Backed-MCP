@@ -11,7 +11,7 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal static class SolutionDiffHelper
 {
     /// <summary>
-    /// Item #4 — sentinel FilePath used on a synthetic FileChangeDto to name the files omitted by
+    /// Sentinel FilePath used on a synthetic FileChangeDto to name the files omitted by
     /// the per-solution 64 KB cap. PreviewStore tags a preview as truncated when this sentinel or a
     /// <see cref="FileChangeDto.IsTruncated"/> entry is present, and the apply path then refuses
     /// to proceed without an explicit <c>force</c> flag.

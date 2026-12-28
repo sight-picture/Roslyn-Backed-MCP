@@ -30,12 +30,11 @@ public interface IPreviewStore
     string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, bool diffTruncated);
 
     /// <summary>
-    /// Same as the <paramref name="diffTruncated"/> overload, plus a producer-family
-    /// <paramref name="kind"/> so an apply route can verify provenance before mutating.
+    /// Stores a preview with a producer-family <paramref name="kind"/> so apply can verify provenance.
     /// </summary>
     /// <remarks>
-    /// Default implementation drops <paramref name="kind"/> and delegates to the untagged
-    /// overload so test fakes keep compiling; only stores that persist provenance override it.
+    /// Default implementation drops <paramref name="kind"/> so test fakes keep compiling; only
+    /// stores that persist provenance override it.
     /// </remarks>
     /// <param name="kind">The producer family that created this preview.</param>
     string Store(
@@ -59,13 +58,11 @@ public interface IPreviewStore
         IReadOnlyList<FileChangeDto> changes);
 
     /// <summary>
-    /// Same as the <paramref name="changes"/> overload, plus a producer-family
-    /// <paramref name="kind"/> so an apply route can verify provenance before mutating.
+    /// Stores a preview from <paramref name="changes"/> with a producer-family <paramref name="kind"/>.
     /// </summary>
     /// <remarks>
-    /// Default implementation drops <paramref name="kind"/> and delegates to the untagged
-    /// overload so test fakes keep compiling. Untagged producers are
-    /// <see cref="PreviewKind.Unspecified"/>, which every apply route must accept.
+    /// Default implementation drops <paramref name="kind"/> so test fakes keep compiling. Untagged
+    /// producers are <see cref="PreviewKind.Unspecified"/>, which every apply route must accept.
     /// </remarks>
     /// <param name="kind">The producer family that created this preview.</param>
     string Store(

@@ -14,7 +14,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 7 implementation. Walks the supplied operation list sequentially. Each operation
+/// Walks the supplied operation list sequentially. Each operation
 /// produces a delta against the accumulating Solution; the final file mutations are stored
 /// once via <see cref="ICompositePreviewStore"/> so a single token covers the whole batch.
 ///

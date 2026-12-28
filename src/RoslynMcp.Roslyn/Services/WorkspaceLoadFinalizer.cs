@@ -21,8 +21,8 @@ internal sealed record WorkspaceLoadProjection(
     bool BuildRequired);
 
 /// <summary>
-/// Post-open finalization of a loaded workspace (workspace-manager-load-finalization-collaborator-
-/// extraction): refuses link-bearing project/document paths, then projects the opened solution
+/// Post-open finalization of a loaded workspace: refuses link-bearing project/document paths,
+/// then projects the opened solution
 /// into the status, document-path-index and readiness state the manager publishes on the session.
 /// Extracted from <see cref="WorkspaceManager"/>'s <c>LoadIntoSessionAsync</c>.
 /// <para>

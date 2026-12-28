@@ -100,7 +100,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions));
         destinationNamespace = MovedDeclarationFileWriter.FrameNamespace(destinationNamespace,
             SyntaxFactory.TriviaList(SyntaxFactory.CarriageReturnLineFeed));
-        // Item #1 — pass folders so MSBuildWorkspace.TryApplyChanges resolves the disk path
+        // Pass folders so MSBuildWorkspace.TryApplyChanges resolves the disk path
         // consistently with our explicit write. Without folders, Roslyn resolves cross-project
         // adds to {targetProjectDir}/{fileName} and produces a rogue project-root copy.
         var movedDocFolders = ProjectMetadataParser.ComputeDocumentFolders(targetProject.FilePath, targetFilePath);
@@ -280,13 +280,13 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         await _validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
         DestinationFileCollision.ThrowIfOccupied(solution, interfaceFilePath, InterfaceFileCollisionCorrection);
 
-        // BUG-004: Do not normalize whitespace on the entire compilation unit — that re-flows
+        // Do not normalize whitespace on the entire compilation unit — that re-flows
         // unrelated code (collapses multi-line bodies, reshuffles format specifiers). The base list
         // is added by a targeted node replacement. The interface document and project reference are
         // added first so the base-list spelling is bound against the generated symbol, not guessed
         // from its name.
 
-        // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
+        // Pass folders so MSBuildWorkspace resolves the disk path consistently.
         var (finished, _, afterRepin) = await AddGeneratedInterfaceAndReferencesAsync(
             solution, sourceDocument, targetProject, typeDeclaration, resolvedInterfaceName,
             interfaceFilePath, interfaceRoot, nullableProjection, referencedTypes, ct).ConfigureAwait(false);
@@ -401,7 +401,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
                 parameters,
                 (original, _) =>
                 {
-                    // FORMAT-BUG-002: Preserve the original type node's surrounding trivia, or the
+                    // Preserve the original type node's surrounding trivia, or the
                     // trailing space between type and parameter name is lost
                     // (`IAnimalServiceservice` instead of `IAnimalService service`). The spelling is
                     // bound against the generated symbol at this parameter, not guessed from its name.
@@ -922,7 +922,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     }
 
     /// <summary>
-    /// FLAG-10C: Derive a namespace that matches the file's on-disk location relative to the
+    /// Derive a namespace that matches the file's on-disk location relative to the
     /// project root. If the interface is being placed in a subdirectory like <c>Interfaces/</c>,
     /// the returned namespace becomes <c>{base}.Interfaces</c> so the new file is consistent with
     /// the conventional sibling files in the same folder.
@@ -1000,7 +1000,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             throw new PublicInvalidOperationException($"Type '{typeSymbol.Name}' does not have public instance members that can be extracted.");
         }
 
-        // BUG-003: Match the source type's accessibility. A cross-project extraction MUST stay
+        // Match the source type's accessibility. A cross-project extraction MUST stay
         // public because the interface is moved into a different assembly and an internal
         // interface would not be visible to consumers; for in-project extraction we honor
         // internal/private types so we don't accidentally widen visibility.
@@ -1176,14 +1176,14 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         await validatePath(workspaceId, interfaceFilePath, ct).ConfigureAwait(false);
         DestinationFileCollision.ThrowIfOccupied(solution, interfaceFilePath, InterfaceFileCollisionCorrection);
 
-        // FORMAT-BUG-002 (dr-9-3-format-bug-002-destroys-source-formatting): do NOT
+        // Do NOT
         // NormalizeWhitespace() the entire source compilation unit — that re-flows every node
         // in the file (collapses multi-line bodies, strips intentional spacing, reshuffles
         // indentation). The targeted `: IName\n{` edit keeps surrounding source layout. Mirrors
         // PreviewExtractInterfaceAsync: the interface document and project reference exist before
         // the base list is spelled, so it binds to the generated symbol.
 
-        // Item #1 — pass folders so MSBuildWorkspace resolves the disk path consistently.
+        // Pass folders so MSBuildWorkspace resolves the disk path consistently.
         return await AddGeneratedInterfaceAndReferencesAsync(
             solution, sourceDocument, targetProject, typeDeclaration, interfaceName,
             interfaceFilePath, interfaceRoot, nullableProjection, referencedTypes, ct).ConfigureAwait(false);
