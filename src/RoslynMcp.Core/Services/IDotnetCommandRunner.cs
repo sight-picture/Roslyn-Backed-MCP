@@ -4,7 +4,7 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Item 4: a regex pattern that terminates a running dotnet process early when it appears in
+/// A regex pattern that terminates a running dotnet process early when it appears in
 /// stdout/stderr. Used by <see cref="IDotnetCommandRunner.RunAsync(string, string, IReadOnlyList{string}, IReadOnlyList{EarlyKillPattern}?, CancellationToken)"/>
 /// so callers can short-circuit MSBuild retry loops (e.g. MSB3027 file locks) without waiting
 /// the full ~10s retry budget.
@@ -34,7 +34,7 @@ public interface IDotnetCommandRunner
         RunAsync(workingDirectory, targetPath, arguments, earlyKillPatterns: null, ct);
 
     /// <summary>
-    /// Item 4: streaming variant with an optional set of <see cref="EarlyKillPattern"/> entries.
+    /// Streaming variant with an optional set of <see cref="EarlyKillPattern"/> entries.
     /// When any pattern matches a line of stdout or stderr while the process is still running,
     /// the runner kills the process tree and stamps
     /// <see cref="CommandExecutionDto.EarlyKillReason"/> with the pattern's reason string.
