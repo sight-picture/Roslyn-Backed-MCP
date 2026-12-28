@@ -331,7 +331,7 @@ public sealed class MovedTypeDestinationCollisionIntegrationTests : IsolatedWork
         var files = Snapshot(workspace.RootPath);
 
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(preview);
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, toolName));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, toolName));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual(expectedMessage, envelope.RootElement.GetProperty("message").GetString());
         Assert.IsFalse(envelope.RootElement.TryGetProperty("previewToken", out _));

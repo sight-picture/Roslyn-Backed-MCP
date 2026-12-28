@@ -8,7 +8,7 @@ namespace RoslynMcp.Tests.Helpers;
 /// In-process approximation of the metrics scope <c>StructuredDispatchPipeline</c> opens and the
 /// terminal projection <c>StructuredResultProjector</c> applies to each
 /// <c>tools/call</c> dispatch, intended as a unit-test harness for
-/// <see cref="ToolErrorHandler.ClassifyAndFormat"/> and
+/// <see cref="ClassifyAndFormat"/> and
 /// <see cref="ToolErrorHandler.InjectMetaIfPossible"/>. Keeping this logic in the test
 /// project (instead of shipping a redundant path in production) means:
 /// <list type="bullet">
@@ -28,6 +28,19 @@ namespace RoslynMcp.Tests.Helpers;
 /// </summary>
 internal static class ToolExecutionTestHarness
 {
+    /// <summary>
+    /// Classifies an exception and returns the formatted JSON error envelope (without
+    /// <c>_meta</c>) via <see cref="ToolErrorHandler.ClassifyError"/> +
+    /// <see cref="ToolErrorHandler.FormatErrorResponse"/>. Production uses those two calls
+    /// separately so <c>StructuredResultProjector</c> can refine the classification.
+    /// </summary>
+    internal static string ClassifyAndFormat(Exception ex, string toolName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(toolName);
+        var info = ToolErrorHandler.ClassifyError(ex, toolName);
+        return ToolErrorHandler.FormatErrorResponse(info, toolName, ex);
+    }
+
     /// <summary>
     /// Runs <paramref name="action"/> under an ambient gate-metrics scope. On success,
     /// injects <c>_meta</c> into the JSON result. On exception (other than
@@ -58,7 +71,7 @@ internal static class ToolExecutionTestHarness
         {
             stopwatch.Stop();
             RecordElapsed(stopwatch.ElapsedMilliseconds);
-            var envelope = ToolErrorHandler.ClassifyAndFormat(ex, toolName);
+            var envelope = ClassifyAndFormat(ex, toolName);
             return ToolErrorHandler.InjectMetaIfPossible(envelope, toolName);
         }
     }

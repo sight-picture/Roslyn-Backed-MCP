@@ -6,6 +6,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -47,7 +48,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
 
     private static string GetEnvelopeMessage(Exception exception, string toolName)
     {
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, toolName));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, toolName));
         return envelope.RootElement.GetProperty("message").GetString()!;
     }
 

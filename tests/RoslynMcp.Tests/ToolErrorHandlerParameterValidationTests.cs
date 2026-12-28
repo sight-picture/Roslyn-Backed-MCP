@@ -31,7 +31,7 @@ public sealed class ToolErrorHandlerParameterValidationTests
     [DataRow("filePath", "PRIVATE filePath without its column")]
     public void PlainArgumentExceptions_DoNotGainProducerGuidance(string parameter, string privateDetail)
     {
-        var payload = ToolErrorHandler.ClassifyAndFormat(new ArgumentException(privateDetail, parameter), "compile_check");
+        var payload = ToolExecutionTestHarness.ClassifyAndFormat(new ArgumentException(privateDetail, parameter), "compile_check");
         using var doc = JsonDocument.Parse(payload);
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", doc.RootElement.GetProperty("exceptionType").GetString());

@@ -16,7 +16,7 @@ public static class SnippetAnalysisTools
     /// body — use this when you need <c>return &lt;value&gt;;</c>), <c>members</c> (class members),
     /// and <c>program</c> (full compilation unit, the default). Diagnostic line <i>and</i> column
     /// numbers are 1-based and relative to the user-supplied code (wrapper offsets are subtracted
-    /// server-side, UX-001 + FLAG-C), so positions always point inside the original snippet.
+    /// server-side), so positions always point inside the original snippet.
     /// </remarks>
     [McpServerTool(Name = "analyze_snippet", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false),
      McpToolMetadata("analysis", "stable", true, false,

@@ -201,7 +201,7 @@ public static partial class RoslynPrompts
         CancellationToken ct = default)
     {
         var discovered = await testDiscoveryService.DiscoverTestsAsync(workspaceId, ct).ConfigureAwait(false);
-        // review-test-coverage-prompt-payload-overflow (gh #756) +
+        // review-test-coverage-prompt-payload-overflow +
         // review-test-coverage-prompt-project-filter: the prompt previously applied a
         // per-project cap of `200 / project_count` and embedded the resulting
         // TestDiscoveryDto verbatim, so single-project solutions kept all 200 cases and

@@ -2,7 +2,6 @@ using System.Text.Json;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Middleware;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Tests.Helpers;
 
@@ -221,7 +220,7 @@ public sealed class FileOperationIntegrationTests : IsolatedWorkspaceTestBase
 
     internal static void AssertSafeRefusal(Exception error, string guidance, string? parameter, params string[] hidden)
     {
-        var json = ToolErrorHandler.ClassifyAndFormat(error, "refusal_test");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(error, "refusal_test");
         using var envelope = JsonDocument.Parse(json);
         var root = envelope.RootElement;
         Assert.IsTrue(StructuredResultProjector.BuildErrorResult("refusal_test", error).IsError);
@@ -287,7 +286,7 @@ public sealed class FileOperationIntegrationTests : IsolatedWorkspaceTestBase
             workspace.WorkspaceId, new CreateFileDto("SampleLib", input, ""), CancellationToken.None));
         AssertSafeRefusal(error, "Parameter 'filePath' is invalid", "filePath", workspace.RootPath);
         Assert.IsInstanceOfType<PathTooLongException>(error.InnerException);
-        var json = ToolErrorHandler.ClassifyAndFormat(error, "refusal_test");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(error, "refusal_test");
         Assert.IsFalse(json.Contains(error.InnerException.Message, StringComparison.Ordinal));
     }
 

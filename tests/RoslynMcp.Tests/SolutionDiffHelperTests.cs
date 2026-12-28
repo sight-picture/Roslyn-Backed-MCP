@@ -5,9 +5,9 @@ using Microsoft.CodeAnalysis.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -16,7 +16,7 @@ public class SolutionDiffHelperTests
 {
     private static void AssertPublicRefusal(PublicInvalidOperationException refusal, string projectPath)
     {
-        using var response = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(refusal, "refactor_preview"));
+        using var response = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(refusal, "refactor_preview"));
         var root = response.RootElement;
         Assert.AreEqual("InvalidOperation", root.GetProperty("category").GetString());
         Assert.AreEqual(refusal.PublicMessage, root.GetProperty("message").GetString());

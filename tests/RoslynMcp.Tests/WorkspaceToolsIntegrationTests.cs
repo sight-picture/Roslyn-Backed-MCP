@@ -288,7 +288,7 @@ public sealed class WorkspaceToolsIntegrationTests : SharedWorkspaceTestBase
                 await WorkspaceTools.GetSourceText(
                     WorkspaceExecutionGate, WorkspaceManager, WorkspaceId, missingPath,
                     ct: CancellationToken.None));
-            using var document = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "get_source_text"));
+            using var document = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "get_source_text"));
             Assert.AreEqual("NotFound", document.RootElement.GetProperty("category").GetString());
             StringAssert.Contains(document.RootElement.GetProperty("message").GetString(), "document in the loaded workspace");
             Assert.IsFalse(document.RootElement.GetProperty("message").GetString()!.Contains(missingPath, StringComparison.Ordinal));

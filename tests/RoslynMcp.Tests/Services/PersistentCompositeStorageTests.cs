@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests.Services;
 
@@ -40,7 +41,7 @@ public sealed class PersistentCompositeStorageTests
         var exception = Assert.Throws<ArgumentException>(() => store.Write(sentinel, entry));
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
         using var envelope = System.Text.Json.JsonDocument.Parse(
-            RoslynMcp.Host.Stdio.Tools.ToolErrorHandler.ClassifyAndFormat(exception, "apply_composite"));
+            ToolExecutionTestHarness.ClassifyAndFormat(exception, "apply_composite"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", envelope.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(envelope.RootElement.GetProperty("message").GetString()!, "32 hexadecimal GUID characters");

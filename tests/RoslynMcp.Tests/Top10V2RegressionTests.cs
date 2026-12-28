@@ -4,6 +4,7 @@ using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Resources;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -162,7 +163,7 @@ public sealed class Top10V2RegressionTests : IsolatedWorkspaceTestBase
                 "The public correction must not echo the caller's path or raw range.");
         }
 
-        using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "resource"));
+        using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "resource"));
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
         Assert.AreEqual(expectedMessage, doc.RootElement.GetProperty("message").GetString());
         Assert.AreEqual(expectedExceptionType, doc.RootElement.GetProperty("exceptionType").GetString());

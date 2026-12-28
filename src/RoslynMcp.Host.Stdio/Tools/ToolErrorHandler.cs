@@ -461,20 +461,6 @@ internal static class ToolErrorHandler
     }
 
     /// <summary>
-    /// Classifies an exception and returns the formatted JSON error envelope (without
-    /// <c>_meta</c>; inject that separately) in one call: <see cref="ClassifyError"/> +
-    /// <see cref="FormatErrorResponse"/>. No production caller: the structured-call pipeline
-    /// (<c>StructuredResultProjector</c>) calls both directly so it can refine the classification;
-    /// tests use this to assert envelope shape.
-    /// </summary>
-    internal static string ClassifyAndFormat(Exception ex, string toolName)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(toolName);
-        var info = ClassifyError(ex, toolName);
-        return FormatErrorResponse(info, toolName, ex);
-    }
-
-    /// <summary>
     /// validation-tools-error-envelope-not-iserror: tools whose error envelopes carry a
     /// <c>schemaHint</c> on every non-<c>InternalError</c> category, not only
     /// <c>InvalidArgument</c>. Their failures (a missing project, a build or test-host refusal,

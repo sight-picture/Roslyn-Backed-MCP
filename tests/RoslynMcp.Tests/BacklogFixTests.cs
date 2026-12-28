@@ -93,7 +93,7 @@ public sealed class BacklogFixTests : SharedWorkspaceTestBase
 
         foreach (var exception in exceptions)
         {
-            var envelope = ToolErrorHandler.ClassifyAndFormat(exception, "secret_safe_tool");
+            var envelope = ToolExecutionTestHarness.ClassifyAndFormat(exception, "secret_safe_tool");
 
             Assert.IsFalse(
                 envelope.Contains(sentinel, StringComparison.Ordinal),
@@ -108,7 +108,7 @@ public sealed class BacklogFixTests : SharedWorkspaceTestBase
     public void ToolErrorHandler_UnauthorizedAccess_ClassifiesWithoutDisclosingPath()
     {
         const string secretPath = "C:/private/tenant/solution.slnx";
-        var envelope = ToolErrorHandler.ClassifyAndFormat(
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(
             new UnauthorizedAccessException(secretPath),
             "workspace_load");
         using var json = JsonDocument.Parse(envelope);

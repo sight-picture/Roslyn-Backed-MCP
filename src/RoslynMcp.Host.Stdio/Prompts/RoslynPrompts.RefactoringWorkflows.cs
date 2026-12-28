@@ -240,7 +240,7 @@ public static partial class RoslynPrompts
         var documentSymbols = await symbolSearchService.GetDocumentSymbolsAsync(workspaceId, filePath, ct).ConfigureAwait(false);
         var projectGraph = workspace.GetProjectGraph(workspaceId);
 
-        // guided-extract-interface-prompt-payload-cap (gh #776): both lists were
+        // guided-extract-interface-prompt-payload-cap: both lists were
         // previously serialized in full, scaling linearly with workspace size and
         // overflowing the MCP inline payload cap on 9+ project workspaces. Cap
         // document symbols at 50 and project-graph nodes at 20 (mirrors
@@ -281,7 +281,7 @@ public static partial class RoslynPrompts
     }
 
     [McpServerPrompt(Name = "refactor_loop")]
-    [Description("Generate a prompt that walks an agent through the standard refactor → preview → apply-with-verify → validate_workspace loop using v1.17/v1.18 primitives. Mirrors the `refactor-loop` Claude Code skill so non-Claude clients have the same workflow.")]
+    [Description("Generate a prompt that walks an agent through the standard refactor → preview → apply-with-verify → validate_workspace loop. Mirrors the `refactor-loop` Claude Code skill so non-Claude clients have the same workflow.")]
     public static IEnumerable<PromptMessage> RefactorLoop(
         [Description("Natural-language refactor intent (e.g. 'rename GetUser to GetUserAsync and propagate to mappers').")] string intent,
         [Description("The workspace session identifier")] string workspaceId)
@@ -321,7 +321,7 @@ public static partial class RoslynPrompts
                 ## Failure modes
                 - Empty preview → primitive doesn't match; try `symbol_impact_sweep`.
                 - `apply_with_verify` rolls back → read errors before retrying.
-                - Stale workspace → v1.17 `ROSLYNMCP_ON_STALE=auto-reload` handles this transparently; check `_meta.staleAction`.
+                - Stale workspace → `ROSLYNMCP_ON_STALE=auto-reload` handles this transparently; check `_meta.staleAction`.
 
                 Output a tight summary after each iteration: what changed, validation result, next suggestion.
                 """)
