@@ -1,7 +1,6 @@
 using System.Text.Json;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
@@ -526,7 +525,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(parameter, inner.ParamName);
         StringAssert.Contains(ex.PublicMessage, "operation #1");
         StringAssert.Contains(ex.PublicMessage, inner.PublicMessage);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "symbol_refactor_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "symbol_refactor_preview"));
         Assert.AreEqual("InvalidOperation", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", payload.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(ex.PublicMessage, payload.RootElement.GetProperty("message").GetString());
@@ -547,7 +546,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
         Assert.AreEqual("operations", inner.ParamName);
         StringAssert.Contains(ex.PublicMessage, "operation #1");
         StringAssert.Contains(ex.PublicMessage, "non-null");
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "symbol_refactor_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "symbol_refactor_preview"));
         Assert.AreEqual("InvalidOperation", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", payload.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(ex.PublicMessage, payload.RootElement.GetProperty("message").GetString());
@@ -588,7 +587,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
                 "unused-workspace", shape == "file" ? " " : "PRIVATE_path",
                 shape == "type" ? " " : "PRIVATE_type", partitions, null, CancellationToken.None));
         Assert.AreEqual(parameter, ex.ParamName);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "split_service_with_di_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "split_service_with_di_preview"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", payload.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(ex.PublicMessage, payload.RootElement.GetProperty("message").GetString());
@@ -617,7 +616,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
                 parameter == "newFieldName" ? invalid : "PRIVATE_field",
                 parameter == "newFieldType" ? invalid : "PRIVATE_field_type", CancellationToken.None));
         Assert.AreEqual(parameter, ex.ParamName);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "record_field_add_with_satellites_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "record_field_add_with_satellites_preview"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", payload.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(ex.PublicMessage, parameter);
@@ -637,7 +636,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
                 parameter == "newFieldName" ? null! : "PRIVATE_field",
                 parameter == "newFieldType" ? null! : "PRIVATE_field_type", CancellationToken.None));
         Assert.AreEqual(parameter, ex.ParamName);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "record_field_add_with_satellites_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "record_field_add_with_satellites_preview"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentNullException", payload.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(payload.RootElement.GetProperty("message").GetString(), parameter);
@@ -658,7 +657,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
                 [new SymbolRefactorOperation("rename", MetadataName: "System.String", NewName: "PRIVATE_name")],
                 CancellationToken.None));
         Assert.IsNotNull(ordinary.InnerException);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ordinary, "symbol_refactor_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ordinary, "symbol_refactor_preview"));
         Assert.AreEqual("InvalidOperation", payload.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(payload.RootElement.GetRawText().Contains("PRIVATE", StringComparison.Ordinal));
     }

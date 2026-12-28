@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Xml.Linq;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -1683,7 +1682,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
 
     private static string GetEnvelopeMessage(Exception exception)
     {
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "move_type_to_project_preview"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "move_type_to_project_preview"));
         return envelope.RootElement.GetProperty("message").GetString()!;
     }
 
@@ -1691,7 +1690,7 @@ public sealed class CrossProjectRefactoringIntegrationTests : InterfaceRouteTest
         Exception exception, string tool, string workspaceRoot, string reason, string fileName)
     {
         Assert.IsNull(exception.InnerException);
-        var raw = ToolErrorHandler.ClassifyAndFormat(exception, tool);
+        var raw = ToolExecutionTestHarness.ClassifyAndFormat(exception, tool);
         using var envelope = JsonDocument.Parse(raw);
         var payload = envelope.RootElement;
         Assert.IsTrue(payload.GetProperty("error").GetBoolean(), raw);

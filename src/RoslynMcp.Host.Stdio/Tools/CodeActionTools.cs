@@ -14,7 +14,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// <para>
 /// The <see cref="ICodeActionService.GetCodeActionsAsync"/> result type is
 /// <see cref="RoslynMcp.Core.Models.CodeActionListDto"/> (a <c>count / hint / actions</c>
-/// record) rather than a raw <c>IReadOnlyList&lt;CodeActionDto&gt;</c> so the FLAG-6B
+/// record) rather than a raw <c>IReadOnlyList&lt;CodeActionDto&gt;</c> so the
 /// empty-result hint lives in the service — making every tool body in this file a
 /// pure dispatch.
 /// </para>

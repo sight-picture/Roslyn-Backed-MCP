@@ -37,7 +37,7 @@ public static class CouplingAnalysisTools
             var results = result.Metrics;
 
             // Summary mode: per-project rollup with classification buckets, no per-type detail rows.
-            // 10-100x smaller payload for multi-project solutions (gh #763).
+            // 10-100x smaller payload for multi-project solutions.
             if (summary)
             {
                 var projectGroups = results

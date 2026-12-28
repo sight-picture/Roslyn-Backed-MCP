@@ -729,7 +729,7 @@ public class WorkspaceExecutionGateTests
     // fallback: the exact bare string from every test_run repro in this row's evidence. Now the
     // gate reclassifies its own timeout into a TimeoutException before it escapes (mirroring
     // GatedCommandExecutor.ExecuteAsync / WorkspaceValidationService), which
-    // ToolErrorHandler.ClassifyAndFormat already maps to category="Timeout".
+    // ToolErrorHandler.ClassifyError already maps to category="Timeout".
     [TestMethod]
     public async Task RunReadAsync_RequestTimeoutFires_ThrowsTimeoutExceptionNotBareOperationCanceled()
     {

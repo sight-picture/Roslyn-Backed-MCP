@@ -51,7 +51,7 @@ public sealed class AnalysisFlowFailureRedactionTests
         }
         StringAssert.Contains(message, "correlationId=", StringComparison.Ordinal);
         using var envelope = System.Text.Json.JsonDocument.Parse(
-            RoslynMcp.Host.Stdio.Tools.ToolErrorHandler.ClassifyAndFormat(failure, "flow_failure_probe"));
+            ToolExecutionTestHarness.ClassifyAndFormat(failure, "flow_failure_probe"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", envelope.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(message, envelope.RootElement.GetProperty("message").GetString());

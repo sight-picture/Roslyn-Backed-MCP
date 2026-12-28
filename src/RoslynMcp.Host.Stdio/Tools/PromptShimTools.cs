@@ -14,7 +14,7 @@ using RoslynMcp.Host.Stdio.Prompts;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// Item 4 (v1.18, <c>prompt-tools-exposable-to-agents</c>): generic dispatcher that exposes
+/// Generic dispatcher that exposes
 /// every <see cref="McpServerPromptAttribute"/>-registered prompt as a <c>call_mcp_tool</c>-invocable
 /// tool. Some MCP clients (Cursor, Claude Code in some configurations) cannot invoke prompts via
 /// the dedicated <c>prompts/get</c> channel — this shim exposes the same content via the regular

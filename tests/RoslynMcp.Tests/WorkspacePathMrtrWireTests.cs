@@ -370,7 +370,7 @@ public sealed class WorkspacePathMrtrWireTests
         }
 
         Assert.IsNotNull(validationError);
-        var envelope = ToolErrorHandler.ClassifyAndFormat(validationError, _toolName);
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(validationError, _toolName);
         using var document = JsonDocument.Parse(envelope);
         Assert.AreEqual(
             ToolErrorHandler.ToolErrorCategory.InvalidArgument.ToString(),

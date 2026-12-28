@@ -5,8 +5,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -70,7 +70,7 @@ public sealed class RestructureServiceTests : SharedWorkspaceTestBase
         Assert.AreEqual(parameter, direct.ParamName);
         Assert.AreEqual(direct.PublicMessage, composite.PublicMessage,
             "Both entry points must share one argument contract.");
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(direct, "restructure_preview"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(direct, "restructure_preview"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", payload.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(direct.PublicMessage, payload.RootElement.GetProperty("message").GetString());

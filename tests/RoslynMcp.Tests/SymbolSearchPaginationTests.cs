@@ -53,7 +53,7 @@ public sealed class SymbolSearchPaginationTests : SharedWorkspaceTestBase
             SymbolTools.SearchSymbols(null, WorkspaceExecutionGate, SymbolSearchService,
                 WorkspaceId, "Animal", offset: offset, limit: limit));
         Assert.AreEqual("offset", exception.ParamName);
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "symbol_search"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "symbol_search"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         StringAssert.Contains(envelope.RootElement.GetProperty("message").GetString()!, "offset + limit");
     }

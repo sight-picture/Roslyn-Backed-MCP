@@ -14,7 +14,7 @@ namespace RoslynMcp.Tests;
 /// failure must reach the caller as a path-free, actionable public reason instead of the generic
 /// <c>InvalidOperationException</c> redaction, while the detailed path/output tails stay on the
 /// inner exception for logs. Fake runner, real <see cref="GatedCommandExecutor"/>, real tool
-/// error envelope (<see cref="ToolErrorHandler.ClassifyAndFormat"/>).
+/// error envelope (<see cref="ToolExecutionTestHarness.ClassifyAndFormat"/>).
 /// </summary>
 // Each test owns its copied solution, manager, runner and command gate. The held build
 // in the budget case blocks only that test's manager.
@@ -51,7 +51,7 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
             StringAssert.Contains(thrown.InnerException.Message, copiedSolutionPath);
             StringAssert.Contains(thrown.InnerException.Message, SecretOutputMarker);
 
-            var json = ToolErrorHandler.ClassifyAndFormat(thrown, "workspace_load");
+            var json = ToolExecutionTestHarness.ClassifyAndFormat(thrown, "workspace_load");
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             Assert.AreEqual("InvalidOperation", root.GetProperty("category").GetString());
@@ -171,7 +171,7 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
                             autoRestore: true, NullLogger.Instance, owner.Token));
 
                     var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
-                    var json = ToolErrorHandler.ClassifyAndFormat(thrown, "workspace_load");
+                    var json = ToolExecutionTestHarness.ClassifyAndFormat(thrown, "workspace_load");
                     using var doc = JsonDocument.Parse(json);
                     var root = doc.RootElement;
                     Assert.AreEqual("Timeout", root.GetProperty("category").GetString());

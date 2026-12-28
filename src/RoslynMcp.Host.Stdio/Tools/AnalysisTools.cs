@@ -159,7 +159,7 @@ public static class AnalysisTools
             var result = await diagnosticService.GetDiagnosticDetailsAsync(workspaceId, diagnosticId, filePath, resolvedLine, resolvedColumn, c);
             if (result is null)
             {
-                // FLAG-1C: surface a structured "not found" envelope instead of raw JSON null,
+                // Surface a structured "not found" envelope instead of raw JSON null,
                 // so downstream agents get an actionable error message they can route on.
                 var notFound = new
                 {
@@ -283,7 +283,7 @@ public static class AnalysisTools
         [Description("Number of references to skip before returning results (default: 0)")] int referencesOffset = 0,
         [Description("Maximum number of references to return per page (default: 100). Larger pages can blow MCP output budgets on broad-impact symbols.")] int referencesLimit = 100,
         [Description("Maximum number of affected declarations to return (default: 100)")] int declarationsLimit = 100,
-        [Description("When true, drops the per-reference and per-declaration arrays and returns only the targetSymbol, affectedProjects list, totals, and hasMore flags. Default false preserves the v1.18.x shape.")] bool summary = false,
+        [Description("When true, drops the per-reference and per-declaration arrays and returns only the targetSymbol, affectedProjects list, totals, and hasMore flags. Default false includes those arrays.")] bool summary = false,
         CancellationToken ct = default)
     {
         ParameterValidation.ValidatePagination(referencesOffset, referencesLimit, nameof(referencesOffset), nameof(referencesLimit));
@@ -385,7 +385,7 @@ public static class AnalysisTools
             var locator = SymbolLocatorFactory.Create(filePath, line, column, symbolHandle, metadataName);
             var results = await mutationAnalysisService.FindTypeUsagesAsync(workspaceId, locator, c);
             var paged = results.Skip(offset).Take(limit).ToList();
-            // BUG-N11: Use PascalCase enum names for dictionary keys (Json may camelCase member names elsewhere).
+            // Use PascalCase enum names for dictionary keys (Json may camelCase member names elsewhere).
             var grouped = paged
                 .GroupBy(u => u.Location.Classification ?? nameof(Core.Models.TypeUsageClassification.Other), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);

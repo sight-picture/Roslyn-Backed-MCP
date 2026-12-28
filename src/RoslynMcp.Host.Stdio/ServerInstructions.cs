@@ -16,7 +16,7 @@ internal static class ServerInstructions
         - navigation and analysis: symbols, definitions, references, semantic_grep, diagnostics, flow, dependencies, metrics
         - refactoring and editing: prefer *_preview, inspect the diff, then use the documented *_apply route
         - validation: compile_check for fast in-memory checks; build_workspace/test_run for process-level parity; validate_recent_git_changes for an auto-scoped bundle
-        Read-only tools may omit workspaceId only when exactly one workspace is loaded. Mutating tools require an explicit workspaceId. Prefer semantic tools over text search for C# symbols and references.
+        Read-only tools may omit workspaceId when request-state restores it, one workspace is loaded, a unique filePath owner exists, or the host can auto-load from a path. Mutating tools require an explicit workspaceId. Prefer semantic tools over text search for C# symbols and references.
         """;
 
     private const string StableOnlyText = """
@@ -27,7 +27,7 @@ internal static class ServerInstructions
         - navigation and analysis: symbols, definitions, references, diagnostics, flow, dependencies, metrics
         - validation: compile_check for fast in-memory checks; build_workspace/test_run for process-level parity
         This host is running the stable-only tool profile. Experimental workflow routing and apply routes are unavailable; use only endpoints returned by tools/list, and do not request a preview unless its compatible apply route is also listed.
-        Read-only tools may omit workspaceId only when exactly one workspace is loaded. Mutating tools require an explicit workspaceId. Prefer semantic tools over text search for C# symbols and references.
+        Read-only tools may omit workspaceId when request-state restores it, one workspace is loaded, a unique filePath owner exists, or the host can auto-load from a path. Mutating tools require an explicit workspaceId. Prefer semantic tools over text search for C# symbols and references.
         """;
 
     public static string For(ToolTierSelection selection)
