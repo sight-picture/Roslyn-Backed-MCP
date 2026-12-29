@@ -113,7 +113,12 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
             }
 
             var snapshots = await BuildUndoSnapshotsAsync(mutations, ct).ConfigureAwait(false);
-            // Register undo after every Create has been published. An incomplete create phase
+            var preparedUndo = _undoService?.Prepare(
+                workspaceId,
+                $"Composite operation ({snapshots.Count} files)",
+                preApplySolution: null,
+                snapshots);
+            // Publish undo only once every Create has landed. An incomplete create phase
             // leaves any outputs for explicit inspection and preserves the previous undo target.
             publishingCreates = true;
             foreach (var mutation in mutations.Where(mutation => mutation.Mode == CompositeFileMutationMode.Create))
@@ -123,11 +128,18 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
             }
 
             publishingCreates = false;
-            var capture = CaptureUndoSnapshot(workspaceId, snapshots);
-            foreach (var mutation in mutations.Where(mutation => mutation.Mode != CompositeFileMutationMode.Create))
+            var capture = UndoCaptureId.None;
+            try
             {
-                await ApplyMutationAsync(mutation, ct).ConfigureAwait(false);
-                appliedFiles.Add(mutation.FilePath);
+                foreach (var mutation in mutations.Where(mutation => mutation.Mode != CompositeFileMutationMode.Create))
+                {
+                    await ApplyMutationAsync(mutation, ct).ConfigureAwait(false);
+                    appliedFiles.Add(mutation.FilePath);
+                }
+            }
+            finally
+            {
+                capture = PublishWrittenUndoSnapshots(preparedUndo, appliedFiles);
             }
 
             return await CompleteApplyAsync(
@@ -145,8 +157,8 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
     }
 
     /// <summary>
-    /// Prepares preimages before the first write. Create preimages are always absent; deleted
-    /// and edited files keep their original bytes. Register the preimages after create publication.
+    /// Reads preimages before the first write. Create preimages are always absent; deleted
+    /// and edited files keep their original bytes.
     /// </summary>
     private async Task<IReadOnlyList<FileSnapshotDto>> BuildUndoSnapshotsAsync(
         IReadOnlyList<CompositeFileMutation> mutations,
@@ -176,12 +188,25 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         return fileSnapshots;
     }
 
-    private UndoCaptureId CaptureUndoSnapshot(string workspaceId, IReadOnlyList<FileSnapshotDto> fileSnapshots) =>
-        _undoService?.CaptureBeforeApply(
-            workspaceId,
-            $"Composite operation ({fileSnapshots.Count} files)",
-            preApplySolution: null,
-            fileSnapshots) ?? UndoCaptureId.None;
+    /// <summary>
+    /// Publishes undo for the files actually written. A composite that wrote nothing leaves the
+    /// previous undo target in place.
+    /// </summary>
+    private UndoCaptureId PublishWrittenUndoSnapshots(
+        PreparedUndoCapture? prepared,
+        IReadOnlyCollection<string> appliedFiles)
+    {
+        if (prepared?.FileSnapshots is not { } snapshots)
+        {
+            return UndoCaptureId.None;
+        }
+
+        var written = appliedFiles.Select(Path.GetFullPath).ToHashSet(FileSystemPath.Comparer);
+        var owned = snapshots.Where(snapshot => written.Contains(snapshot.FilePath)).ToArray();
+        return owned.Length == 0
+            ? UndoCaptureId.None
+            : _undoService!.Publish(prepared, owned, UndoRecoveryMode.Full);
+    }
 
     private async Task ApplyMutationAsync(CompositeFileMutation mutation, CancellationToken ct)
     {

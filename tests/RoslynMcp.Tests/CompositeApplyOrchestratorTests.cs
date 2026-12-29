@@ -944,6 +944,59 @@ public sealed class CompositeApplyOrchestratorTests
     }
 
     [TestMethod]
+    public async Task ApplyComposite_FailureBeforeAnyWrite_RevertTargetsPreviousApply()
+    {
+        const string workspaceId = "ws-1";
+        var workspace = new RecordingWorkspaceManager();
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        var priorPath = Path.Combine(_tempDir, "prior.cs");
+        await File.WriteAllTextAsync(priorPath, "prior-applied");
+        undoService.CaptureBeforeApply(workspaceId, "prior apply", preApplySolution: null,
+            [new FileSnapshotDto(priorPath, "prior-original")]);
+        var blocker = Path.Combine(_tempDir, "blocker");
+        await File.WriteAllTextAsync(blocker, "not a directory");
+        var store = new CompositePreviewStore();
+        var token = store.Store(workspaceId, 1, "blocked edit",
+            [new(Path.Combine(blocker, "nested.cs"), "never written", CompositeFileMutationMode.Edit)]);
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService: undoService);
+
+        var result = await orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
+
+        Assert.IsFalse(result.Success);
+        Assert.IsEmpty(result.AppliedFiles);
+        Assert.IsTrue(await undoService.RevertAsync(workspaceId));
+        Assert.AreEqual("prior-original", await File.ReadAllTextAsync(priorPath));
+    }
+
+    [TestMethod]
+    public async Task ApplyComposite_PartialFailure_RevertRestoresOnlyWrittenFiles()
+    {
+        const string workspaceId = "ws-1";
+        var workspace = new RecordingWorkspaceManager();
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        var written = Path.Combine(_tempDir, "written.cs");
+        var unreached = Path.Combine(_tempDir, "unreached.cs");
+        var blocker = Path.Combine(_tempDir, "blocker");
+        await File.WriteAllTextAsync(written, "written-original");
+        await File.WriteAllTextAsync(unreached, "unreached-original");
+        await File.WriteAllTextAsync(blocker, "not a directory");
+        var store = new CompositePreviewStore();
+        var token = store.Store(workspaceId, 1, "partial edit",
+            [new(written, "written-applied", CompositeFileMutationMode.Edit),
+             new(Path.Combine(blocker, "nested.cs"), "never written", CompositeFileMutationMode.Edit),
+             new(unreached, "unreached-applied", CompositeFileMutationMode.Edit)]);
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService: undoService);
+
+        var result = await orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsFalse(result.Success);
+        await File.WriteAllTextAsync(unreached, "edited externally");
+
+        Assert.IsTrue(await undoService.RevertAsync(workspaceId));
+        Assert.AreEqual("written-original", await File.ReadAllTextAsync(written));
+        Assert.AreEqual("edited externally", await File.ReadAllTextAsync(unreached));
+    }
+
+    [TestMethod]
     public async Task ApplyComposite_CollisionAtSecondPublicationReportsOnlyFirstOutputAndPreservesPreviousUndo()
     {
         const string workspaceId = "ws-1";

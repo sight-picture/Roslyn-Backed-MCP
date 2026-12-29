@@ -20,7 +20,7 @@ public interface IChangeTracker
     /// <see cref="ChangeRecorded"/> does not fire.
     /// </summary>
     /// <param name="capture">
-    /// The <see cref="IUndoService.CaptureBeforeApply"/> id taken by the SAME logical operation, or
+    /// The <see cref="IUndoService.Publish"/> id taken by the SAME logical operation, or
     /// <see cref="UndoCaptureId.None"/> when the record owns no capture (a successful no-effect audit).
     /// Only a matching id promotes the pending snapshot into the revert history.
     /// </param>

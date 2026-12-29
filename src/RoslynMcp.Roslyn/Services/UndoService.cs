@@ -24,9 +24,9 @@ namespace RoslynMcp.Roslyn.Services;
 /// touching disk. See backlog row <c>revert-last-apply-disk-consistency</c>.
 ///
 /// The current implementation adds an authoritative fast path: callers that know
-/// which files they are about to modify (<c>EditService</c>, <c>EditorConfigService</c>)
-/// pass an explicit <see cref="FileSnapshotDto"/> list to
-/// <see cref="CaptureBeforeApply"/> (required, never defaulted), and <see cref="RevertAsync"/> restores those files
+/// which files they modify (<c>EditService</c>, <c>EditorConfigService</c>,
+/// <c>CompositeApplyOrchestrator</c>) pass an explicit <see cref="FileSnapshotDto"/> list to
+/// <see cref="Publish"/>, and <see cref="RevertAsync"/> restores those files
 /// directly from disk — no <c>GetChanges</c> dependency. <c>RefactoringService</c>
 /// captures physical source and project before-images for document or reference changes.
 /// Callers without file snapshots use a text-only solution-snapshot restore: it rewrites changed
@@ -61,7 +61,7 @@ public sealed class UndoService : IUndoService, IDisposable
     /// <summary>Test seam: runs immediately before <see cref="RevertBySequenceAsync"/> enters the critical section that resolves, dependency-checks and claims the target.</summary>
     internal Action? BeforeSequenceClaim { get; set; }
 
-    /// <summary>Test seam: runs inside <see cref="CommitPendingCapture"/> after it read the matching pending slot and before it swaps the promoted snapshot in, i.e. the window a newer <see cref="CaptureBeforeApply"/> (which writes the slot under the registry gate, never under this history lock) can land in.</summary>
+    /// <summary>Test seam: runs inside <see cref="CommitPendingCapture"/> after it read the matching pending slot and before it swaps the promoted snapshot in, i.e. the window a newer <see cref="Publish"/> (which writes the slot under the registry gate, never under this history lock) can land in.</summary>
     internal Action? BeforeCommitSwap { get; set; }
 
     /// <summary>Test seam: runs in <see cref="RevertAsync"/> after the pending slot is claimed and before the restore starts, i.e. the window a concurrent by-sequence revert of the same operation can land in.</summary>
@@ -100,7 +100,8 @@ public sealed class UndoService : IUndoService, IDisposable
         }
     }
 
-    public UndoCaptureId CaptureBeforeApply(
+    /// <summary>Test arrangement: <see cref="Prepare"/> and <see cref="Publish"/> in one step, throwing when the workspace closed in between.</summary>
+    internal UndoCaptureId CaptureBeforeApply(
         string workspaceId,
         string description,
         object? preApplySolution,
@@ -402,7 +403,7 @@ public sealed class UndoService : IUndoService, IDisposable
                     return false; // A by-sequence revert already claimed it.
             }
 
-            // CaptureBeforeApply writes the slot under the registry gate, not this history lock: a lost compare-and-remove means a
+            // Publish writes the slot under the registry gate, not this history lock: a lost compare-and-remove means a
             // newer capture replaced the slot, which must survive untouched.
             if (!_snapshots.TryRemove(new KeyValuePair<string, UndoSnapshot>(workspaceId, pending)))
                 return false;
@@ -566,7 +567,7 @@ public sealed class UndoService : IUndoService, IDisposable
             var promoted = pending with { SequenceNumber = sequenceNumber, AffectedFiles = affectedFiles };
             BeforeCommitSwap?.Invoke();
 
-            // CaptureBeforeApply writes the slot under the registry gate, not this history lock, so a newer capture can land after
+            // Publish writes the slot under the registry gate, not this history lock, so a newer capture can land after
             // the read above. Compare-and-swap against the exact snapshot we validated: a lost race
             // leaves the newer capture in the slot with its own undo and adds no history for this one.
             if (!_snapshots.TryUpdate(workspaceId, promoted, pending))
