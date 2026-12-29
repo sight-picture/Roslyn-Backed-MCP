@@ -339,6 +339,32 @@ public sealed class EvaluatedTestProjectClassificationTests : TestBase
         });
     }
 
+    [TestMethod]
+    public async Task TestRun_RestoredTUnitDeclaringFalse_StaysDiscoverableAndFilterable()
+    {
+        const string code = """
+            namespace Sample;
+
+            public sealed class Cases
+            {
+                [TUnit.Core.Test]
+                public void Runs() { }
+            }
+            """;
+        var fixture = new ProjectSpec("App", Properties: NotTest, Items: TUnit, Code: code,
+            Assets: """{"version":3,"libraries":{"TUnit/1.65.38":{"type":"package"}}}""");
+
+        await RunAsync([fixture], async (workspaceId, _) =>
+        {
+            var status = await WorkspaceManager.GetStatusAsync(workspaceId, CancellationToken.None);
+            var plan = await TestRunnerService.PrepareTestRunAsync(
+                workspaceId, "App", "FullyQualifiedName=Sample.Cases.Runs", CancellationToken.None);
+
+            Assert.IsTrue(status.Projects.Single().IsTestProject);
+            Assert.AreEqual("/*/Sample/Cases/Runs", plan.TreeNodeFilter);
+        });
+    }
+
     private static Task RunAsync(ProjectSpec[] fixtures, Func<string, string, Task> assert, bool nativeOptIn = true) =>
         WithRootAsync(fixtures, async (root, solutionPath) =>
         {

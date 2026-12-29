@@ -294,9 +294,10 @@ internal static class ProjectMetadataParser
 
     /// <summary>
     /// The published classification of one loaded head. An evaluated <c>IsTestProject=true</c> or an
-    /// evaluated test package makes it a test project. An explicit <c>false</c> overrides a test
+    /// evaluated test package makes it a test project. An explicit <c>false</c> overrides a VSTest
     /// package only once the restore assets hold every such package: until then a package's own
-    /// props have not had their say. Falls back to the authored XML when evaluation fails.
+    /// props have not had their say. It never overrides an MTP-only framework, which runs without
+    /// reading the property. Falls back to the authored XML when evaluation fails.
     /// </summary>
     internal static bool EvaluateIsTestProject(
         RoslynProject project,
@@ -324,7 +325,8 @@ internal static class ProjectMetadataParser
                 .Where(TestPackageNames.Contains)
                 .ToArray();
             return testPackages.Length > 0 &&
-                (declared is null || !RestoreHoldsAll(project.FilePath, testPackages, globalProperties, evaluation, logger));
+                (declared is null || RequiresMtpNativeExecution(testPackages) ||
+                 !RestoreHoldsAll(project.FilePath, testPackages, globalProperties, evaluation, logger));
         }
         catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
         {
