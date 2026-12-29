@@ -265,7 +265,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string SourceDirectory,
         SyntaxList<ExternAliasDirectiveSyntax> Externs,
         SyntaxList<UsingDirectiveSyntax> Usings,
-        IReadOnlyList<SyntaxTrivia> ImportsTail);
+        IReadOnlyList<SyntaxTrivia> ImportsTail,
+        SemanticModel SemanticModel);
 
     /// <summary>
     /// One <c>field = parameter</c> copy from the source type's constructor, in statement order.
@@ -387,7 +388,9 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             sourceDirectory,
             externs,
             usings,
-            importsTail);
+            importsTail,
+            await document.GetSemanticModelAsync(ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal("The split-service source document has no semantic model."));
     }
 
     // 1) Create partition files. Each partition file emits the requested methods PLUS any
@@ -759,6 +762,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         }
 
         var retainedFieldNames = DeclaredNames(context.FieldDeclarations.Where(field => !IsDroppedField(field)));
+        RefuseCopyValuesNamingMovedMembers(context, sourceType, DeclaredNames(context.FieldDeclarations.Where(IsDroppedField)));
 
         var hasSourceConstructor = originalDeclaration.Members.OfType<ConstructorDeclarationSyntax>()
             .Any(ctor => !IsStatic(ctor.Modifiers));
@@ -834,6 +838,17 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         }
 
         var ctor = instanceConstructors[0];
+        // The partition construction is appended after the last statement, where a directive region
+        // that closes on the brace would swallow it.
+        if (ctor.DescendantTrivia().Any(trivia => trivia.SpanStart > ctor.ParameterList.SpanStart &&
+                trivia.Kind() is SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia
+                    or SyntaxKind.ElseDirectiveTrivia or SyntaxKind.EndIfDirectiveTrivia))
+        {
+            throw new PublicInvalidOperationException(
+                $"The constructor of '{sourceType}' contains preprocessor conditional directives, which " +
+                "split_service_with_di_preview cannot keep around the partition construction. Remove them, then split.");
+        }
+
         var declarators = instanceFields
             .SelectMany(field => field.Declaration.Variables)
             .ToDictionary(declarator => declarator.Identifier.ValueText, StringComparer.Ordinal);
@@ -888,6 +903,35 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         }
 
         return injections;
+    }
+
+    /// <summary>
+    /// A copy value runs in the facade constructor before the partitions exist, and the facade no
+    /// longer declares a dropped field. Refuses a value that binds to such a field or to a listed
+    /// method (CS0103, CS0120, or a forwarding stub over a null partition).
+    /// </summary>
+    private static void RefuseCopyValuesNamingMovedMembers(
+        SplitServiceContext context, string sourceType, IReadOnlySet<string> droppedFieldNames)
+    {
+        var declaredType = context.SemanticModel.GetDeclaredSymbol(context.TypeDeclaration);
+        foreach (var injection in context.ConstructorInjections)
+        {
+            var moved = injection.Value.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()
+                .SelectMany(name =>
+                {
+                    var info = context.SemanticModel.GetSymbolInfo(name);
+                    return info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
+                })
+                .FirstOrDefault(symbol => SymbolEqualityComparer.Default.Equals(symbol.ContainingType, declaredType) &&
+                    (symbol is IFieldSymbol && droppedFieldNames.Contains(symbol.Name) ||
+                     symbol is IMethodSymbol && context.MemberToPartition.ContainsKey(symbol.Name)));
+            if (moved is not null)
+            {
+                throw new PublicInvalidOperationException(
+                    $"The constructor copy into '{injection.Field.ValueText}' of '{sourceType}' names '{moved.Name}', which the " +
+                    "split moves off the facade. Remove that reference from the constructor, then split.");
+            }
+        }
     }
 
     // "copied" + field name, suffixed until no identifier in the source type spells it.

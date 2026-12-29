@@ -541,7 +541,8 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         // The facade rewrites the instance constructor, so any shape it
         // cannot reproduce faithfully must be refused rather than silently emitted: primary or
         // chained constructors (CS8862/CS7036), constructor logic beyond parameter-to-field
-        // copies, shared mutable state, and private nested field types.
+        // copies, shared mutable state, private nested field types, and copy values or directives the
+        // rewrite would break.
         var cases = new (string TypeName, string Source, string ExpectedFragment)[]
         {
             ("PrimaryService",
@@ -626,6 +627,29 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "namespace SampleLib;\n\npublic sealed class NestedInitializedService\n{\n    private sealed class Options { }\n" +
                 "    private readonly Options _options = new();\n    public int A() => _options.GetHashCode();\n    public int B() => 2;\n}\n",
                 "'Options'"),
+            // The facade constructor runs before the partitions exist and no longer declares a moved
+            // field, so a copy value cannot name one or call a listed method (CS0103, CS0120, NRE).
+            ("MovedFieldGuardService",
+                "namespace SampleLib;\n\npublic sealed class MovedFieldGuardService\n{\n    private readonly string _name;\n" +
+                "    public MovedFieldGuardService(string name) { _name = name ?? throw new System.ArgumentNullException(nameof(_name)); }\n" +
+                "    public int A() => _name.Length;\n    public int B() => 2;\n}\n",
+                "'_name'"),
+            ("ListedStaticGuardService",
+                "namespace SampleLib;\n\npublic sealed class ListedStaticGuardService\n{\n    private readonly string _name;\n" +
+                "    public ListedStaticGuardService(string name) { _name = name ?? throw A(); }\n" +
+                "    public static System.Exception A() => new();\n    public int B() => _name.Length;\n}\n",
+                "'A'"),
+            ("ListedInstanceGuardService",
+                "namespace SampleLib;\n\npublic sealed class ListedInstanceGuardService\n{\n    private readonly string _name;\n" +
+                "    public ListedInstanceGuardService(string name) { _name = name ?? throw new System.ArgumentException(A()); }\n" +
+                "    public string A() => string.Empty;\n    public int B() => _name.Length;\n}\n",
+                "'A'"),
+            // Partition construction is appended to the body, where a directive region could swallow it.
+            ("ConditionalCopyService",
+                "namespace SampleLib;\n\npublic sealed class ConditionalCopyService\n{\n    private readonly string _name;\n" +
+                "    public ConditionalCopyService(string name)\n    {\n#if DEBUG\n        _name = name;\n#endif\n    }\n" +
+                "    public int A() => _name.Length;\n    public int B() => 2;\n}\n",
+                "preprocessor"),
         };
 
         // Cases that need a second partition (method "B") to reproduce cross-partition sharing.

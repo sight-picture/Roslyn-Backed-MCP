@@ -23,6 +23,8 @@ each owner a different instance.
 3. A partition constructor is `internal`; only the facade calls it.
 4. DI registrations are not read or edited. The `hostRegistrationFile` parameter is removed.
 5. A migrated field whose type names a nested type of the source type is refused.
+6. A constructor copy value that names a field the facade drops or a listed method is refused, as is a
+   constructor containing preprocessor conditional directives.
 
 ## Compatibility
 
