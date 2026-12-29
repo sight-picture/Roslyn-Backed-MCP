@@ -476,6 +476,13 @@ public sealed class PreviewMultiFileEditSyntaxRegressionTests : IsolatedWorkspac
         finally
         {
             manager.ClearInjection();
+            if (failPersistence)
+            {
+                Assert.IsFalse(await UndoService.RevertAsync(workspace.WorkspaceId, CancellationToken.None),
+                    "A target that went missing after the apply is drift.");
+                await File.WriteAllBytesAsync(paths[1], originals[1]);
+            }
+
             Assert.IsTrue(await UndoService.RevertAsync(workspace.WorkspaceId, CancellationToken.None));
             for (var i = 0; i < paths.Length; i++)
             {

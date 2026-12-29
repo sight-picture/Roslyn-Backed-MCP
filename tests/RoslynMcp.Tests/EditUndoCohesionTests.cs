@@ -346,7 +346,7 @@ public sealed class EditUndoCohesionTests : IsolatedWorkspaceTestBase
     // ------------------------------------------------------------------
 
     [TestMethod]
-    public async Task Revert_AfterDiskDriftWithEmptySolutionDiff_RestoresDisk()
+    public async Task Revert_AfterOutOfBandEdit_RefusesUntilAppliedContentIsBack()
     {
         // Reproduces the NetworkDocumentation audit bug: a snapshot was captured, the file was
         // mutated directly on disk (simulating the FLAG-9A path where MSBuildWorkspace doesn't
@@ -363,18 +363,25 @@ public sealed class EditUndoCohesionTests : IsolatedWorkspaceTestBase
         var applyResult = await EditService.ApplyTextEditsAsync(workspaceId, dogFilePath, new[] { appendEdit }, "apply_text_edit", CancellationToken.None);
         Assert.IsTrue(applyResult.Success);
 
-        // Simulate post-apply disk drift: a second out-of-band write that the workspace
-        // Solution cannot see (the classic "disk ahead of workspace" FLAG-9A state).
-        await File.AppendAllTextAsync(dogFilePath, "\n// drift from out-of-band edit", CancellationToken.None);
+        var applied = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
 
-        // Revert must restore the original byte-for-byte — the file-snapshot fast path
-        // writes the pre-apply text regardless of any out-of-band drift.
+        // A second writer the workspace Solution cannot see ("disk ahead of workspace").
+        await File.AppendAllTextAsync(dogFilePath, "\n// drift from out-of-band edit", CancellationToken.None);
+        var drifted = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
+
+        Assert.IsFalse(await UndoService.RevertAsync(workspaceId, CancellationToken.None),
+            "Revert must not overwrite an edit made after the apply.");
+        CollectionAssert.AreEqual(drifted, await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None));
+
+        // With the applied content back, the file-snapshot path restores disk even though the workspace
+        // Solution never saw any of these writes.
+        await File.WriteAllBytesAsync(dogFilePath, applied, CancellationToken.None);
         var reverted = await UndoService.RevertAsync(workspaceId, CancellationToken.None);
         Assert.IsTrue(reverted, "Revert must report success.");
 
         var afterRevert = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
         Assert.AreEqual(originalText, afterRevert,
-            "Disk must match the pre-apply text after revert, even when drift happened between apply and revert.");
+            "Disk must match the pre-apply text after revert.");
     }
 
     // ------------------------------------------------------------------

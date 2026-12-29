@@ -1105,15 +1105,6 @@ internal sealed class DocumentSetPersistenceService
         bool ForeignPathsPreserved, bool RequiresReload);
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
-    private sealed record FileMutationSnapshot(bool Existed, byte[]? Bytes)
-    {
-        public static FileMutationSnapshot Absent { get; } = new(Existed: false, Bytes: null);
-
-        public bool SameAs(FileMutationSnapshot other) =>
-            Existed == other.Existed
-            && (!Existed || (Bytes ?? []).AsSpan().SequenceEqual(other.Bytes ?? []));
-    }
 }
 
 internal interface IDocumentSetFileSystem

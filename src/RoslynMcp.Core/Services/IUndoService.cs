@@ -24,6 +24,8 @@ namespace RoslynMcp.Core.Services;
 /// </description>
 /// </item>
 /// </list>
+/// Both refuse, restoring nothing and keeping the snapshot, when a target file holds neither its pre-apply
+/// content nor what the apply left, or cannot be read.
 /// </remarks>
 public interface IUndoService
 {
@@ -156,7 +158,14 @@ public enum UndoRecoveryMode
 public sealed record UndoEntry(
     string WorkspaceId,
     string Description,
-    DateTime AppliedAtUtc);
+    DateTime AppliedAtUtc)
+{
+    /// <summary>
+    /// Name (no directory) of the file the latest revert attempt refused over because it changed after
+    /// the apply or could not be read; <see langword="null"/> otherwise.
+    /// </summary>
+    public string? RefusedFile { get; init; }
+}
 
 /// <summary>
 /// An explicit pre-apply file snapshot passed to <see cref="IUndoService.Publish"/>
@@ -212,7 +221,7 @@ public sealed record FileSnapshotDto(string FilePath, string? OriginalText)
 /// <item><description><c>"unknown-sequence"</c> — no snapshot exists for that sequence number (never recorded for this workspace, e.g. a capture-free audit, or from before this session).</description></item>
 /// <item><description><c>"already-reverted"</c> — that sequence was already reverted in this workspace session, or a competing revert of it is in flight; nothing is restored.</description></item>
 /// <item><description><c>"dependency-blocked"</c> — at least one later apply touches an overlapping file.</description></item>
-/// <item><description><c>"revert-failed"</c> — the snapshot existed but the revert mechanics failed (e.g., disk write rejected).</description></item>
+/// <item><description><c>"revert-failed"</c> — the snapshot existed but the revert was refused (see <see cref="RefusedFile"/>) or its mechanics failed (e.g., disk write rejected).</description></item>
 /// </list>
 /// <see langword="null"/> when <see cref="Reverted"/> is <see langword="true"/>.
 /// </param>
@@ -226,4 +235,8 @@ public sealed record RevertBySequenceResult(
     string? RevertedOperation,
     IReadOnlyList<string> AffectedFiles,
     string? Reason,
-    IReadOnlyList<int>? BlockingSequences);
+    IReadOnlyList<int>? BlockingSequences)
+{
+    /// <summary>Same meaning as <see cref="UndoEntry.RefusedFile"/>.</summary>
+    public string? RefusedFile { get; init; }
+}

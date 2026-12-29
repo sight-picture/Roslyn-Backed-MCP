@@ -1,9 +1,11 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
@@ -179,6 +181,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(applyResult.Success, "Apply should succeed.");
         Assert.IsNotNull(UndoService.GetLastOperation(workspaceId), "Undo entry must exist after apply.");
 
+        var dogApplied = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
         File.Delete(dogFilePath);
         Directory.CreateDirectory(dogFilePath);
 
@@ -194,6 +197,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         finally
         {
             Directory.Delete(dogFilePath);
+            await File.WriteAllBytesAsync(dogFilePath, dogApplied, CancellationToken.None);
         }
 
         // Retry now that the file is writable again — the surviving snapshot must restore the original.
@@ -314,6 +318,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(2, changes.Count, "Expected 2 recorded changes.");
         var sequenceA = changes[0].SequenceNumber;
 
+        var dogApplied = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
         File.Delete(dogFilePath);
         Directory.CreateDirectory(dogFilePath);
 
@@ -332,6 +337,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         finally
         {
             Directory.Delete(dogFilePath);
+            await File.WriteAllBytesAsync(dogFilePath, dogApplied, CancellationToken.None);
         }
 
         // The target sequence must still be retryable — its history entry survived the failure.
@@ -369,8 +375,8 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var captureRace = undo.CaptureBeforeApply(
             workspaceId, "race", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
-        undo.CommitPendingCapture(workspaceId, sequenceNumber: 1, affectedFiles: [dogFilePath], captureRace);
         await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, sequenceNumber: 1, affectedFiles: [dogFilePath], captureRace);
 
         // A newer, non-overlapping operation is the pending LIFO snapshot while the race runs; a
         // lost claim must leave it (and its history entry) alone.
@@ -421,8 +427,8 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var capture = undo.CaptureBeforeApply(
             workspaceId, "lifo-vs-sequence", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
-        undo.CommitPendingCapture(workspaceId, sequenceNumber: 1, affectedFiles: [dogFilePath], capture);
         await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, sequenceNumber: 1, affectedFiles: [dogFilePath], capture);
 
         RevertBySequenceResult? concurrent = null;
         var seamRuns = 0;
@@ -454,6 +460,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var capture = undo.CaptureBeforeApply(
             workspaceId, "lifo-fail", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
+        await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
         undo.CommitPendingCapture(workspaceId, sequenceNumber: 1, affectedFiles: [dogFilePath], capture);
         File.Delete(dogFilePath);
         Directory.CreateDirectory(dogFilePath);
@@ -490,6 +497,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var first = undo.CaptureBeforeApply(
             workspaceId, "first", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, dogBytes)]);
+        await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
         undo.CommitPendingCapture(workspaceId, 1, [dogFilePath], first);
         var second = undo.CaptureBeforeApply(
             workspaceId, "second", preApplySolution: null,
@@ -606,10 +614,11 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var workspaceId = workspace.WorkspaceId;
         var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
         var originalBytes = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
-        UndoService.CaptureBeforeApply(
+        var prepared = UndoService.Prepare(
             workspaceId, "failed apply", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
         await File.WriteAllTextAsync(dogFilePath, "// partial write of the failed apply\n", CancellationToken.None);
+        UndoService.PublishApplied(prepared);
 
         RecordCaptureFreeAudit(workspaceId, "audit after failure");
         var sequenceAudit = ChangeTracker.GetChanges(workspaceId).Single().SequenceNumber;
@@ -633,10 +642,11 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var workspaceId = workspace.WorkspaceId;
         var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
         var originalBytes = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
-        UndoService.CaptureBeforeApply(
+        var prepared = UndoService.Prepare(
             workspaceId, "cancelled apply", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
         await File.WriteAllTextAsync(dogFilePath, "// cancelled mid-write\n", CancellationToken.None);
+        UndoService.PublishApplied(prepared);
 
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
@@ -696,7 +706,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         undo.BeforeCommitSwap = () =>
         {
             undo.BeforeCommitSwap = null;
-            captureB = undo.CaptureBeforeApply(
+            captureB = undo.PublishApplied(
                 workspaceId, "op B", preApplySolution: null,
                 fileSnapshots: [FileSnapshotDto.FromExistingBytes(catFilePath, catBytes)]);
         };
@@ -1095,11 +1105,13 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
 
         // EditService records file snapshots, which route RevertAsync down the fast path. Overwrite
         // the pending snapshot with a solution-only one to force the solution-snapshot branch.
-        UndoService.CaptureBeforeApply(
+        var capture = UndoService.PublishApplied(
             workspaceId,
             "solution-snapshot encoding round-trip",
             preApplySolution,
             fileSnapshots: null);
+        // A solution-only snapshot restores only once recorded: that is when its post-state is sampled.
+        ChangeTracker.RecordChange(workspaceId, "solution-snapshot encoding", [dogFilePath], "test", capture);
 
         Assert.IsTrue(
             await UndoService.RevertAsync(workspaceId, CancellationToken.None),
@@ -1374,12 +1386,12 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var manager = new CapturingWorkspaceManager(WorkspaceManager, withSibling);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
         var first = undo.CaptureBeforeApply(workspaceId, "edit dog", preApply, fileSnapshots: null);
+        await File.WriteAllTextAsync(dogFilePath, "// applied\n", CancellationToken.None);
         undo.CommitPendingCapture(workspaceId, 1, [dogFilePath], first);
         var second = undo.CaptureBeforeApply(
             workspaceId, "add extra", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(catFilePath, await File.ReadAllBytesAsync(catFilePath, CancellationToken.None))]);
         undo.CommitPendingCapture(workspaceId, 2, [extraFilePath], second);
-        await File.WriteAllTextAsync(dogFilePath, "// applied\n", CancellationToken.None);
 
         var result = await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None);
 
@@ -1429,14 +1441,14 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var current = WithText(WithText(f.PreApply, f.DogPath, "// applied A\n"), f.CatPath, "// applied B\n");
         var manager = new CapturingWorkspaceManager(WorkspaceManager, current);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+        await File.WriteAllTextAsync(f.DogPath, "// applied A\n", CancellationToken.None);
+        await File.WriteAllTextAsync(f.CatPath, "// applied B\n", CancellationToken.None);
         var first = undo.CaptureBeforeApply(workspaceId, "edit dog", f.PreApply, fileSnapshots: null);
         undo.CommitPendingCapture(workspaceId, 1, [f.DogPath], first);
         var second = undo.CaptureBeforeApply(
             workspaceId, "edit cat", preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(f.CatPath, f.CatOriginalBytes)]);
         undo.CommitPendingCapture(workspaceId, 2, [f.CatPath], second);
-        await File.WriteAllTextAsync(f.DogPath, "// applied A\n", CancellationToken.None);
-        await File.WriteAllTextAsync(f.CatPath, "// applied B\n", CancellationToken.None);
 
         var result = await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None);
 
@@ -1463,8 +1475,8 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var manager = new CapturingWorkspaceManager(WorkspaceManager, f.PreApply);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
         var capture = undo.CaptureBeforeApply(workspaceId, "edit dog", f.PreApply, fileSnapshots: null);
-        undo.CommitPendingCapture(workspaceId, 1, [f.DogPath], capture);
         await File.WriteAllTextAsync(f.DogPath, "// drift A\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, [f.DogPath], capture);
         await File.WriteAllTextAsync(f.CatPath, "// drift B\n", CancellationToken.None);
 
         var result = await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None);
@@ -1562,23 +1574,25 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         Assert.IsNull(undo.GetLastOperation(workspaceId));
     }
 
-    /// <summary>Green guard (passes before and after the fix): an uncommitted snapshot restores exactly its solution diff.</summary>
     [TestMethod]
-    public async Task RevertAsync_SolutionSnapshot_Uncommitted_RestoresOnlyDiffDocuments()
+    public async Task RevertAsync_SolutionSnapshot_Uncommitted_RefusesWithoutPostState()
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         var workspaceId = workspace.WorkspaceId;
         var f = await SeedSiblingFixtureAsync(workspace);
         var manager = new CapturingWorkspaceManager(WorkspaceManager, WithText(f.PreApply, f.DogPath, "// applied\n"));
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        undo.CaptureBeforeApply(workspaceId, "edit dog", f.PreApply, fileSnapshots: null);
         await File.WriteAllTextAsync(f.DogPath, "// applied\n", CancellationToken.None);
+        undo.PublishApplied(workspaceId, "edit dog", f.PreApply, fileSnapshots: null);
         await File.WriteAllTextAsync(f.CatPath, "// drift B\n", CancellationToken.None);
 
-        Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
+        Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None),
+            "An unrecorded solution-only snapshot has no post-state, so it cannot tell its own write from an edit.");
 
-        CollectionAssert.AreEqual(f.DogOriginalBytes, await File.ReadAllBytesAsync(f.DogPath, CancellationToken.None));
+        Assert.AreEqual("// applied\n", await File.ReadAllTextAsync(f.DogPath, CancellationToken.None));
         Assert.AreEqual("// drift B\n", await File.ReadAllTextAsync(f.CatPath, CancellationToken.None));
+        Assert.IsNull(manager.AppliedSolution);
+        Assert.IsNotNull(undo.GetLastOperation(workspaceId), "A refused revert retains the snapshot.");
     }
 
     private sealed class CapturingWorkspaceManager(IWorkspaceManager inner, Solution current)
@@ -1621,16 +1635,16 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
             "disk-walk encoding round-trip",
             preApplySolution,
             fileSnapshots: null);
-        // The disk walk only restores a committed apply's own AffectedFiles (an uncommitted snapshot
-        // has no file attribution), so commit the capture the way ChangeTracker.RecordChange does.
-        UndoService.CommitPendingCapture(workspaceId, 1, [dogFilePath], capture);
-
         // Disk-only drift: the workspace solution is untouched, so phase 1 finds nothing.
         var originalText = encoding.GetString(originalBytes, preamble.Length, originalBytes.Length - preamble.Length);
         await File.WriteAllBytesAsync(
             dogFilePath,
             preamble.Concat(encoding.GetBytes("// drifted\n" + originalText)).ToArray(),
             CancellationToken.None);
+
+        // The disk walk only restores a committed apply's own AffectedFiles (an uncommitted snapshot
+        // has no file attribution), so commit the capture the way ChangeTracker.RecordChange does.
+        UndoService.CommitPendingCapture(workspaceId, 1, [dogFilePath], capture);
 
         Assert.IsTrue(
             await UndoService.RevertAsync(workspaceId, CancellationToken.None),
@@ -1686,6 +1700,150 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
             "test cannot distinguish a preserved encoding from the UTF-8-no-BOM fallback.");
     }
 
+    // ---- undo refuses when a target no longer matches what the apply left ----
+
+    [TestMethod]
+    [DataRow(false, "modified")]
+    [DataRow(true, "modified")]
+    [DataRow(false, "created")]
+    [DataRow(true, "created")]
+    [DataRow(false, "one-of-two")]
+    [DataRow(true, "one-of-two")]
+    public async Task Revert_ExternallyChangedFile_RefusesAndWritesNothing(bool bySequence, string drift)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        var createdPath = workspace.GetPath("SampleLib", "CreatedByApply.cs");
+        var catPath = workspace.GetPath("SampleLib", "Cat.cs");
+        var dogOriginal = await File.ReadAllBytesAsync(dogPath, CancellationToken.None);
+        var catOriginal = await File.ReadAllBytesAsync(catPath, CancellationToken.None);
+        string[] paths = [dogPath, createdPath, catPath];
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
+        var prepared = undo.Prepare(workspaceId, "three files", preApplySolution: null,
+            [
+                FileSnapshotDto.FromExistingBytes(dogPath, dogOriginal),
+                new FileSnapshotDto(createdPath, null),
+                FileSnapshotDto.FromExistingBytes(catPath, catOriginal),
+            ]);
+        foreach (var path in paths)
+            await File.WriteAllTextAsync(path, "// applied\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, paths, undo.PublishApplied(prepared));
+        var driftedPath = drift switch { "modified" => dogPath, "created" => createdPath, _ => catPath };
+        await File.WriteAllTextAsync(driftedPath, "// edited by someone else\n", CancellationToken.None);
+        var before = paths.Select(File.ReadAllBytes).ToList();
+
+        async Task<bool> RevertAsync() => bySequence
+            ? (await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None)).Reverted
+            : await undo.RevertAsync(workspaceId, CancellationToken.None);
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            Assert.IsFalse(await RevertAsync(), $"attempt {attempt} must refuse the drifted target");
+            for (var i = 0; i < paths.Length; i++)
+                CollectionAssert.AreEqual(before[i], await File.ReadAllBytesAsync(paths[i], CancellationToken.None),
+                    $"attempt {attempt}: a refused revert writes nothing ({Path.GetFileName(paths[i])})");
+            Assert.IsNotNull(undo.GetLastOperation(workspaceId), "A refused revert retains the snapshot.");
+        }
+
+        await File.WriteAllTextAsync(driftedPath, "// applied\n", CancellationToken.None);
+        Assert.IsTrue(await RevertAsync(), "Restoring the applied content makes the revert retryable.");
+        CollectionAssert.AreEqual(dogOriginal, await File.ReadAllBytesAsync(dogPath, CancellationToken.None));
+        CollectionAssert.AreEqual(catOriginal, await File.ReadAllBytesAsync(catPath, CancellationToken.None));
+        Assert.IsFalse(File.Exists(createdPath));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RevertTools_DriftedFile_NameTheFileWithoutItsDirectory(bool bySequence)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
+        var prepared = undo.Prepare(workspaceId, "edit dog", preApplySolution: null,
+            [FileSnapshotDto.FromExistingBytes(dogPath, await File.ReadAllBytesAsync(dogPath, CancellationToken.None))]);
+        await File.WriteAllTextAsync(dogPath, "// applied\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, [dogPath], undo.PublishApplied(prepared));
+        await File.WriteAllTextAsync(dogPath, "// edited by someone else\n", CancellationToken.None);
+
+        var payload = bySequence
+            ? await UndoTools.RevertApplyBySequence(
+                WorkspaceExecutionGate,
+                new ApplyUndoWorkflowService(RefactoringService, CompileCheckService, undo, PreviewStore),
+                workspaceId, 1, CancellationToken.None)
+            : await UndoTools.RevertLastApply(WorkspaceExecutionGate, undo, workspaceId, CancellationToken.None);
+
+        using var json = JsonDocument.Parse(payload);
+        Assert.IsFalse(json.RootElement.GetProperty("reverted").GetBoolean(), payload);
+        var message = json.RootElement.GetProperty("message").GetString()!;
+        StringAssert.StartsWith(message, "Refused: 'Dog.cs' changed after the apply");
+        StringAssert.Contains(message, "nothing was restored");
+        Assert.DoesNotContain("SampleLib", message);
+        if (bySequence)
+            Assert.AreEqual("revert-failed", json.RootElement.GetProperty("reason").GetString());
+    }
+
+    [TestMethod]
+    public async Task Revert_RefusedWhileCommitDeferred_RetryStillRefuses()
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var dogPath = workspace.GetPath("SampleLib", "Dog.cs");
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
+        var prepared = undo.Prepare(workspaceId, "deferred commit", preApplySolution: null,
+            [FileSnapshotDto.FromExistingBytes(dogPath, await File.ReadAllBytesAsync(dogPath, CancellationToken.None))]);
+        await File.WriteAllTextAsync(dogPath, "// applied\n", CancellationToken.None);
+        var capture = undo.PublishApplied(prepared);
+        await File.WriteAllTextAsync(dogPath, "// edited by someone else\n", CancellationToken.None);
+        undo.AfterLifoClaim = () =>
+        {
+            undo.CommitPendingCapture(workspaceId, 1, [dogPath], capture);
+            return Task.CompletedTask;
+        };
+
+        Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None));
+        undo.AfterLifoClaim = null;
+
+        Assert.AreEqual("revert-failed", (await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None)).Reason);
+        Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None));
+        Assert.AreEqual("// edited by someone else\n", await File.ReadAllTextAsync(dogPath, CancellationToken.None),
+            "A commit landing on a refused claim must not adopt the drifted bytes.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Revert_SolutionSnapshot_FileEditedAfterCommit_Refuses(bool bySequence)
+    {
+        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var f = await SeedSiblingFixtureAsync(workspace);
+        var manager = new CapturingWorkspaceManager(WorkspaceManager, WithText(f.PreApply, f.DogPath, "// applied\n"));
+        using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+        var prepared = undo.Prepare(workspaceId, "edit dog", f.PreApply, fileSnapshots: null);
+        await File.WriteAllTextAsync(f.DogPath, "// applied\n", CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, [f.DogPath], undo.PublishApplied(prepared));
+        await File.WriteAllTextAsync(f.DogPath, "// edited by someone else\n", CancellationToken.None);
+
+        async Task<bool> RevertAsync() => bySequence
+            ? (await undo.RevertBySequenceAsync(workspaceId, 1, CancellationToken.None)).Reverted
+            : await undo.RevertAsync(workspaceId, CancellationToken.None);
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            Assert.IsFalse(await RevertAsync(), $"attempt {attempt} must refuse the drifted target");
+            Assert.AreEqual("// edited by someone else\n",
+                await File.ReadAllTextAsync(f.DogPath, CancellationToken.None));
+            Assert.IsNull(manager.AppliedSolution, "Refusal precedes TryApplyChanges, which itself writes files.");
+        }
+
+        await File.WriteAllTextAsync(f.DogPath, "// applied\n", CancellationToken.None);
+        Assert.IsTrue(await RevertAsync());
+        CollectionAssert.AreEqual(f.DogOriginalBytes, await File.ReadAllBytesAsync(f.DogPath, CancellationToken.None));
+    }
+
     // ---- undo-b: claim/unclaim vs workspace close (Clear), sequence-0 commit race, already-reverted ----
 
     /// <summary>Captures Dog.cs (file snapshot) on a fresh service and writes a post-apply body so a restore is observable.</summary>
@@ -1695,10 +1853,10 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
         var originalBytes = await File.ReadAllBytesAsync(dogFilePath, CancellationToken.None);
         var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
-        var capture = undo.CaptureBeforeApply(
+        await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
+        var capture = undo.PublishApplied(
             workspace.WorkspaceId, description, preApplySolution: null,
             fileSnapshots: [FileSnapshotDto.FromExistingBytes(dogFilePath, originalBytes)]);
-        await File.WriteAllTextAsync(dogFilePath, "// post-apply\n", CancellationToken.None);
         return (undo, dogFilePath, originalBytes, capture);
     }
 
@@ -2055,9 +2213,19 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         await ApplyOnDiskAsync(path, kind, "applied\n");
         var manager = new CapturingWorkspaceManager(WorkspaceManager, current);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        var capture = undo.CaptureBeforeApply(workspaceId, "text document edit", f.PreApply, fileSnapshots: null);
+        var capture = undo.PublishApplied(workspaceId, "text document edit", f.PreApply, fileSnapshots: null);
         if (committed)
             undo.CommitPendingCapture(workspaceId, 1, [path], capture);
+
+        if (!committed)
+        {
+            var textApplied = await File.ReadAllBytesAsync(path, CancellationToken.None);
+            Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None),
+                "An unrecorded solution-only snapshot has no post-state to check against.");
+            CollectionAssert.AreEqual(textApplied, await File.ReadAllBytesAsync(path, CancellationToken.None));
+            Assert.IsNull(manager.AppliedSolution);
+            return;
+        }
 
         Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None),
             $"A {kind} document edit must be restored, not skipped or reported as nothing to restore.");
@@ -2094,9 +2262,23 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         await ApplyOnDiskAsync(f.CfgAPath, TextKind.Config, "applied\n");
         var manager = new CapturingWorkspaceManager(WorkspaceManager, current);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        var capture = undo.CaptureBeforeApply(workspaceId, "mixed edit", f.PreApply, fileSnapshots: null);
+        var capture = undo.PublishApplied(workspaceId, "mixed edit", f.PreApply, fileSnapshots: null);
         if (committed)
             undo.CommitPendingCapture(workspaceId, 1, [dogPath, f.AddAPath, f.CfgAPath], capture);
+
+        if (!committed)
+        {
+            var dogApplied = await File.ReadAllBytesAsync(dogPath, CancellationToken.None);
+            var addApplied = await File.ReadAllBytesAsync(f.AddAPath, CancellationToken.None);
+            var cfgApplied = await File.ReadAllBytesAsync(f.CfgAPath, CancellationToken.None);
+            Assert.IsFalse(await undo.RevertAsync(workspaceId, CancellationToken.None),
+                "An unrecorded solution-only snapshot has no post-state to check against.");
+            CollectionAssert.AreEqual(dogApplied, await File.ReadAllBytesAsync(dogPath, CancellationToken.None));
+            CollectionAssert.AreEqual(addApplied, await File.ReadAllBytesAsync(f.AddAPath, CancellationToken.None));
+            CollectionAssert.AreEqual(cfgApplied, await File.ReadAllBytesAsync(f.CfgAPath, CancellationToken.None));
+            Assert.IsNull(manager.AppliedSolution);
+            return;
+        }
 
         Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
 
@@ -2158,8 +2340,8 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var manager = new CapturingWorkspaceManager(WorkspaceManager, f.PreApply);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
         var capture = undo.CaptureBeforeApply(workspaceId, "edit owned", f.PreApply, fileSnapshots: null);
-        undo.CommitPendingCapture(workspaceId, 1, [ownedPath], capture);
         await ApplyOnDiskAsync(ownedPath, kind, "drift\n");
+        undo.CommitPendingCapture(workspaceId, 1, [ownedPath], capture);
         await ApplyOnDiskAsync(siblingPath, kind, "sibling drift\n");
 
         Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
@@ -2258,11 +2440,11 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
     /// and restore the version instead of failing forever.
     /// </summary>
     [TestMethod]
-    [DataRow("key-not-found", true, true, false, true)]
-    [DataRow("invalid-operation", false, false, false, false)]
-    [DataRow("canceled", true, false, true, true)]
+    [DataRow("key-not-found", true, false, true)]
+    [DataRow("invalid-operation", false, false, false)]
+    [DataRow("canceled", false, true, true)]
     public async Task Revert_SolutionSnapshot_SyncFault_FailsRetainsAndRetryCompletes(
-        string fault, bool committed, bool firstBySequence, bool retryBySequence, bool reloadsBetween)
+        string fault, bool firstBySequence, bool retryBySequence, bool reloadsBetween)
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         var workspaceId = workspace.WorkspaceId;
@@ -2275,12 +2457,12 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         var preApplyVersion = WorkspaceManager.GetCurrentVersion(workspaceId);
         var manager = new FaultingWorkspaceManager(WorkspaceManager);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        var capture = undo.CaptureBeforeApply(workspaceId, "edit dog", preApply, fileSnapshots: null);
+        var prepared = undo.Prepare(workspaceId, "edit dog", preApply, fileSnapshots: null);
         Assert.IsTrue(WorkspaceManager.TryApplyChanges(workspaceId,
             preApply.WithDocumentText(dogId, Microsoft.CodeAnalysis.Text.SourceText.From("// applied\n"))),
             "Precondition: the synthetic apply lands.");
-        if (committed)
-            undo.CommitPendingCapture(workspaceId, 1, [dogPath], capture);
+        var capture = undo.PublishApplied(prepared);
+        undo.CommitPendingCapture(workspaceId, 1, [dogPath], capture);
         Exception injected = fault switch
         {
             "key-not-found" => new KeyNotFoundException("Injected reload failure"),
@@ -2379,8 +2561,8 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         await workspace.ReloadAsync(CancellationToken.None);
         var programText = await File.ReadAllTextAsync(programPath, CancellationToken.None);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, WorkspaceManager);
-        undo.CaptureBeforeApply(workspaceId, "edit program", preApplySolution: null, [new(programPath, programText)]);
         await File.WriteAllTextAsync(programPath, "// applied\n", CancellationToken.None);
+        undo.PublishApplied(workspaceId, "edit program", preApplySolution: null, [new(programPath, programText)]);
 
         Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
 
@@ -2480,8 +2662,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         await configDoc.GetTextAsync(CancellationToken.None);
         var manager = new RecordingApplyWorkspaceManager(WorkspaceManager);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        var capture = undo.CaptureBeforeApply(workspaceId, "text document edit", preApply, fileSnapshots: null);
-        undo.CommitPendingCapture(workspaceId, 1, [configPath, additionalPath], capture);
+        var prepared = undo.Prepare(workspaceId, "text document edit", preApply, fileSnapshots: null);
 
         // Simulate the apply landing on disk, then a reload. ReloadAsync gives the reloaded projects NEW
         // ProjectIds, so preApply.GetChanges(current) matches no project and Phase 1 collects nothing
@@ -2490,6 +2671,7 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         // TryApplyChanges runs over an UNCHANGED solution: its outcome is recorded below.
         await File.WriteAllBytesAsync(additionalPath, EncodedBytes("applied extra\n", AdditionalEncoding), CancellationToken.None);
         await File.WriteAllBytesAsync(configPath, EncodedBytes("root = true\n[*.cs]\nindent_size = 2\n", ConfigEncoding), CancellationToken.None);
+        undo.CommitPendingCapture(workspaceId, 1, [configPath, additionalPath], undo.PublishApplied(prepared));
         await WorkspaceManager.ReloadAsync(workspaceId, CancellationToken.None);
         var reloaded = WorkspaceManager.GetCurrentSolution(workspaceId);
         Assert.AreEqual("indent_size = 2",
@@ -2521,13 +2703,13 @@ public sealed class UndoServiceTests : IsolatedWorkspaceTestBase
         await additionalDoc.GetTextAsync(CancellationToken.None);
         var manager = new RecordingApplyWorkspaceManager(WorkspaceManager);
         using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
-        var capture = undo.CaptureBeforeApply(workspaceId, "additional edit", preApply, fileSnapshots: null);
-        undo.CommitPendingCapture(workspaceId, 1, [additionalPath], capture);
+        var prepared = undo.Prepare(workspaceId, "additional edit", preApply, fileSnapshots: null);
         Assert.IsTrue(
             WorkspaceManager.TryApplyChanges(
                 workspaceId,
                 WithKindText(preApply, TextKind.Additional, additionalDoc.Id, "applied extra\n")),
             "Precondition: the real MSBuildWorkspace applies an additional-document change.");
+        undo.CommitPendingCapture(workspaceId, 1, [additionalPath], undo.PublishApplied(prepared));
 
         Assert.IsTrue(await undo.RevertAsync(workspaceId, CancellationToken.None));
 

@@ -20,7 +20,7 @@ public static class UndoTools
     [McpServerTool(Name = "revert_last_apply", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("undo", "stable", false, true,
         "Revert the most recent Roslyn solution-level apply operation for a workspace."),
-     Description("SINGLE-SLOT LIFO: reverts only the latest apply; a second call reports 'No operation to revert'. For earlier workspace_changes entries, use revert_apply_by_sequence. Deletes files the apply created.")]
+     Description("SINGLE-SLOT LIFO: reverts the latest apply only; a second call reports 'No operation to revert'. Earlier: revert_apply_by_sequence. Deletes files the apply created. Refuses if a file changed since.")]
     public static Task<string> RevertLastApply(
         IWorkspaceExecutionGate gate,
         IUndoService undoService,
@@ -48,10 +48,13 @@ public static class UndoTools
             var success = await undoService.RevertAsync(workspaceId, c).ConfigureAwait(false);
             if (!success)
             {
+                var refusedFile = undoService.GetLastOperation(workspaceId)?.RefusedFile;
                 var failResult = new
                 {
                     reverted = false,
-                    message = "Failed to revert — the workspace state may have changed since the operation was applied.",
+                    message = refusedFile is null
+                        ? "Failed to revert — the workspace state may have changed since the operation was applied."
+                        : DriftRefusalMessage(refusedFile),
                     operation = entry.Description
                 };
                 return JsonSerializer.Serialize(failResult, JsonDefaults.Indented);
@@ -67,10 +70,14 @@ public static class UndoTools
         }, ct);
     }
 
+    private static string DriftRefusalMessage(string fileName) =>
+        $"Refused: '{fileName}' changed after the apply (or cannot be read), so nothing was restored. " +
+        "Put back the content the apply left, or revert by hand or with git, then retry.";
+
     [McpServerTool(Name = "revert_apply_by_sequence", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("undo", "stable", false, true,
         "Revert a specific earlier apply identified by its workspace_changes sequence number."),
-     Description("Revert a specific earlier solution-snapshot apply by its workspace_changes sequence number. Refuses when a later apply touched the same file; revert blocking sequences first.")]
+     Description("Revert an earlier apply by its workspace_changes sequence number. Refuses if a later apply touched the same file (revert blocking sequences first) or a file changed since.")]
     public static Task<string> RevertApplyBySequence(
         IWorkspaceExecutionGate gate,
         IApplyUndoWorkflowService workflowService,
@@ -124,6 +131,7 @@ public static class UndoTools
                             "unknown-sequence" => "No revert snapshot exists for that sequence number. " +
                                                   "Either the sequence is from before this session, or the apply did not produce a revertable snapshot.",
                             "already-reverted" => "That sequence was already reverted in this session (or a revert of it is in progress); nothing to restore.",
+                            "revert-failed" when result.RefusedFile is { } refusedFile => DriftRefusalMessage(refusedFile),
                             "revert-failed" => "The snapshot was located but disk/workspace mechanics rejected the revert.",
                             _ => "Revert failed."
                         }
