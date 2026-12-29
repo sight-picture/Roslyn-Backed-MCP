@@ -485,7 +485,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     }
 
     /// <summary>The <c>(net10.0)</c> part MSBuildWorkspace appends to a multi-targeted head's name, else empty.</summary>
-    private static string TargetFrameworkSuffix(Project project) =>
+    internal static string TargetFrameworkSuffix(Project project) =>
         project.Name.LastIndexOf('(') is var start and >= 0 ? project.Name[start..] : string.Empty;
 
     /// <summary>

@@ -53,7 +53,7 @@ internal sealed class ChangeSignatureRetainedBindings
     }
 
     // The receiver's runtime type is unknown, so any late-bound member of an affected name may be the record's.
-    private void RefuseLateBoundMember(SyntaxNode node, SemanticModel model, CancellationToken ct)
+    internal void RefuseLateBoundMember(SyntaxNode node, SemanticModel model, CancellationToken ct)
     {
         var name = node switch
         {

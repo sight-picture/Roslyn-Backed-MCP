@@ -56,7 +56,8 @@ internal static class MsBuildMetadataHelper
         string PrivateAssets,
         string IncludeAssets,
         string ExcludeAssets,
-        bool ReferenceOutputAssembly);
+        bool ReferenceOutputAssembly,
+        bool EmbedInteropTypes);
 
     internal sealed record EvaluatedProjectMetadata(
         IReadOnlyDictionary<string, string> Properties,
@@ -270,7 +271,8 @@ internal static class MsBuildMetadataHelper
                 item.GetMetadataValue("PrivateAssets"),
                 item.GetMetadataValue("IncludeAssets"),
                 item.GetMetadataValue("ExcludeAssets"),
-                !string.Equals(item.GetMetadataValue("ReferenceOutputAssembly"), "false", StringComparison.OrdinalIgnoreCase)))
+                !string.Equals(item.GetMetadataValue("ReferenceOutputAssembly"), "false", StringComparison.OrdinalIgnoreCase),
+                string.Equals(item.GetMetadataValue("EmbedInteropTypes"), "true", StringComparison.OrdinalIgnoreCase)))
             .ToImmutableArray();
 
         return new EvaluatedProjectMetadata(properties, packageReferences, packageVersions, projectReferences);
