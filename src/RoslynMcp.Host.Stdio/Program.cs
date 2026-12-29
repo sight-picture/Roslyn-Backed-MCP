@@ -176,7 +176,6 @@ RoslynMcp.Core.Services.WorkspaceEvictionRegistry.PublishRecycleContext(
     serverProcessMetadata.StartedAtUtc,
     previousHostMetadata?.RecycleReason);
 
-// FLAG-D: Emit an Information event when the host starts with no loaded workspaces.
 // Operational logs remain on stderr; clients inspect server_info/server_heartbeat for state.
 var startupWorkspaceManager = host.Services.GetRequiredService<IWorkspaceManager>();
 // root-expansion-grant-revoke-on-lifecycle-event: bind grant ownership to the workspace
@@ -300,7 +299,7 @@ static SecurityOptions BindSecurityOptions()
 
 static ScriptingServiceOptions BindScriptingServiceOptions()
 {
-    return ScriptingOptionsEnvironmentBinder.Bind(Environment.GetEnvironmentVariable);
+    return ScriptingOptionsEnvironmentBinder.Bind(ReadEnv);
 }
 
 // Reads a ROSLYNMCP_* environment variable, but treats unresolved Claude Code

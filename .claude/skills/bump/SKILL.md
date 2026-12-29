@@ -1,14 +1,14 @@
 ---
 name: bump
 installed_as: bump
-description: "Version bump. Use when: bumping the version for a release, preparing a version increment (major/minor/patch), or when code changes require a new version. Takes bump type as input: 'major', 'minor', or 'patch'. Edits all 7 version files, consumes `changelog.d/*.md` fragments into a new `## [X.Y.Z]` section grouped by category, and `git rm`s the consumed fragments."
+description: "Version bump. Use when: bumping the version for a release, preparing a version increment (major/minor/patch), or when code changes require a new version. Takes bump type as input: 'major', 'minor', or 'patch'. Edits all 7 version files (and retargets SECURITY.md when major.minor changes), consumes `changelog.d/*.md` fragments into a new `## [X.Y.Z]` section grouped by category, and `git rm`s the consumed fragments."
 user-invocable: true
 argument-hint: "patch | minor | major"
 ---
 
 # Version Bump
 
-You are a release engineer. Your job is to increment the project version across all 7 version files, consume accumulated `changelog.d/` fragments into the new `## [X.Y.Z]` section of `CHANGELOG.md`, and delete the consumed fragments in the same commit-ready change set.
+You are a release engineer. Your job is to increment the project version across all 7 version files (and retarget `SECURITY.md`'s `{major}.{minor}.x` Yes row when `major.minor` changes), consume accumulated `changelog.d/` fragments into the new `## [X.Y.Z]` section of `CHANGELOG.md`, and delete the consumed fragments in the same commit-ready change set.
 
 ## Server discovery
 
@@ -34,6 +34,7 @@ All 7 files must carry the same version string. See `docs/release-policy.md` § 
 | 5 | `.claude-plugin/mcp.json` | `args[]` package token `Darylmcd.RoslynMcp@X.Y.Z` |
 | 6 | `.claude-plugin/server.json` | Top-level `"version": "X.Y.Z"` AND `packages[0].version` (MCP Registry manifest — both fields) |
 | 7 | `CHANGELOG.md` | New `## [X.Y.Z] - YYYY-MM-DD` header populated from `changelog.d/*.md` fragments, grouped by category |
+| 8 | `SECURITY.md` | Supported Versions Yes row `{major}.{minor}.x` (and the `< X.Y` unsupported row). Skip when the bump is patch-only and the row already matches. |
 
 ## Fragment-file migration
 
@@ -106,6 +107,7 @@ Then edit each of the first six version files using the Edit tool, replacing the
 4. **`manifest.json`**: Replace `"version": "OLD"` with `"version": "NEW"`
 5. **`.claude-plugin/mcp.json`**: Replace `Darylmcd.RoslynMcp@OLD` with `Darylmcd.RoslynMcp@NEW`.
 6. **`.claude-plugin/server.json`**: Replace BOTH occurrences of `"version": "OLD"` — the top-level `version` AND `packages[0].version`. Use `Edit` with `replace_all: true` since both occurrences are textually identical.
+7. **`SECURITY.md`**: When `major.minor` changes, replace the Supported Versions Yes row `{oldMajor}.{oldMinor}.x` with `{newMajor}.{newMinor}.x` and the `< {oldMajor}.{oldMinor}` unsupported row to match. Leave the file unchanged on a patch bump whose Yes row already matches.
 
 ### Step 4: Consume `changelog.d/` fragments into `CHANGELOG.md`
 
@@ -175,7 +177,7 @@ Do NOT silently skip malformed fragments — a silent skip would lose the releas
 
 ### Step 5: Verify
 
-Run `pwsh -NoProfile -File ./eng/verify-version-drift.ps1` to confirm all seven version files agree on the new version. If it fails, fix the discrepancy and re-run.
+Run `pwsh -NoProfile -File ./eng/verify-version-drift.ps1` to confirm all seven version files agree on the new version and `SECURITY.md` lists `{major}.{minor}.x`. If it fails, fix the discrepancy and re-run.
 
 Also confirm `changelog.d/` now contains only `README.md` — every fragment that was present at Step 4 start should have been consumed and deleted.
 
@@ -193,6 +195,6 @@ rm -f .release-managed-edit-allowed
 
 Display a summary:
 - Previous version → New version
-- Files modified (list all seven version files, including `CHANGELOG.md`)
+- Files modified (list all seven version files, including `CHANGELOG.md`, plus `SECURITY.md` when `major.minor` changed)
 - Fragments consumed (count + list of `changelog.d/` filenames deleted)
 - Reminder: "Review the `## [NEW]` section in `CHANGELOG.md` — the grouped bullets came directly from the fragments. Edit the prose if a fragment was under-specified. Run `/roslyn-mcp:publish-preflight` when ready to validate the full release."

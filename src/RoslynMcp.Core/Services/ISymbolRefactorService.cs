@@ -3,10 +3,9 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Item 7 (v1.18, <c>agent-symbol-refactor-unified-preview</c>): chains heterogeneous refactor
-/// operations (rename + multi-file edits + structural rewrites) into a single composite preview
-/// token. Operations run sequentially against an accumulating Solution snapshot so later ops
-/// see the text produced by earlier ops.
+/// Chains heterogeneous refactor operations (rename + multi-file edits + structural rewrites)
+/// into a single composite preview token. Operations run sequentially against an accumulating
+/// Solution snapshot so later ops see the text produced by earlier ops.
 /// </summary>
 public interface ISymbolRefactorService
 {

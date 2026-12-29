@@ -38,7 +38,7 @@ Inspect the intent and select **one** primitive as the entry point:
 
 | Intent shape | Primitive | Notes |
 |---|---|---|
-| Rename a symbol | `rename_preview` | Single-symbol rename; pass `symbolHandle` captured above; `prepare_rename` first if uncertain. |
+| Rename a symbol | `rename_preview` | Single-symbol rename; pass `symbolHandle` captured above; if the handle is uncertain, confirm with `symbol_info` or `enclosing_symbol`. |
 | Extract a method | `extract_method_preview` | Selection-based; pass start/end positions. |
 | Mechanical pattern rewrite | `restructure_preview` | Use `__name__` placeholders to capture sub-expressions. |
 | Magic-string centralization | `replace_string_literals_preview` | Position-aware (arg/initializer only). |

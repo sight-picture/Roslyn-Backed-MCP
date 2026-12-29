@@ -12,8 +12,8 @@ public sealed class SharedExpressionProbe
 {
     public string Load(string filePath)
     {
-        // Both methods contain the candidate expression used by ExtractSharedExpressionTests;
-        // locate it from the current syntax rather than hardcoded source positions.
+        // Shared expression used by ExtractSharedExpressionTests (hardcoded to this line):
+        // Uri.UnescapeDataString(filePath).Replace('/', Path.DirectorySeparatorChar)
         var normalized =
             System.Uri.UnescapeDataString(filePath).Replace('/', System.IO.Path.DirectorySeparatorChar);
         return normalized;

@@ -89,7 +89,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
         blockingDependencies.AddRange(await CollectMemberContractBlockersAsync(
             solution, semanticModel, typeSymbol, analysisNodes, ct).ConfigureAwait(false));
 
-        // BUG-005 (#2/#3): Refuse to generate code that the warnings prove will not compile.
+        // Refuse to generate code that the warnings prove will not compile.
         // The previous behavior emitted the warnings but still produced a preview that referenced
         // members staying on the source type, leading to broken builds when applied. Halting here
         // forces the caller to either include the missing members in the extraction or to redesign
@@ -1319,7 +1319,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
     /// <item><description>Zero instance constructors: a <c>public {SourceType}({NewType} p)</c>
     /// constructor is synthesized that assigns the field.</description></item>
     /// <item><description>Root constructors (no initializer, or <c>base(...)</c>): the parameter is
-    /// inserted before the first optional parameter (preserving the BUG-005 CS1737 fix per
+    /// inserted before the first optional parameter (preserving the CS1737 fix per
     /// constructor) and the assignment is appended; expression-bodied roots are rewritten to a block
     /// body so the assignment has somewhere to live.</description></item>
     /// <item><description><c>this(...)</c>-chained constructors: the parameter is added and forwarded
@@ -1393,7 +1393,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
             return typeDecl.WithMembers(typeDecl.Members.Insert(0, fieldDecl).Insert(1, synthesizedCtor));
         }
 
-        // BUG-005 (#1), preserved per constructor: insert the new required parameter BEFORE any
+        // Preserved per constructor: insert the new required parameter BEFORE any
         // optional or params parameters. Appending produced CS1737 ("required after optional") or
         // CS0231 ("params must be last"). This index is also the ordinal at which a chained
         // this(...) initializer must forward the new argument to its delegation target.

@@ -4,7 +4,7 @@ namespace RoslynMcp.Core.Models;
 /// Represents the direct and indirect impact of changing a target symbol.
 /// </summary>
 /// <remarks>
-/// FLAG-3D: The reference and declaration arrays are paginated server-side. Use
+/// The reference and declaration arrays are paginated server-side. Use
 /// <see cref="ImpactAnalysisPaging"/> on the request to control how many entries
 /// are returned per call. The <c>Total*</c> counters always reflect the unpaged
 /// totals so callers can detect when more data is available.

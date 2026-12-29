@@ -207,6 +207,27 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
         }
     }
 
+    [TestMethod]
+    [DataRow("test_discover", "limit", 1001)]
+    [DataRow("test_run", "failuresLimit", 1001)]
+    [DataRow("get_cohesion_metrics", "limit", -1)]
+    [DataRow("get_cohesion_metrics", "limit", 0)]
+    [DataRow("get_cohesion_metrics", "limit", 1001)]
+    [DataRow("suggest_refactorings", "limit", -1)]
+    [DataRow("suggest_refactorings", "limit", 0)]
+    [DataRow("suggest_refactorings", "limit", 1001)]
+    public async Task StableTools_KeepAcceptingPageSizesTheyNeverCapped(string tool, string parameter, int value)
+    {
+        await using var harness = await ProductionParityMcpHarness.CreateAsync("host-accepted-page-sizes", "2025-11-25");
+        var (workspaceId, _, _) = await LoadWireWorkspaceAsync(harness);
+        var args = new Dictionary<string, object?> { ["workspaceId"] = workspaceId, [parameter] = value };
+        if (tool == "test_run") args["filter"] = "FullyQualifiedName~NoSuchTest";
+
+        var result = await harness.Client.CallToolAsync(tool, args, cancellationToken: CancellationToken.None);
+
+        Assert.IsFalse(result.IsError == true, result.Content.OfType<TextContentBlock>().Single().Text);
+    }
+
     private static async Task<(string WorkspaceId, string FilePath, int LineCount)> LoadWireWorkspaceAsync(
         InMemoryMcpClientServerHarness harness)
     {
@@ -229,7 +250,7 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(parameter, ex.ParamName);
         var info = ToolErrorHandler.ClassifyError(ex, tool);
         Assert.AreEqual(parameter, info.ParamName);
-        Assert.AreEqual(ToolErrorHandler.ErrorCategories.InvalidArgument, info.Category);
+        Assert.AreEqual(ToolErrorHandler.ToolErrorCategory.InvalidArgument, info.Category);
         Assert.AreEqual(ex.PublicMessage, info.Message);
         StringAssert.Contains(info.Message, correction);
         Assert.IsFalse(info.Message.Contains(Sentinel, StringComparison.Ordinal));

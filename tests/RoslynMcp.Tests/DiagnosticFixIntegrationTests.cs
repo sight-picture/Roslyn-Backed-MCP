@@ -690,17 +690,4 @@ public class DiagnosticFixIntegrationTests : SharedWorkspaceTestBase
             Task.FromResult<IEnumerable<CodeActionOperation>>([]);
     }
 
-    private sealed class RecordingUnexpectedExceptionReporter(string correlationId)
-        : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            return PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId);
-        }
-    }
 }

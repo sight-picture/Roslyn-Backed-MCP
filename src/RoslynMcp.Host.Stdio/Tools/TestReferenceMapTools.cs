@@ -7,9 +7,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// Item 10: static reference-based test coverage map. Fast alternative to the runtime
-/// <c>test_coverage</c> tool for "is this symbol tested at all" questions. WS1 phase 1.6 —
-/// the single shim body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>
-/// instead of carrying the dispatch boilerplate inline.
+/// <c>test_coverage</c> tool for "is this symbol tested at all" questions.
 /// </summary>
 [McpServerToolType]
 public static class TestReferenceMapTools

@@ -47,8 +47,8 @@ public static class ServiceCollectionExtensions
                 concreteManager.AttachProviderGate(gate);
             return gate;
         });
-        // lru-eviction-gate-layer-execution: WorkspaceManager needs a back-reference to the gate
-        // so cap-pressure LRU eviction can run under the evicted workspace's per-workspace writer
+        // WorkspaceManager needs a back-reference to the gate so cap-pressure LRU eviction can
+        // run under the evicted workspace's per-workspace writer
         // lock. WorkspaceExecutionGate's constructor already takes IWorkspaceManager, so a direct
         // injection would be a DI cycle. A manager-first caller can resolve the gate through this
         // lazy; once created, the attached gate stays available to admitted manager work without

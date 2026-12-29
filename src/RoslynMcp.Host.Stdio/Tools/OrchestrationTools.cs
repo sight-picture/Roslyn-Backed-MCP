@@ -9,14 +9,12 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// MCP tool entry points for orchestration operations (migrate_package, split_class,
-/// extract_and_wire_interface, apply_composite). WS1 phase 1.6 — the pure
-/// dispatch shims delegate to <see cref="ToolDispatch"/>; the
-/// <c>PreviewExtractAndWireInterface</c> shim keeps its hand-written body because
-/// it wraps <see cref="ProgressHelper.Report"/> calls around the service call
-/// (non-dispatch bookkeeping). <c>ApplyCompositeCore</c> uses the phase-1.6
-/// delegate overload of <see cref="ToolDispatch.ApplyByTokenAsync{TDto}(IWorkspaceExecutionGate, Func{string, string?}, Func{string, IReadOnlyList{string}?}, string, Func{string, CancellationToken, Task{TDto}}, CancellationToken)"/>
-/// so it can reuse the shared dispatch body even though
-/// <c>ICompositePreviewStore</c> doesn't derive from <c>IPreviewStore</c>.
+/// extract_and_wire_interface, apply_composite).
+/// <c>PreviewExtractAndWireInterface</c> keeps a hand-written body because it wraps
+/// <see cref="ProgressHelper.Report"/> around the service call.
+/// <c>ApplyCompositeCore</c> uses the delegate overload of
+/// <see cref="ToolDispatch.ApplyByTokenAsync{TDto}(IWorkspaceExecutionGate, Func{string, string?}, Func{string, IReadOnlyList{string}?}, string, Func{string, CancellationToken, Task{TDto}}, CancellationToken)"/>
+/// because <c>ICompositePreviewStore</c> does not derive from <c>IPreviewStore</c>.
 /// </summary>
 [McpServerToolType]
 public static class OrchestrationTools

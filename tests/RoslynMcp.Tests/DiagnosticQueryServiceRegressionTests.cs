@@ -326,7 +326,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
             "cancelled-analyzer-probe",
             project.Solution,
             1);
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"diagnostic-probe-{count}");
         var service = new DiagnosticQueryService(
             workspaceManager,
             new AdhocCompilationCache(),
@@ -691,7 +691,7 @@ public sealed class DiagnosticQueryServiceRegressionTests
             project.Solution,
             1);
         var compilationCache = new AdhocCompilationCache();
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"diagnostic-probe-{count}");
         var service = new DiagnosticQueryService(
             workspaceManager,
             compilationCache,
@@ -919,24 +919,6 @@ public sealed class DiagnosticQueryServiceRegressionTests
                 var root = syntaxContext.Tree.GetRoot(syntaxContext.CancellationToken);
                 syntaxContext.ReportDiagnostic(Diagnostic.Create(Rule, root.GetLocation()));
             });
-        }
-    }
-
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails? LastDetails { get; private set; }
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            LastDetails = PublicExceptionDetailPolicy.ProjectUnexpected(
-                exception,
-                $"diagnostic-probe-{Reports.Count}");
-            return LastDetails;
         }
     }
 

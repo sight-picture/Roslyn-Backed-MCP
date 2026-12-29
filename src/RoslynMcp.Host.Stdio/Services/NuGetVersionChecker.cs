@@ -178,7 +178,7 @@ public sealed class NuGetVersionChecker : ILatestVersionProvider
     {
         lock (_lock)
         {
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             var cacheValid = _latestVersion is not null
                              && (now - _checkedAtUtc) < CacheDuration;
 
@@ -255,7 +255,7 @@ public sealed class NuGetVersionChecker : ILatestVersionProvider
                 lock (_lock)
                 {
                     _latestVersion = latest;
-                    _checkedAtUtc = DateTime.UtcNow;
+                    _checkedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
                     _lastCheckStatus = VersionCheckStatus.Succeeded;
                     _lastCheckedAtUtc = _checkedAtUtc;
                 }
@@ -286,7 +286,7 @@ public sealed class NuGetVersionChecker : ILatestVersionProvider
         lock (_lock)
         {
             _lastCheckStatus = status;
-            _lastCheckedAtUtc = DateTime.UtcNow;
+            _lastCheckedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         }
     }
 

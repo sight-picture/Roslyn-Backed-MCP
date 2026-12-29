@@ -108,20 +108,6 @@ internal sealed class PromptBindingStageAdapter
         Type parameterType) =>
         new(
             $"Invalid value for argument '{argumentName}' of prompt '{promptName}': " +
-            $"expected {GetExpectedJsonType(parameterType)}.",
+            $"expected {PromptParameterClassifier.DescribeExpectedJsonType(parameterType)}.",
             McpErrorCode.InvalidParams);
-
-    private static string GetExpectedJsonType(Type parameterType)
-    {
-        var effectiveType = Nullable.GetUnderlyingType(parameterType) ?? parameterType;
-        if (effectiveType == typeof(string) || effectiveType == typeof(char) || effectiveType.IsEnum)
-            return $"a JSON string ({effectiveType.Name})";
-        if (effectiveType == typeof(bool))
-            return "a JSON boolean (Boolean)";
-        if (effectiveType.IsPrimitive || effectiveType == typeof(decimal))
-            return $"a JSON number or numeric string ({effectiveType.Name})";
-        if (effectiveType.IsArray || typeof(System.Collections.IEnumerable).IsAssignableFrom(effectiveType))
-            return $"a JSON array ({effectiveType.Name})";
-        return $"a JSON object ({effectiveType.Name})";
-    }
 }

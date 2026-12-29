@@ -1,11 +1,5 @@
 [
   {
-    "Path": "src/RoslynMcp.Core/Services/AmbientGateMetrics.cs",
-    "Member": "M:RoslynMcp.Core.Services.GateMetricsBuilder.ExitGate",
-    "Fingerprint": "7C1C85E51F051B89125DA1AB65124853BBC203645EED2732DE258AE36BA7CBD5",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Host.Stdio/Catalog/ServerSurfaceCatalog.cs",
     "Member": "M:RoslynMcp.Host.Stdio.Catalog.ServerSurfaceCatalog.LoadPriorCatalogSnapshot",
     "Fingerprint": "C389200A4D3B826CC37A12C5B0A2385F443CF0534BF9734804556BC07BE6E071",
@@ -102,18 +96,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Host.Stdio/Configuration/ScriptingOptionsEnvironmentBinder.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Configuration.ScriptingOptionsEnvironmentBinder.Bind(System.Func{System.String,System.String})",
-    "Fingerprint": "DF767F74B8E55D532517FC0C7C629AF073E75EA81F6B22B51FECD82241DAEE3E",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Host.Stdio/Configuration/ScriptingOptionsEnvironmentBinder.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Configuration.ScriptingOptionsEnvironmentBinder.ReadInteger(System.Func{System.String,System.String},System.String,System.Int32,System.Int32,System.Int32)",
-    "Fingerprint": "11849043762173729A243689B81BFC258F486F87D9D4FD103C38DD8016EA4272",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Host.Stdio/Diagnostics/ServerObservability.cs",
     "Member": "M:RoslynMcp.Host.Stdio.Diagnostics.ServerObservabilityOptions.Parse(System.String)",
     "Fingerprint": "BEFACD3FFF5EE0BBFA48D34C4A6EBFC69BD61FC9F90C419ED3F800D1A6438901",
@@ -159,12 +141,6 @@
     "Path": "src/RoslynMcp.Host.Stdio/Program.cs",
     "Member": "M:Program.{Main}$(System.String[])",
     "Fingerprint": "C0442DB4346C1DB495AC9DCA38CE1BC93F224E03DA10A22A553DC91C566F545D",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Host.Stdio/Tools/ApplyWithVerifyTool.cs",
-    "Member": "M:RoslynMcp.Host.Stdio.Tools.ApplyWithVerifyTool.ApplyWithVerify(RoslynMcp.Core.Services.IWorkspaceExecutionGate,RoslynMcp.Roslyn.Services.IApplyUndoWorkflowService,RoslynMcp.Roslyn.Contracts.IPreviewStore,System.String,System.Boolean,System.Boolean,System.Threading.CancellationToken)",
-    "Fingerprint": "84D4F7DB5FD501B80231CCC354C3AA43881D03C6408C303947F71FAEF8CDF51E",
     "Count": 1
   },
   {
@@ -1401,12 +1377,6 @@
     "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceForkApplyService.RestoreForkAsync(System.String,System.Threading.CancellationToken)",
     "Fingerprint": "EFCAF37DF136646D71E7DB03485C009A69A37D277EBB801B9ADF019A479701D7",
-    "Count": 1
-  },
-  {
-    "Path": "src/RoslynMcp.Roslyn/Services/WorkspaceManager.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.WorkspaceManager.EnsureFreshForWritePreview(System.String)",
-    "Fingerprint": "E74D02711C33972106581F0E099EB8D9A78A2320C9A13B2925D5BDE543E110A6",
     "Count": 1
   },
   {

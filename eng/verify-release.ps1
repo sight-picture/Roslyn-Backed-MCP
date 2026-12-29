@@ -521,7 +521,7 @@ if (-not $TestShardOnly) {
         -Description 'Package family parity validation' `
         -ScriptPath (Join-Path $PSScriptRoot 'verify-package-family-parity.ps1')
 
-    # Version-string drift check across all seven version files.
+    # Version-string drift check across all seven version files plus SECURITY.md's supported line.
     # Runs before build so a drift-only mistake fails fast without waiting for compilation.
     Invoke-ChildScriptStep `
         -Description 'Version drift validation' `

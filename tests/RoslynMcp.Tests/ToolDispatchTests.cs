@@ -5,6 +5,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -406,19 +407,19 @@ public sealed class ToolDispatchTests
     }
 
     [TestMethod]
-    public async Task PreviewWithWorkspaceIdAsync_RunsUnderWriteGate_AndReturnsSerializedResult()
+    public async Task WriteByWorkspaceIdAsync_RunsUnderWriteGate_AndReturnsSerializedResult()
     {
         var gate = new RecordingDispatchGate();
         var expected = new FakeResultDto("preview-out", 7);
 
-        var result = await ToolDispatch.PreviewWithWorkspaceIdAsync<FakeResultDto>(
+        var result = await ToolDispatch.WriteByWorkspaceIdAsync<FakeResultDto>(
             gate,
             workspaceId: "ws-preview",
             serviceCall: _ => Task.FromResult(expected),
             ct: CancellationToken.None);
 
-        Assert.AreEqual(1, gate.WriteCallCount, "PreviewWithWorkspaceIdAsync must dispatch via RunWriteAsync");
-        Assert.AreEqual(0, gate.ReadCallCount, "PreviewWithWorkspaceIdAsync must NOT dispatch via RunReadAsync");
+        Assert.AreEqual(1, gate.WriteCallCount, "WriteByWorkspaceIdAsync must dispatch via RunWriteAsync");
+        Assert.AreEqual(0, gate.ReadCallCount, "WriteByWorkspaceIdAsync must NOT dispatch via RunReadAsync");
         Assert.AreEqual("ws-preview", gate.LastWriteWorkspaceId);
 
         using var doc = JsonDocument.Parse(result);
@@ -438,7 +439,7 @@ public sealed class ToolDispatchTests
             serviceCall: _ => Task.FromResult(expected),
             ct: CancellationToken.None);
 
-        // Gate verb must be Read — the key behavioral distinction from PreviewWithWorkspaceIdAsync.
+        // Gate verb must be Read — the key behavioral distinction from WriteByWorkspaceIdAsync.
         Assert.AreEqual(0, gate.WriteCallCount, "ReadByWorkspaceIdAsync must NOT dispatch via RunWriteAsync");
         Assert.AreEqual(1, gate.ReadCallCount, "ReadByWorkspaceIdAsync must dispatch via RunReadAsync");
         Assert.AreEqual("ws-read", gate.LastReadWorkspaceId);
@@ -612,7 +613,7 @@ public sealed class ToolDispatchTests
         StringAssert.Contains(ex.PublicMessage, "workspace_load");
         Assert.AreEqual("ws-present", ToolDispatch.RequireResolvedWorkspaceId("ws-present"));
         Assert.AreEqual(" ", ToolDispatch.RequireResolvedWorkspaceId(" "));
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "compile_check"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "compile_check"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", envelope.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(envelope.RootElement.GetProperty("message").GetString(), "workspace_load");

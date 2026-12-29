@@ -126,7 +126,6 @@ public sealed class FormatterBaselineContractTests
                 environment: null,
                 timeout: TimeSpan.FromSeconds(45),
                 description: "actual formatter incremental-capture worker probe");
-            Console.WriteLine(result.AllOutput);
             var pidPath = Path.Combine(root, "formatter.pid");
             Assert.IsTrue(File.Exists(pidPath), result.AllOutput);
             var ownedPid = int.Parse(File.ReadAllText(pidPath), System.Globalization.CultureInfo.InvariantCulture);
@@ -146,8 +145,6 @@ public sealed class FormatterBaselineContractTests
         {
             if (cleanupConfirmed)
                 TestFixtureFileSystem.DeleteDirectoryIfExists(root);
-            else
-                Console.WriteLine($"Formatter capture fixture retained after uncertain writer cleanup: {root}");
         }
     }
 

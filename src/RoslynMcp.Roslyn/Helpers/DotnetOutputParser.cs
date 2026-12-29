@@ -209,7 +209,7 @@ internal static partial class DotnetOutputParser
         // § *Known issues*. Classify as retryable so callers (or an outer retry loop)
         // can close the conflicting runner and try again without touching source.
         //
-        // Item 4: prefer EarlyKillReason when present — it proves the runner saw the pattern
+        // Prefer EarlyKillReason when present — it proves the runner saw the pattern
         // mid-stream and killed the process, so the retry summary reflects the shortened
         // timeline instead of the full 10×1s MSBuild loop.
         var earlyKilledForFileLock = execution.EarlyKillReason is { Length: > 0 } reason

@@ -5,7 +5,6 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
@@ -36,7 +35,7 @@ public sealed class TestRunnerPublicRefusalsTests : SharedWorkspaceTestBase
         var runner = new TestRunnerService(manager, executor, NullLogger<TestRunnerService>.Instance, TestDiscoveryService);
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             runner.PrepareTestRunAsync(Sentinel, noProjects ? null : Sentinel, null, CancellationToken.None));
-        var json = ToolErrorHandler.ClassifyAndFormat(exception, "test_run");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(exception, "test_run");
         using var envelope = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", envelope.RootElement.GetProperty("exceptionType").GetString());

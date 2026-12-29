@@ -22,7 +22,7 @@ internal static class OrchestrationMsBuildXml
             return itemGroup;
         }
 
-        // FORMAT-BUG-003 fix is implemented inside AppendRootChildWithFormatting: it splices the
+        // AppendRootChildWithFormatting splices the
         // new ItemGroup between existing elements with matching indent + line-ending trivia so
         // the serializer does not produce `<ItemGroup><PackageReference .../></ItemGroup>` on a
         // single line or glue `</Project>` onto the preceding element.
@@ -68,7 +68,7 @@ internal static class OrchestrationMsBuildXml
     /// <c>&lt;/Project&gt;</c> tag stays on the next line. project-mutation-preview-xml-formatting:
     /// pulled out of <c>GetOrCreateItemGroup</c> so other root-level inserts (e.g. a brand-new
     /// conditional <c>PropertyGroup</c> in <c>set_conditional_property_preview</c>) get the same
-    /// FORMAT-BUG-003-style splice instead of <c>document.Root?.Add(element)</c>, which produces
+    /// formatting-preserving splice instead of <c>document.Root?.Add(element)</c>, which produces
     /// <c>...&lt;/PreviousElement&gt;&lt;NewElement&gt;...&lt;/NewElement&gt;&lt;/Project&gt;</c> on a
     /// single line.
     /// </summary>
@@ -169,7 +169,7 @@ internal static class OrchestrationMsBuildXml
     /// Serializes an MSBuild XML document using an indenting <see cref="XmlWriter"/> so edits that
     /// insert new elements produce multi-line output matching the surrounding indentation. Replaces
     /// <c>XDocument.ToString(SaveOptions.DisableFormatting)</c> which strips formatting entirely and
-    /// was the proximate cause of FORMAT-BUG-003 (inline ItemGroup XML in <c>migrate_package_preview</c>).
+    /// was the proximate cause of inline ItemGroup XML in <c>migrate_package_preview</c>.
     /// </summary>
     internal static string FormatProjectXml(XDocument document, string originalContent)
     {
@@ -190,7 +190,7 @@ internal static class OrchestrationMsBuildXml
         // encoding in any emitted XML declaration. Writing to StringBuilder causes the writer to
         // emit `encoding="utf-16"` (StringBuilder's internal encoding), which then fails when the
         // resulting text is persisted as UTF-8 — the subsequent XmlReader throws
-        // "There is no Unicode byte order mark. Cannot switch to Unicode." FORMAT-BUG-003 only
+        // "There is no Unicode byte order mark. Cannot switch to Unicode." The ItemGroup path only
         // exposed the inline-ItemGroup half of this bug; the encoding mismatch is a second defect
         // that affects any csproj whose original content begins with an XML declaration.
         using var stream = new MemoryStream();

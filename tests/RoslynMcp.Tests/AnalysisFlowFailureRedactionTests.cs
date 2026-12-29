@@ -1,5 +1,6 @@
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -50,7 +51,7 @@ public sealed class AnalysisFlowFailureRedactionTests
         }
         StringAssert.Contains(message, "correlationId=", StringComparison.Ordinal);
         using var envelope = System.Text.Json.JsonDocument.Parse(
-            RoslynMcp.Host.Stdio.Tools.ToolErrorHandler.ClassifyAndFormat(failure, "flow_failure_probe"));
+            ToolExecutionTestHarness.ClassifyAndFormat(failure, "flow_failure_probe"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", envelope.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(message, envelope.RootElement.GetProperty("message").GetString());
@@ -101,23 +102,4 @@ public sealed class AnalysisFlowFailureRedactionTests
         Assert.IsEmpty(reporter.Reports);
     }
 
-    /// <summary>
-    /// Recording <see cref="IUnexpectedExceptionReporter"/> double: captures each report and
-    /// delegates the projection to the shared <see cref="PublicExceptionDetailPolicy"/>.
-    /// </summary>
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails? LastDetails { get; private set; }
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            LastDetails = PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId: null);
-            return LastDetails;
-        }
-    }
 }

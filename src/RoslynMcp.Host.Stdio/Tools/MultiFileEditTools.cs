@@ -114,8 +114,6 @@ public static class MultiFileEditTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "preview_multi_file_edit_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.MultiFileEdit,
             invokedRoute: "preview_multi_file_edit_apply");
 }

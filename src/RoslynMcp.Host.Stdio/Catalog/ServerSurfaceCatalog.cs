@@ -15,6 +15,17 @@ public static partial class ServerSurfaceCatalog
 {
     public const string CatalogVersion = "2026.04";
 
+    private const string ProductShape = "local-first";
+    private const string SupportPolicy =
+        "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.";
+    private static readonly string[] ProductBoundaries =
+    [
+        "The production target is the local stdio server running on a developer workstation.",
+        "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
+        "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
+        "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
+    ];
+
     private const string V231ReleaseVersion = "2.3.1";
     private const string V231SourceCommit = "e147875";
     private const string PriorCatalogSnapshotResourceName = "RoslynMcp.Host.Stdio.Catalog.Snapshots.catalog-v2.3.1.json";
@@ -32,11 +43,11 @@ public static partial class ServerSurfaceCatalog
     private static readonly Lazy<IReadOnlyList<SurfaceEntry>> s_allTools = new(
         static () => [.. WorkspaceTools!, .. SymbolTools!, .. AnalysisTools!, .. RefactoringTools!, .. EditingTools!, .. OrchestrationTools!]);
 
-    // solutiondiscoveryhelper-hotpath-perf: name-keyed index over the same Tools list, built once
-    // (Tools is a build-once immutable Lazy, never mutated), so hot-path eligibility checks in the
-    // ElicitationAllowlistPolicy.IsWorkspaceIdEligible is
-    // O(1) instead of an O(n) linear FirstOrDefault scan of the full catalog per read-only call.
-    // Built from Tools itself — never from the six partial arrays — to avoid drift.
+    // Name-keyed index over the same Tools list, built once (Tools is a build-once immutable
+    // Lazy, never mutated), so hot-path eligibility checks in
+    // ElicitationAllowlistPolicy.IsWorkspaceIdEligible are O(1) instead of an O(n)
+    // FirstOrDefault scan of the full catalog per read-only call. Built from Tools itself —
+    // never from the six partial arrays — to avoid drift.
     private static readonly Lazy<IReadOnlyDictionary<string, SurfaceEntry>> s_toolsByName = new(
         static () => Tools.ToDictionary(entry => entry.Name, StringComparer.Ordinal));
 
@@ -69,18 +80,14 @@ public static partial class ServerSurfaceCatalog
             ["remove_central_package_version_preview"] = "apply_project_mutation",
             ["scaffold_test_preview"] = "scaffold_test_apply",
             ["scaffold_type_preview"] = "scaffold_type_apply",
-            // preview-token-route-binding-editing-substrate: gate-forced companions for the
-            // PreviewKind.MultiFileEdit / PreviewKind.FixAll members added in the same change.
+            // Gate-forced companions for PreviewKind.MultiFileEdit / PreviewKind.FixAll.
             // ToolDispatch.ApplyRouteFor derives its apply-route half from this dictionary, and
             // the exhaustiveness pin requires every concrete PreviewKind to resolve through it.
             ["preview_multi_file_edit"] = "preview_multi_file_edit_apply",
             ["fix_all_preview"] = "fix_all_apply",
-            // preview-token-route-binding-extraction-family: this pairing was MISSING while its
-            // three extraction/move siblings (extract_method, extract_type, move_type_to_file)
-            // were present, so TryGetCompatibleApplyRoute reported no pairing for a route that
-            // has one — letting tier selection surface extract_interface_preview in a tier that
-            // excludes extract_interface_apply. Also a gate-forced companion for the
-            // PreviewKind.ExtractInterface member added in the same change.
+            // Pair extract_interface_preview with extract_interface_apply so
+            // TryGetCompatibleApplyRoute reports the route and tier selection cannot surface the
+            // preview without the apply. Also a gate-forced companion for PreviewKind.ExtractInterface.
             ["extract_interface_preview"] = "extract_interface_apply",
         };
 
@@ -158,15 +165,9 @@ public static partial class ServerSurfaceCatalog
     {
         return new ServerCatalogDto(
             CatalogVersion,
-            ProductShape: "local-first",
-            SupportPolicy: "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.",
-            ProductBoundaries:
-            [
-                "The production target is the local stdio server running on a developer workstation.",
-                "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
-                "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
-                "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
-            ],
+            ProductShape,
+            SupportPolicy,
+            ProductBoundaries,
             Tools,
             Resources,
             Prompts,
@@ -208,15 +209,9 @@ public static partial class ServerSurfaceCatalog
 
         return new ServerCatalogSummaryDto(
             CatalogVersion,
-            ProductShape: "local-first",
-            SupportPolicy: "Stable entries are covered by release documentation and compatibility expectations for the local stdio host. Experimental entries may evolve faster and can change with less notice before a remote host exists.",
-            ProductBoundaries:
-            [
-                "The production target is the local stdio server running on a developer workstation.",
-                "Workspace state comes from MSBuildWorkspace and on-disk files, not unsaved editor buffers.",
-                "Future HTTP/SSE hosting is intentionally a separate operational tier and not part of the current stable contract.",
-                "Write-capable tools require an already loaded workspace and are intentionally bounded by preview/apply or explicit edit requests."
-            ],
+            ProductShape,
+            SupportPolicy,
+            ProductBoundaries,
             ToolCount: selectedTools.Count,
             ToolsResourceTemplate: toolsResourceTemplate,
             Resources: selectedResources,

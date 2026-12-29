@@ -116,7 +116,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
         _exceptionReporter = exceptionReporter;
         _rootLoader = rootLoader;
         _workspace.WorkspaceClosed += workspaceId => _scanCache.TryRemove(workspaceId, out _);
-        // Item #7: also drop scan cache on reload so DI registrations reflect the new solution.
+        // Also drop scan cache on reload so DI registrations reflect the new solution.
         _workspace.WorkspaceReloaded += workspaceId => _scanCache.TryRemove(workspaceId, out _);
     }
 
@@ -436,7 +436,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
         }
         else if (instance is not null && serviceType != "unknown")
         {
-            // FLAG-11B: the implementation is whatever runtime object the caller passes; report
+            // The implementation is whatever runtime object the caller passes; report
             // its compile-time type, or "instance" rather than mirroring the service type.
             implType = ResolveInstanceArgumentType(ArgumentExpression(instance), semanticModel, ct) ?? "instance";
         }
@@ -546,7 +546,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
     };
 
     /// <summary>
-    /// FLAG-11A: Resolve the inner type of a <c>typeof(X)</c> expression. Handles bound and
+    /// Resolve the inner type of a <c>typeof(X)</c> expression. Handles bound and
     /// unbound generic types (e.g., <c>typeof(ILogger&lt;&gt;)</c>).
     /// </summary>
     private static string ResolveTypeOfArgument(TypeOfExpressionSyntax typeOf, SemanticModel semanticModel, CancellationToken ct)
@@ -571,7 +571,7 @@ public sealed class DiRegistrationService : IDiRegistrationService
     }
 
     /// <summary>
-    /// FLAG-11B: For a one-generic AddSingleton/AddScoped/AddTransient overload that takes a
+    /// For a one-generic AddSingleton/AddScoped/AddTransient overload that takes a
     /// pre-constructed instance, resolve the compile-time type of the argument expression so
     /// the implementation column is meaningful instead of being a copy of the service type.
     /// </summary>

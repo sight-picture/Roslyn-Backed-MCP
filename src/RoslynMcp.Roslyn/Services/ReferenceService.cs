@@ -57,7 +57,7 @@ public sealed class ReferenceService : IReferenceService, IPreResolvedReferenceS
         return SortReferenceLocations(dtos);
     }
 
-    // FLAG-8b-A + bulk-reference-truncation-and-source-text-end-line: stable sort by
+    // Stable sort by
     // (FilePath, StartLine, StartColumn) shared by FindReferencesAsync and FindReferencesBulkAsync
     // so parallel callers and capped bulk results match find_references(offset=0, limit=N).
     private static List<LocationDto> SortReferenceLocations(IEnumerable<LocationDto> dtos) =>

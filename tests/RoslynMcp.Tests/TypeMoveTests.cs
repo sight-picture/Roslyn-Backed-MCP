@@ -394,7 +394,7 @@ public sealed class TypeMoveTests : IsolatedWorkspaceTestBase
     {
         Assert.AreEqual(expectedMessage, exception.Message);
         using var envelope = JsonDocument.Parse(
-            ToolErrorHandler.ClassifyAndFormat(exception, "move_type_to_file_preview"));
+            ToolExecutionTestHarness.ClassifyAndFormat(exception, "move_type_to_file_preview"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual(expectedMessage, envelope.RootElement.GetProperty("message").GetString());
     }

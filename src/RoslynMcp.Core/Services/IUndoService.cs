@@ -42,7 +42,7 @@ public interface IUndoService
     /// mutation. When populated, <see cref="RevertAsync"/> uses this authoritative list to
     /// restore disk content directly — bypassing the fragile "did the Roslyn <c>Solution</c>
     /// diff detect a change?" path that fails when <c>MSBuildWorkspace.TryApplyChanges</c>
-    /// silently no-ops (FLAG-9A). Direct-file callers such as <c>EditService</c> and
+    /// silently no-ops. Direct-file callers such as <c>EditService</c> and
     /// <c>EditorConfigService</c> should always populate this.
     /// </param>
     /// <returns>
@@ -171,7 +171,7 @@ public sealed record UndoEntry(
 /// <summary>
 /// An explicit pre-apply file snapshot passed to <see cref="IUndoService.CaptureBeforeApply"/>
 /// by direct-file callers. Used by <see cref="IUndoService.RevertAsync"/> to restore disk
-/// content even when the workspace <c>Solution</c> diff is empty (FLAG-9A).
+/// content even when the workspace <c>Solution</c> diff is empty.
 /// </summary>
 /// <param name="FilePath">The absolute path of the file about to be modified.</param>
 /// <param name="OriginalText">The full pre-mutation text of the file (null if it didn't exist yet).</param>

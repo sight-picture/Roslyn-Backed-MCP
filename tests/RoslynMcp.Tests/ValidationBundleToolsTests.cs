@@ -3,6 +3,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -27,7 +28,7 @@ public sealed class ValidationBundleToolsTests
         // reason the exception escapes (e.g. a downstream Path.GetFullPath throw on malformed
         // output), the tool body must let it reach the host filter. Filter-level tests pin the
         // resulting structured envelope.
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var service = new ThrowingValidationService(new FileNotFoundException("git: No such file or directory"));
 
         var exception = await Assert.ThrowsExactlyAsync<FileNotFoundException>(
@@ -47,7 +48,7 @@ public sealed class ValidationBundleToolsTests
     {
         // Simulates the "solution outside a git repo" failure mode where the workspace
         // status has no LoadedPath and ResolveSolutionDirectory throws InvalidOperationException.
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var service = new ThrowingValidationService(
             new InvalidOperationException("Workspace 'ws-1' is not loaded."));
 
@@ -68,7 +69,7 @@ public sealed class ValidationBundleToolsTests
     {
         // The direct tool body must pass through successful DTO JSON without treating it as
         // an error. Host-level metadata injection is covered by the structured filter tests.
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var dto = new WorkspaceValidationDto(
             OverallStatus: "clean",
             ChangedFilePaths: Array.Empty<string>(),
@@ -112,7 +113,7 @@ public sealed class ValidationBundleToolsTests
         // tool body unwrapped so the SDK can emit the JSON-RPC cancellation envelope. Wrapping
         // it into an error envelope would lose that contract and make the client think the
         // tool itself failed.
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var service = new ThrowingValidationService(new OperationCanceledException("caller cancelled"));
 
         using var scope = AmbientGateMetrics.BeginRequest();
@@ -412,30 +413,6 @@ public sealed class ValidationBundleToolsTests
 
     private static void TryDeleteTree(string path)
         => TestFixtureFileSystem.DeleteDirectoryIfExists(path);
-
-    /// <summary>
-    /// Trivial gate stub that runs the action synchronously without contention. Keeps the
-    /// tests focused on the tool-level envelope-wrapping contract, not the gate's own
-    /// serialization behavior (that's covered by <see cref="ToolDispatchTests"/>).
-    /// </summary>
-    private sealed class PassThroughGate : IWorkspaceExecutionGate
-    {
-        public Task<T> RunReadAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => action(ct);
-
-        public Task<T> RunWriteAsync<T>(
-            string workspaceId,
-            Func<CancellationToken, Task<T>> action,
-            CancellationToken ct,
-            bool applyStalenessPolicy = true)
-            => action(ct);
-
-        public Task<T> RunLoadGateAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => throw new NotSupportedException();
-
-        public void RemoveGate(string workspaceId)
-            => throw new NotSupportedException();
-    }
 
     /// <summary>
     /// Stand-in for <see cref="IWorkspaceValidationService"/> that throws the supplied

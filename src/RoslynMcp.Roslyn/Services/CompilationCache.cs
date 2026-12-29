@@ -249,7 +249,7 @@ public sealed class CompilationCache : ICompilationCache, IDisposable
 
         // unresolved-analyzer-reference-crash: WorkspaceManager.StripUnresolvedAnalyzerReferences
         // removes UnresolvedAnalyzerReference entries at load time, so this site no longer needs
-        // its own filter. The Where clause was previously the FLAG-A workaround.
+        // its own filter. The Where clause was previously a per-site analyzer-reference filter.
         var analyzers = project.AnalyzerReferences
             .SelectMany(reference => reference.GetAnalyzers(project.Language))
             .ToImmutableArray();

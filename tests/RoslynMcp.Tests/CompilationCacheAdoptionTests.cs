@@ -38,21 +38,6 @@ namespace RoslynMcp.Tests;
 /// at zero. The second assertion confirms the cache hands back the reference-equal warm
 /// compilation across successive read calls at an unchanged workspace version.
 /// </para>
-/// <para>
-/// Raw-call inventory re-established 2026-08-22: 17 production
-/// <c>project.GetCompilationAsync</c> sites remain. Live-solution candidates are
-/// <c>CodeActionService</c> (1), <c>BatchTestScaffolder</c> (3),
-/// <c>CompileCheckService</c> (1), <c>NamespaceRelocationService</c> (1),
-/// <c>ParameterObjectService</c> (2), <c>RefactoringService</c> (2),
-/// <c>SingleTestScaffolder</c> (3), <c>TypeScaffolder</c> (1), and
-/// <c>WorkspaceWarmService</c> (1). The <c>SymbolResolver</c> fallback (1) is intentionally
-/// conditional: live callers with an opted-in cache take the cache branch; forked, stale, or
-/// unwired callers remain raw. Confirmed forked-solution exclusions are
-/// <c>InterfaceExtractionService.ReplaceConcreteUsagesAsync</c> (1) and
-/// <c>TypeMoveService.RemoveUnusedUsingsAsync</c> (1). The older inventory's claimed forked
-/// <c>RefactoringService</c> exclusion no longer resolves at current HEAD; both current raw sites
-/// operate on the live workspace solution and are future adoption candidates.
-/// </para>
 /// </summary>
 [TestClass]
 public sealed class CompilationCacheAdoptionTests : IsolatedWorkspaceTestBase

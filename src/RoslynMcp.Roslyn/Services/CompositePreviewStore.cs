@@ -14,7 +14,7 @@ public sealed class CompositePreviewStore : BoundedStore<CompositePreviewStore.E
     }
 
     /// <summary>
-    /// Item 6 (v1.18): construct with disk persistence. Activated by the host when
+    /// Construct with disk persistence. Activated by the host when
     /// <see cref="PreviewStoreOptions.PersistDirectory"/> is set so cross-process clients can
     /// redeem tokens. The resolver is required: a persisted record is bound to a solution path
     /// (ADR 0032), and only the resolver can map it onto a session of the redeeming host.

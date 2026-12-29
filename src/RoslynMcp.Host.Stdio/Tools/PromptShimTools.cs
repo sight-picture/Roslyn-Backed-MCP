@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Services;
@@ -13,7 +14,7 @@ using RoslynMcp.Host.Stdio.Prompts;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// Item 4 (v1.18, <c>prompt-tools-exposable-to-agents</c>): generic dispatcher that exposes
+/// Generic dispatcher that exposes
 /// every <see cref="McpServerPromptAttribute"/>-registered prompt as a <c>call_mcp_tool</c>-invocable
 /// tool. Some MCP clients (Cursor, Claude Code in some configurations) cannot invoke prompts via
 /// the dedicated <c>prompts/get</c> channel — this shim exposes the same content via the regular
@@ -213,61 +214,29 @@ public static class PromptShimTools
     {
         try
         {
-            return JsonSerializer.Deserialize(element.GetRawText(), p.ParameterType);
+            // Match prompts/get: the SDK prompt binder uses McpJsonUtilities.DefaultOptions,
+            // which reads numbers from numeric strings.
+            return JsonSerializer.Deserialize(
+                element.GetRawText(),
+                p.ParameterType,
+                McpJsonUtilities.DefaultOptions);
         }
         catch (JsonException ex)
         {
             throw PublicArgumentException.FromPromptParameterBindingFailure(
                 $"parametersJson property '{p.Name}' must be compatible with " +
-                $"{GetExpectedJsonType(p.ParameterType)}. " +
-                $"Example: {{\"{p.Name}\":{GetExpectedJsonValue(p.ParameterType)}}}.",
+                $"{PromptParameterClassifier.DescribeExpectedJsonType(p.ParameterType)}. " +
+                $"Example: {{\"{p.Name}\":{PromptParameterClassifier.GetExpectedJsonValue(p.ParameterType)}}}.",
                 ex);
         }
     }
 
-    private static string GetExpectedJsonType(Type parameterType)
-    {
-        var effectiveType = Nullable.GetUnderlyingType(parameterType) ?? parameterType;
-        if (effectiveType == typeof(string) || effectiveType == typeof(char) || effectiveType.IsEnum)
-            return $"a JSON string ({effectiveType.Name})";
-        if (effectiveType == typeof(bool))
-            return "a JSON boolean (Boolean)";
-        if (effectiveType.IsPrimitive || effectiveType == typeof(decimal))
-            return $"a JSON number ({effectiveType.Name})";
-        if (effectiveType.IsArray || typeof(System.Collections.IEnumerable).IsAssignableFrom(effectiveType))
-            return $"a JSON array ({effectiveType.Name})";
-        return $"a JSON object ({effectiveType.Name})";
-    }
-
-    private static string GetExpectedJsonValue(Type parameterType)
-    {
-        var effectiveType = Nullable.GetUnderlyingType(parameterType) ?? parameterType;
-        if (effectiveType == typeof(string) || effectiveType == typeof(char) || effectiveType.IsEnum)
-            return "\"value\"";
-        if (effectiveType == typeof(bool))
-            return "true";
-        if (effectiveType.IsPrimitive || effectiveType == typeof(decimal))
-            return "1";
-        if (effectiveType.IsArray || typeof(System.Collections.IEnumerable).IsAssignableFrom(effectiveType))
-            return "[]";
-        return "{}";
-    }
-
     private static async Task<IEnumerable<PromptMessage>> UnwrapPromptResultAsync(object? result)
     {
-        if (result is null) return Array.Empty<PromptMessage>();
-
-        if (result is Task task)
-        {
-            await task.ConfigureAwait(false);
-            // Pull Result via reflection to support Task<IEnumerable<PromptMessage>>.
-            var resultProp = task.GetType().GetProperty("Result");
-            var inner = resultProp?.GetValue(task);
-            if (inner is IEnumerable<PromptMessage> messages) return messages;
-            return Array.Empty<PromptMessage>();
-        }
-
-        if (result is IEnumerable<PromptMessage> direct) return direct;
+        if (result is Task<IEnumerable<PromptMessage>> task)
+            return await task.ConfigureAwait(false);
+        if (result is IEnumerable<PromptMessage> messages)
+            return messages;
         return Array.Empty<PromptMessage>();
     }
 

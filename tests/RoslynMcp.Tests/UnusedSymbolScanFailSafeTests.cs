@@ -311,7 +311,7 @@ public sealed class UnusedSymbolScanFailSafeTests
             }
             """;
 
-        var exceptionReporter = new RecordingUnexpectedExceptionReporter();
+        var exceptionReporter = new RecordingUnexpectedExceptionReporter(count => $"unused-scan-test-{count}");
         var (analyzer, _, _) = BuildAnalyzerWithSource(
             source,
             referenceFinder: (symbol, solution, ct) => symbol.Name == "Bar"
@@ -416,19 +416,4 @@ public sealed class UnusedSymbolScanFailSafeTests
         return (harness.Analyzer, harness.WorkspaceManager, new PreviewStore());
     }
 
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public int ReportCount { get; private set; }
-
-        public List<UnexpectedExceptionCategory> Categories { get; } = [];
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            ReportCount++;
-            Categories.Add(category);
-            return PublicExceptionDetailPolicy.ProjectUnexpected(exception, $"unused-scan-test-{ReportCount}");
-        }
-    }
 }

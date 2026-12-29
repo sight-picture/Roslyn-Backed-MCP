@@ -60,7 +60,7 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
                 affectedDeclarations.Add(d);
         }
 
-        // FLAG-3D: Stable sort + paginate references and declarations server-side. The full
+        // Stable sort + paginate references and declarations server-side. The full
         // counts are kept on the DTO so callers can detect when more pages are available.
         var orderedRefs = directRefs
             .OrderBy(r => r.FilePath ?? string.Empty, StringComparer.Ordinal)
@@ -104,16 +104,9 @@ public sealed class MutationAnalysisService : IMutationAnalysisService
             ReferencesLimit: refLimit);
     }
 
-    public async Task<IReadOnlyList<PropertyWriteDto>> FindPropertyWritesAsync(string workspaceId, SymbolLocator locator, CancellationToken ct)
-    {
-        var (writes, _) = await FindPropertyWritesWithMetadataAsync(workspaceId, locator, ct).ConfigureAwait(false);
-        return writes;
-    }
-
     /// <summary>
-    /// FLAG-3C: Same as <see cref="FindPropertyWritesAsync"/> but returns a tuple including
-    /// the resolved symbol kind so the tool layer can disambiguate "zero writes to property"
-    /// from "position resolved to a non-property symbol".
+    /// Returns property writes plus the resolved symbol kind so the tool layer can disambiguate
+    /// "zero writes to property" from "position resolved to a non-property symbol".
     /// </summary>
     public async Task<(IReadOnlyList<PropertyWriteDto> Writes, string? ResolvedSymbolKind)> FindPropertyWritesWithMetadataAsync(
         string workspaceId, SymbolLocator locator, CancellationToken ct)

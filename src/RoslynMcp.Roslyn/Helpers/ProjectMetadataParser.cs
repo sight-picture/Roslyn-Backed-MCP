@@ -478,7 +478,7 @@ internal static class ProjectMetadataParser
     /// inject an explicit <c>&lt;Compile Include="…"/&gt;</c> for an added document —
     /// the default glob picks up the file automatically on the next workspace load, and
     /// an explicit include produces the <c>Duplicate 'Compile' items were included</c>
-    /// MSBuild error reported in the firewall-analyzer audit §9.6 (BUG-COMPILE-INCLUDE)
+    /// MSBuild error reported in the firewall-analyzer audit §9.6
     /// and IT-Chat-Bot audit §9.1.
     /// </remarks>
     public static bool IsSdkStyleWithDefaultCompileItems(string? projectFilePath, ILogger? logger = null)

@@ -102,7 +102,7 @@ A release is production-ready when all of the following are true:
 
 ## Where To Bump The Version String
 
-The repo has **seven** files that hold a literal version string. All seven must move together on every release. The drift check is automated (see *Pre-merge verification command* below); every bump PR must touch all seven or `verify-version-drift.ps1` will fail.
+The repo has **seven** files that hold a literal `X.Y.Z` version string, plus `SECURITY.md`'s supported-versions Yes row (`X.Y.x`). All seven exact-pin files must move together on every release. `SECURITY.md` retargets only when `major.minor` changes (patch bumps leave it in place). The drift check is automated (see *Pre-merge verification command* below); every bump PR must keep the seven pins and the `SECURITY.md` Yes row in agreement or `verify-version-drift.ps1` will fail.
 
 | # | File | Field | Consumer | Notes |
 |---|------|-------|----------|-------|
@@ -113,6 +113,7 @@ The repo has **seven** files that hold a literal version string. All seven must 
 | 5 | `.claude-plugin/mcp.json` | `args[]` package token | Claude Code plugin launcher | Pins `dnx` to `Darylmcd.RoslynMcp@X.Y.Z`, keeping the plugin runtime aligned with its manifests. |
 | 6 | `.claude-plugin/server.json` | Top-level `"version"` AND `packages[0].version` | MCP Registry manifest | The `io.github.sight-picture/roslyn-mcp` registry entry. Both fields must move together — the top-level `version` is the manifest version; `packages[0].version` is the published NuGet package version. The drift check enforces both. |
 | 7 | `CHANGELOG.md` | `## [X.Y.Z] - YYYY-MM-DD` header | Release notes anchor | The new section header for the release line. Must be added (not edited) — historical entries stay in place. |
+| 8 | `SECURITY.md` | Supported Versions Yes row `{major}.{minor}.x` | GitHub security policy | Derived from `Directory.Build.props`, not a second exact pin. Patch bumps leave this row unchanged; minor and major bumps must retarget it (and the `< X.Y` unsupported row). The drift check enforces the Yes row. C2 allows this file as an optional extra, not as one of the seven required exact-pin files. |
 
 Locations that are **not** manual bumps (do not edit them):
 
@@ -126,22 +127,23 @@ Locations that are **not** manual bumps (do not edit them):
 Run this from the repo root before merging a version-bump PR:
 
 ```bash
-grep -n -H -E '"version"|<Version>|^## \[[0-9]' \
+grep -n -H -E '"version"|<Version>|^## \[[0-9]|\| [0-9]+\.[0-9]+\.x' \
     Directory.Build.props \
     .claude-plugin/plugin.json \
     .claude-plugin/marketplace.json \
     .claude-plugin/mcp.json \
     .claude-plugin/server.json \
     manifest.json \
-    CHANGELOG.md
+    CHANGELOG.md \
+    SECURITY.md
 ```
 
 The grep is intentionally inclusive. When eyeballing the output:
 
-- **Must agree on the new version:** `Directory.Build.props:<line>`, `.claude-plugin/plugin.json:3`, `.claude-plugin/marketplace.json` plugin entry (the `plugins[].version` line, **not** line 9), `.claude-plugin/mcp.json` package pin, `.claude-plugin/server.json` (both the top-level `version` AND `packages[0].version`), `manifest.json:4`, and the **top** `CHANGELOG.md` `## [X.Y.Z]` header.
+- **Must agree on the new version:** `Directory.Build.props:<line>`, `.claude-plugin/plugin.json:3`, `.claude-plugin/marketplace.json` plugin entry (the `plugins[].version` line, **not** line 9), `.claude-plugin/mcp.json` package pin, `.claude-plugin/server.json` (both the top-level `version` AND `packages[0].version`), `manifest.json:4`, the **top** `CHANGELOG.md` `## [X.Y.Z]` header, and `SECURITY.md`'s Supported Versions Yes row (`{major}.{minor}.x`).
 - **Ignore:** `.claude-plugin/marketplace.json:9` is the marketplace catalog's own `metadata.version` schema version (`1.0.0`) — it does not track the plugin version. Older `## [X.Y.Z]` headers further down `CHANGELOG.md` are historical entries, not drift.
 
-This drift check is automated: `eng/verify-version-drift.ps1` runs at the top of `eng/verify-release.ps1` and exits non-zero if any of the seven files disagree. The manual grep is still useful for quick eyeballing but is no longer the only gate.
+This drift check is automated: `eng/verify-version-drift.ps1` runs at the top of `eng/verify-release.ps1` and exits non-zero if any of the seven exact-pin files disagree or `SECURITY.md`'s Yes row is not `{major}.{minor}.x`. The manual grep is still useful for quick eyeballing but is no longer the only gate.
 
 ## Release Lag Guard
 
@@ -154,8 +156,8 @@ This drift check is automated: `eng/verify-version-drift.ps1` runs at the top of
 3. Review dependency audit output from CI.
 4. Confirm `server_info` and `server_catalog` reflect the intended support tiers; for supported prior release pairs, use `roslyn://server/catalog-diff/{fromVersion}/{toVersion}` as a machine-readable review aid.
 5. For material surface, preview/apply-behavior, or tiering changes, review the latest `*_mcp-server-surface-test.md` run in the repository-root `audit-reports/` directory.
-6. **Run the version-string drift check** from [Where To Bump The Version String](#where-to-bump-the-version-string). All seven files must agree.
-7. Publish. Bump the version in the seven files (the maintainer `release-cut` flow wraps this), merge to `main`, then push the tag `vX.Y.Z`. The tag triggers the `publish-nuget` workflow, which verifies the tag matches the canonical version, runs `verify-release.ps1`, packs `Darylmcd.RoslynMcp`, pushes it to nuget.org through GitHub OIDC trusted publishing, and then publishes `.claude-plugin/server.json` to the MCP Registry. The expected outcome is a new package version on nuget.org and a matching registry entry. Run the workflow manually with `dry_run` to validate and pack without pushing, or with `publish_registry` to recover a registry publish. `eng/publish-nuget.ps1` is the local fallback; it needs `NUGET_API_KEY` and supports `-NoPush`. Afterwards refresh both local install layers per [reinstall.md](reinstall.md).
+6. **Run the version-string drift check** from [Where To Bump The Version String](#where-to-bump-the-version-string). All seven exact-pin files must agree, and `SECURITY.md` must list `{major}.{minor}.x`.
+7. Publish. Bump the version in the seven files (and retarget `SECURITY.md` when `major.minor` changes; the maintainer `release-cut` flow wraps this), merge to `main`, then push the tag `vX.Y.Z`. The tag triggers the `publish-nuget` workflow, which verifies the tag matches the canonical version, runs `verify-release.ps1`, packs `Darylmcd.RoslynMcp`, pushes it to nuget.org through GitHub OIDC trusted publishing, and then publishes `.claude-plugin/server.json` to the MCP Registry. The expected outcome is a new package version on nuget.org and a matching registry entry. Run the workflow manually with `dry_run` to validate and pack without pushing, or with `publish_registry` to recover a registry publish. `eng/publish-nuget.ps1` is the local fallback; it needs `NUGET_API_KEY` and supports `-NoPush`. Afterwards refresh both local install layers per [reinstall.md](reinstall.md).
 8. Confirm docs remain synchronized (`README.md`, `AGENTS.md`, and `docs/product-contract.md`) for any surface or tiering change.
 
 ## Agent Session Release Gate

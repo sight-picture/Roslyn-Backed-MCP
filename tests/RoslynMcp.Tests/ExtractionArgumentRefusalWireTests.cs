@@ -351,8 +351,6 @@ public sealed class ExtractionArgumentRefusalWireTests : IsolatedWorkspaceTestBa
         var applied = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test-contextual-await", CancellationToken.None);
         Assert.IsTrue(applied.Success);
         var compile = await CompileCheckService.CheckAsync(id, new RoslynMcp.Core.Models.CompileCheckOptions(), CancellationToken.None);
-        Console.WriteLine("AWAIT-NAME-PROBE:" + shared + ":compile=" + compile.Success
-            + ":" + string.Join("; ", compile.Diagnostics?.Select(d => d.Id + ":" + d.Message) ?? []));
         Assert.IsTrue(compile.Success);
         var output = await File.ReadAllTextAsync(path);
         StringAssert.Contains(output, "@await(");

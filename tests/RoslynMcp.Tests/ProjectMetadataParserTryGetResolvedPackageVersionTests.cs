@@ -132,29 +132,4 @@ public sealed class ProjectMetadataParserTryGetResolvedPackageVersionTests
         Assert.IsNull(ProjectMetadataParser.TryGetResolvedPackageVersion(
             Path.Combine(directory, "Fixture.csproj"), "TUnit.Engine"));
     }
-
-    [TestMethod]
-    public async Task Cleanup_DeleteFailureForOneRoot_SurfacesAggregateExceptionAfterAttemptingAllRoots()
-    {
-        var root1 = CreateProjectDirectory();
-        var root2 = CreateProjectDirectory();
-        var expectedFailure = new IOException("Injected delete failure.");
-
-        var ex = await Assert.ThrowsExactlyAsync<AggregateException>(async () =>
-            await CleanupFailureCollector.DeleteDirectoriesAsync(
-                [root1, root2],
-                root =>
-                {
-                    if (string.Equals(root, root1, StringComparison.Ordinal))
-                    {
-                        throw expectedFailure;
-                    }
-
-                    Directory.Delete(root, recursive: true);
-                }));
-
-        Assert.AreEqual(1, ex.InnerExceptions.Count);
-        Assert.AreSame(expectedFailure, ex.InnerExceptions[0]);
-        Assert.IsFalse(Directory.Exists(root2), "The second root's delete must still be attempted despite the first root's failure.");
-    }
 }

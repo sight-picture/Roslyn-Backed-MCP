@@ -8,10 +8,8 @@ using ModelContextProtocol.Server;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// Item 6 + Item 7: structural search/replace and string-literal-to-constant extraction tools.
-/// Both live here because they share the preview/apply pattern and scope filters. WS1 phase
-/// 1.6 — each shim body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>
-/// instead of carrying the dispatch boilerplate inline.
+/// Structural search/replace and string-literal-to-constant extraction tools.
+/// Both live here because they share the preview/apply pattern and scope filters.
 /// </summary>
 [McpServerToolType]
 public static class RestructureTools

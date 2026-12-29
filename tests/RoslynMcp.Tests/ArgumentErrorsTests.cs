@@ -1,6 +1,6 @@
 using System.Text.Json;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -24,7 +24,7 @@ public sealed class ArgumentErrorsTests
         foreach (var wrapped in new Exception[] { exception,
             new System.Reflection.TargetInvocationException(exception) })
         {
-            var json = ToolErrorHandler.ClassifyAndFormat(wrapped, "get_prompt_text");
+            var json = ToolExecutionTestHarness.ClassifyAndFormat(wrapped, "get_prompt_text");
             using var document = JsonDocument.Parse(json);
             Assert.AreEqual(wrapped is System.Reflection.TargetInvocationException
                 ? nameof(System.Reflection.TargetInvocationException) : identity,
@@ -83,7 +83,7 @@ public sealed class ArgumentErrorsTests
         const string secretDetail = "C:\\secret\\server\\path\\caller-free-text.txt rejected";
         var ex = ArgumentErrors.Redacted("widgetName", secretDetail);
 
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "some_tool");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "some_tool");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
