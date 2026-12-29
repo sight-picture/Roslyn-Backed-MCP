@@ -1,5 +1,8 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
@@ -174,12 +177,182 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         "public sealed class ConditionalCtorService\n{\n#if DEBUG\n" +
         "    public ConditionalCtorService(string name) { _name = name; }\n#endif\n    private readonly string _name;\n" +
         "    public int Alpha() => _name.Length;\n    public int Beta() => 2;\n}\n")]
+    // A nested type moves with the field that is its only user.
+    [DataRow("NestedInitializedService",
+        "public sealed class NestedInitializedService\n{\n    private sealed class Options { }\n" +
+        "    private readonly Options _options = new();\n    public int Alpha() => _options.GetHashCode();\n" +
+        "    public int Beta() => 2;\n}\n")]
+    // A field a copy value names stays on the facade while a partition gets its own copy.
+    [DataRow("MovedFieldGuardService",
+        "public sealed class MovedFieldGuardService\n{\n    private readonly string _name;\n" +
+        "    public MovedFieldGuardService(string name) { _name = name ?? throw new System.ArgumentNullException(nameof(_name)); }\n" +
+        "    public int Alpha() => _name.Length;\n    public int Beta() => 2;\n}\n")]
     public async Task Split_Service_With_Di_Preview_Emits_Compiling_Output(string typeName, string declaration)
     {
         await using var workspace = await ApplySplitAsync(typeName, "namespace SampleLib;\n\n" + declaration);
 
         await AssertSampleLibCompilesAsync(
             workspace, await File.ReadAllTextAsync(workspace.GetPath("SampleLib", typeName + ".cs")));
+    }
+
+    // Guards: private members only one partition uses move there with unchanged declarations; breaks
+    // if a helper, property, state or nested type stays behind, is rewritten, or is not found.
+    [TestMethod]
+    [DataRow("ExclusiveService",
+        "    private int _calls;\n    private string Prefix { get; } = \"ab\";\n" +
+        "    private sealed class Box { public int Value = 3; }\n    private int Helper() => new Box().Value + Prefix.Length;\n" +
+        "    public int Alpha() { _calls++; return Helper() + _calls; }\n")]
+    [DataRow("RecursiveService",
+        "    public int Alpha() => Sum(3);\n    private int Sum(int n) => n == 0 ? 0 : n + Sum(n - 1);\n")]
+    [DataRow("MutualService",
+        "    public int Alpha() => IsEven(4) ? 6 : 0;\n    private bool IsEven(int n) => n == 0 || IsOdd(n - 1);\n" +
+        "    private bool IsOdd(int n) => n != 0 && IsEven(n - 1);\n")]
+    public async Task Split_Service_With_Di_Preview_Moves_Exclusive_Members_Unchanged(string typeName, string members)
+    {
+        var source = $"namespace SampleLib;\n\npublic sealed class {typeName}\n{{\n{members}}}\n";
+        await using var workspace = await ApplySplitAsync(typeName, source, "Alpha");
+
+        var original = DeclaredMembers(source, typeName);
+        var moved = DeclaredMembers(await File.ReadAllTextAsync(workspace.GetPath("SampleLib", typeName + "A.cs")), typeName + "A");
+        Assert.AreEqual(original.Count, moved.Count);
+        foreach (var member in moved)
+        {
+            Assert.IsTrue(original.Any(candidate => SyntaxFactory.AreEquivalent(candidate, member)), member.ToString());
+        }
+
+        var facade = DeclaredMembers(await File.ReadAllTextAsync(workspace.GetPath("SampleLib", typeName + ".cs")), typeName);
+        Assert.AreEqual(2, facade.Count, "Only the stub and the partition field stay on the facade.");
+        await WithSampleLibAsync(workspace, assembly =>
+            Assert.AreEqual(6, Invoke(Construct(assembly.GetType("SampleLib." + typeName, throwOnError: true)!), "Alpha")));
+    }
+
+    // Guards: ownership follows symbols; breaks if a parameter spelled like a moved field counts as a use.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Ignores_A_Parameter_Named_Like_A_Moved_Field()
+    {
+        const string source = """
+            namespace SampleLib;
+
+            public sealed class SpelledService
+            {
+                private int _count;
+                public int Alpha() => ++_count;
+                public int Kept(int _count) => _count;
+            }
+            """;
+        await using var workspace = await ApplySplitAsync("SpelledService", source, "Alpha");
+
+        await WithSampleLibAsync(workspace, assembly =>
+            Assert.AreEqual(1, Invoke(Construct(assembly.GetType("SampleLib.SpelledService", throwOnError: true)!), "Alpha")));
+    }
+
+    // Guards: retained code calls and takes a moved method through the facade's stub; breaks if that
+    // is refused or the delegate targets the partition.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Keeps_Retained_Uses_Of_A_Moved_Method_On_The_Facade()
+    {
+        const string source = """
+            namespace SampleLib;
+
+            public sealed class CallbackService
+            {
+                public int Alpha() => 5;
+                public System.Func<int> Callback() => Alpha;
+                public int Kept() => Alpha() + 1;
+            }
+            """;
+        await using var workspace = await ApplySplitAsync("CallbackService", source, "Alpha");
+
+        await WithSampleLibAsync(workspace, assembly =>
+        {
+            var service = Construct(assembly.GetType("SampleLib.CallbackService", throwOnError: true)!);
+
+            Assert.AreEqual(6, Invoke(service, "Kept"));
+            Assert.AreSame(service, ((Delegate)Invoke(service, "Callback")!).Target);
+        });
+    }
+
+    // Guards: one row per refusal rule. Breaks if that shape yields a token for code that does not
+    // compile or behaves differently.
+    [TestMethod]
+    [DataRow("Alpha", "'Helper' is used by", "private int Helper() => 1; public int Alpha() => Helper(); public int Kept() => Helper();")]
+    [DataRow("Alpha", "uses 'Kept', which stays on the facade", "public int Alpha() => Kept(); public int Kept() => 1;")]
+    [DataRow("Alpha,Beta", "uses 'Beta', which moves to partitions[1]", "public int Alpha() => Beta(); public int Beta() => 1;")]
+    [DataRow("Alpha", "private method 'Alpha'", "private int Alpha() => 1; public int Kept() => Alpha();")]
+    [DataRow("Alpha", "as a delegate",
+        "public int Alpha() { System.Func<int> self = Alpha; return 1; } public System.Func<int> Kept() => Alpha;")]
+    [DataRow("Alpha", "'this' or 'base'", "public object Alpha() => this;")]
+    [DataRow("Alpha", "another instance", "private int _n; public int Alpha(RefusedService other) => other._n;")]
+    [DataRow("Alpha", "inherited or outer-type member 'ToString'", "public string Alpha() => ToString();")]
+    [DataRow("Alpha", "copy into '_name' reaches 'Alpha'",
+        "private readonly string _name; public RefusedService(string name) { _name = name ?? throw Fail(); } " +
+        "private System.Exception Fail() => new System.Exception(Alpha()); public string Alpha() => \"x\";")]
+    [DataRow("Alpha", "override 'Init' reaches 'Alpha'",
+        "private readonly string _n; public RefusedService(string n) { _n = n; } protected override void Init() => Alpha(); public void Alpha() { }",
+        "public class RefusedService : InitBase",
+        "public abstract class InitBase { protected InitBase() { Init(); } protected virtual void Init() { } }")]
+    [DataRow("Alpha", "virtual or override", "public virtual int Alpha() => 1;", "public class RefusedService")]
+    [DataRow("Alpha", "is a record", "public int Alpha() => 1;", "public sealed record RefusedService")]
+    [DataRow("Alpha", "mutable state '_n'", "private int _n; public int Alpha() => ++_n;", "public struct RefusedService")]
+    [DataRow("Alpha", "disabled '#if'", "public int Alpha() => 1;\n#if FOO\n    public void Extra() { }\n#endif")]
+    [DataRow("Alpha", "disabled '#if'",
+        "public int Alpha()\n    {\n#if FOO\n        return Kept();\n#endif\n        return 1;\n    }\n    public int Kept() => 2;")]
+    [DataRow("Alpha", "mutable state '_n'", "private int _n; public int Alpha() => ++_n; public object Copy() => MemberwiseClone();")]
+    [DataRow("Alpha", "CS1620", "public void Alpha(ref int value) => value++;")]
+    [DataRow("Alpha", "CS0411", "public void Alpha<T>() where T : class { }")]
+    public async Task Split_Service_With_Di_Preview_Refuses_Splits_That_Would_Change_Behavior(
+        string members, string expectedFragment, string body,
+        string header = "public sealed class RefusedService", string sibling = "")
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "RefusedService.cs");
+        await File.WriteAllTextAsync(serviceFilePath, $"namespace SampleLib;\n\n{sibling}\n\n{header}\n{{\n    {body}\n}}\n");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewSplitAsync(workspace, serviceFilePath, "RefusedService", members.Split(',')));
+
+        StringAssert.Contains(error.Message, expectedFragment);
+    }
+
+    // Guards: a clone inherited from a base class in a referenced project is seen; breaks if only the
+    // source type, one partial declaration or one project's trees are read.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Refuses_Moved_State_A_Referenced_Base_Clones()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "CloneBase.cs"),
+            "namespace SampleLib;\n\npublic partial class CloneBase { }\n\n" +
+            "public partial class CloneBase { public object Copy() => MemberwiseClone(); }\n");
+        var serviceFilePath = workspace.GetPath("SampleApp", "ClonedService.cs");
+        await File.WriteAllTextAsync(serviceFilePath,
+            "public class ClonedService : SampleLib.CloneBase\n{\n    private int _n;\n    public int Alpha() => ++_n;\n}\n");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewSplitAsync(workspace, serviceFilePath, "ClonedService", "Alpha"));
+
+        StringAssert.Contains(error.Message, "mutable state '_n'");
+    }
+
+    // Guards: a moved name keeps its meaning; breaks if a namespace-scoped alias the partition file
+    // does not carry rebinds it to another type that also compiles.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Refuses_A_Moved_Name_That_Would_Bind_Elsewhere()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", "AliasService.cs");
+        await File.WriteAllTextAsync(serviceFilePath,
+            "namespace SampleLib\n{\n    public static class Clock { public static int Now() => 1; }\n}\n\n" +
+            "namespace SampleLib.Other\n{\n    public static class OtherClock { public static int Now() => 2; }\n}\n\n" +
+            "namespace SampleLib.Inner\n{\n    using Clock = SampleLib.Other.OtherClock;\n\n" +
+            "    public sealed class AliasService\n    {\n        public int Alpha() => Clock.Now();\n    }\n}\n");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            PreviewSplitAsync(workspace, serviceFilePath, "AliasService", "Alpha"));
+
+        StringAssert.Contains(error.Message, "bind");
     }
 
     // composite-preview-complete-review: turns red if a truncated split-service diff yields a token.
@@ -210,7 +383,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         //   - Bug 2: facade's forwarding stub copied `async` verbatim, producing
         //     `async ValueTask Foo() { return _field.Foo(...); }` → CS4016.
         // This test reproduces the JobQueue shape (Channel<int> field + async ValueTask method
-        // + sync TryDequeue) and pins both fixes.
+        // + a sync reader) and pins both fixes.
         await using var workspace = CreateIsolatedWorkspaceCopy();
 
         var serviceFilePath = workspace.GetPath("SampleLib", "JobQueue.cs");
@@ -235,9 +408,9 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             "        await _channel.Writer.WriteAsync(item);\n" +
             "    }\n" +
             "\n" +
-            "    public bool TryDequeue(out int item)\n" +
+            "    public bool TryPeek()\n" +
             "    {\n" +
-            "        return _channel.Reader.TryRead(out item);\n" +
+            "        return _channel.Reader.TryPeek(out _);\n" +
             "    }\n" +
             "}\n",
             CancellationToken.None);
@@ -253,7 +426,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             new[]
             {
                 new SplitServicePartition("JobQueueWriter", new[] { "EnqueueAsync" }),
-                new SplitServicePartition("JobQueueReader", new[] { "TryDequeue" }),
+                new SplitServicePartition("JobQueueReader", new[] { "TryPeek" }),
             },
             CancellationToken.None);
 
@@ -269,7 +442,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         StringAssert.Contains(writerPartition, "private readonly Channel<int> _channel",
             "Writer partition must migrate the _channel field referenced by EnqueueAsync.");
         StringAssert.Contains(readerPartition, "private readonly Channel<int> _channel",
-            "Reader partition must also migrate the shared _channel field referenced by TryDequeue.");
+            "Reader partition must also migrate the shared _channel field referenced by TryPeek.");
 
         // Each partition gets a synthesized ctor that accepts and assigns its migrated fields.
         StringAssert.Contains(writerPartition, "internal JobQueueWriter(Channel<int> copiedChannel)",
@@ -297,12 +470,13 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         // Facade must still forward correctly.
         StringAssert.Contains(facadeContents, "_jobQueueWriter.EnqueueAsync(item)",
             "Facade must forward EnqueueAsync to the writer partition.");
-        StringAssert.Contains(facadeContents, "_jobQueueReader.TryDequeue(item)",
-            "Facade must forward TryDequeue to the reader partition.");
+        StringAssert.Contains(facadeContents, "_jobQueueReader.TryPeek()",
+            "Facade must forward TryPeek to the reader partition.");
 
         // Facade should NOT re-emit the migrated _channel field — state lives on the partitions.
         Assert.IsFalse(facadeContents.Contains("Channel<int> _channel", StringComparison.Ordinal),
             "Facade must not re-emit the migrated _channel field; state belongs to the partitions.");
+        await AssertSampleLibCompilesAsync(workspace, facadeContents);
     }
 
     [TestMethod]
@@ -632,17 +806,8 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "    private readonly Options _options;\n    private NestedInjectedService(Options options) { _options = options; }\n" +
                 "    public int A() => _options.GetHashCode();\n    public int B() => 2;\n}\n",
                 "'Options'"),
-            ("NestedInitializedService",
-                "namespace SampleLib;\n\npublic sealed class NestedInitializedService\n{\n    private sealed class Options { }\n" +
-                "    private readonly Options _options = new();\n    public int A() => _options.GetHashCode();\n    public int B() => 2;\n}\n",
-                "'Options'"),
-            // The facade constructor runs before the partitions exist and no longer declares a moved
-            // field, so a copy value cannot name one or call a listed method (CS0103, CS0120, NRE).
-            ("MovedFieldGuardService",
-                "namespace SampleLib;\n\npublic sealed class MovedFieldGuardService\n{\n    private readonly string _name;\n" +
-                "    public MovedFieldGuardService(string name) { _name = name ?? throw new System.ArgumentNullException(nameof(_name)); }\n" +
-                "    public int A() => _name.Length;\n    public int B() => 2;\n}\n",
-                "'_name'"),
+            // The facade constructor runs before the partitions exist, so a copy value cannot call a
+            // listed method (CS0120, NRE).
             ("ListedStaticGuardService",
                 "namespace SampleLib;\n\npublic sealed class ListedStaticGuardService\n{\n    private readonly string _name;\n" +
                 "    public ListedStaticGuardService(string name) { _name = name ?? throw A(); }\n" +
@@ -815,6 +980,10 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
 
         Assert.IsNotNull(preview.PreviewToken);
     }
+
+    private static SyntaxList<MemberDeclarationSyntax> DeclaredMembers(string content, string typeName) =>
+        SyntaxFactory.ParseCompilationUnit(content).DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Single(type => type.Identifier.ValueText == typeName).Members;
 
     private static async Task<(CompositePreviewStore Store, RefactoringPreviewDto Preview)> PreviewSplitAsync(
         IsolatedWorkspaceScope workspace, string serviceFilePath, string sourceType, params string[] members)
