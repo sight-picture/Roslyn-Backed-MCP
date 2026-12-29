@@ -21,6 +21,7 @@ internal sealed class DiagnosticSeverityPolicy(IUnexpectedExceptionReporter? exc
         {
             ct.ThrowIfCancellationRequested();
             if (!TryReadProbeValues(
+                    exceptionReporter,
                     () => reference.GetAnalyzers(project.Language),
                     out ImmutableArray<DiagnosticAnalyzer> analyzers))
             {
@@ -30,6 +31,7 @@ internal sealed class DiagnosticSeverityPolicy(IUnexpectedExceptionReporter? exc
             foreach (var analyzer in analyzers)
             {
                 if (!TryReadProbeValues(
+                        exceptionReporter,
                         () => analyzer.SupportedDiagnostics,
                         out ImmutableArray<DiagnosticDescriptor> descriptors))
                 {
@@ -130,7 +132,9 @@ internal sealed class DiagnosticSeverityPolicy(IUnexpectedExceptionReporter? exc
         };
     }
 
-    private bool TryReadProbeValues<T>(
+    /// <summary>Reads third-party analyzer metadata; a failure is reported and yields no values.</summary>
+    internal static bool TryReadProbeValues<T>(
+        IUnexpectedExceptionReporter? exceptionReporter,
         Func<ImmutableArray<T>> read,
         out ImmutableArray<T> values)
     {

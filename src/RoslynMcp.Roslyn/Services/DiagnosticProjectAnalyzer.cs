@@ -42,8 +42,14 @@ internal sealed class DiagnosticProjectAnalyzer(
                 []);
         }
 
+        var compilerDiagnostics = await CompilerDiagnosticSuppression.ApplyAsync(
+            snapshot.Compilation,
+            project,
+            snapshot.Compilation.GetDiagnostics(ct),
+            exceptionReporter,
+            ct).ConfigureAwait(false);
         var compiler = DiagnosticSeverityPolicy.Project(
-            snapshot.Compilation.GetDiagnostics(ct).Concat(snapshot.GeneratorDiagnostics),
+            compilerDiagnostics.Concat(snapshot.GeneratorDiagnostics),
             fileFilter,
             diagnosticIdFilter,
             minSeverity);

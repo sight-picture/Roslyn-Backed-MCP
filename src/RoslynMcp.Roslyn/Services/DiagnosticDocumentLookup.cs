@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using RoslynMcp.Core.Services;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -48,6 +49,62 @@ internal sealed class DiagnosticDocumentLookup(ICompilationCache compilationCach
         return new DiagnosticLookupResult(
             FindMatch(allDiagnostics, target),
             allDiagnostics);
+    }
+
+    /// <summary>
+    /// Applies suppressors to a raw <see cref="FindAsync"/> match. A linked or multi-targeted file
+    /// stays reported while any project holding it leaves the diagnostic unsuppressed.
+    /// </summary>
+    public async Task<Diagnostic?> ApplySuppressorsAsync(
+        string workspaceId,
+        Solution solution,
+        DiagnosticLookupTarget target,
+        Diagnostic match,
+        IUnexpectedExceptionReporter? exceptionReporter,
+        CancellationToken ct)
+    {
+        var documentIds = solution.GetDocumentIdsWithFilePath(target.FilePath);
+        // Generated files have no document id, so every project is a candidate for them.
+        var projects = (documentIds.IsDefaultOrEmpty
+            ? solution.Projects
+            : solution.Projects.Where(project => documentIds.Any(id => id.ProjectId == project.Id))).ToList();
+        if (projects.All(project => CompilerDiagnosticSuppression
+                .FindSuppressors(project, [match], exceptionReporter).IsEmpty))
+        {
+            return match;
+        }
+
+        var suppressed = false;
+        foreach (var project in projects)
+        {
+            var snapshot = await _compilationCache
+                .GetCompilationSnapshotAsync(workspaceId, project, ct)
+                .ConfigureAwait(false);
+            if (snapshot is null)
+            {
+                continue;
+            }
+
+            var reported = snapshot.Compilation.GetDiagnostics(ct)
+                .Where(diagnostic => MatchesLocation(diagnostic, target))
+                .ToList();
+            if (reported.Count == 0)
+            {
+                continue;
+            }
+
+            var remaining = await CompilerDiagnosticSuppression
+                .ApplyAsync(snapshot.Compilation, project, reported, exceptionReporter, ct)
+                .ConfigureAwait(false);
+            if (remaining.Count > 0)
+            {
+                return remaining[0];
+            }
+
+            suppressed = true;
+        }
+
+        return suppressed ? null : match;
     }
 
     private async Task<Diagnostic?> FindInDocumentAsync(

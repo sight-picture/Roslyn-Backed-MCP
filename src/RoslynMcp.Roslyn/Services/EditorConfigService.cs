@@ -423,25 +423,27 @@ public sealed class EditorConfigService : IEditorConfigService
             var failedSnapshot = preApplySnapshot
                 ?? throw new InvalidOperationException("An unrecovered .editorconfig write has no prewrite snapshot.");
             var description = $"Failed .editorconfig write of '{key.Trim()}' in {Path.GetFileName(editorconfigPath)}";
-            var failedCapture = _undoService?.CaptureBeforeApply(workspaceId, description, preApplySolution: null,
-                fileSnapshots: [failedSnapshot]) ?? UndoCaptureId.None;
+            var failedCapture = PublishUndo(workspaceId, description, failedSnapshot);
             _changeTracker?.RecordChange(workspaceId, description, [editorconfigPath], toolName, failedCapture);
             throw;
         }
         // Keep the previous undo target until the coordinator has verified that the
         // bytes it wrote are still at the path. A failed write must not replace it.
-        var capture = _undoService?.CaptureBeforeApply(
-            workspaceId,
-            $"Set .editorconfig option '{key.Trim()}' in {Path.GetFileName(editorconfigPath)}",
-            preApplySolution: null,
-            fileSnapshots: [applied.Snapshot]) ?? UndoCaptureId.None;
-        _changeTracker?.RecordChange(
-            workspaceId,
-            $"Set .editorconfig option '{key.Trim()}' in {Path.GetFileName(editorconfigPath)}",
-            [editorconfigPath],
-            toolName,
-            capture);
+        var appliedDescription = $"Set .editorconfig option '{key.Trim()}' in {Path.GetFileName(editorconfigPath)}";
+        var capture = PublishUndo(workspaceId, appliedDescription, applied.Snapshot);
+        _changeTracker?.RecordChange(workspaceId, appliedDescription, [editorconfigPath], toolName, capture);
         return Task.FromResult(applied.Result);
+    }
+
+    private UndoCaptureId PublishUndo(string workspaceId, string description, FileSnapshotDto snapshot)
+    {
+        if (_undoService is null)
+        {
+            return UndoCaptureId.None;
+        }
+
+        var prepared = _undoService.Prepare(workspaceId, description, preApplySolution: null, [snapshot]);
+        return _undoService.Publish(prepared, prepared.FileSnapshots, UndoRecoveryMode.Full);
     }
 
     private static bool IsWithinWorkspace(string root, string path)
