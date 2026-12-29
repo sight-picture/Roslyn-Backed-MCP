@@ -268,6 +268,7 @@
 | `set-project-property-writes-conditional-group` | Medium | — | **Keep set_project_property out of conditional PropertyGroups** — it writes into the first group whatever its Condition. [type: bug] [source: PR 2462 plan review] | S | items/set-project-property-writes-conditional-group.md |
 | `target-framework-tools-edit-first-element` | Medium | — | **Respect Condition in add/remove target framework** — both edit the first TargetFramework(s) element in the file. [type: bug] [source: PR 2462 plan] | S | items/target-framework-tools-edit-first-element.md |
 | `msbuild-evaluation-invalid-project-file-unclassified` | Medium | — | **Classify an invalid project file in MSBuild evaluation** — the raw InvalidProjectFileException escapes. [type: bug] [source: PR 2462 plan] | M | items/msbuild-evaluation-invalid-project-file-unclassified.md |
+| `organize-usings-unrestored-imports` | Medium | — | **Preserve required imports before restore.** Qualify organize_usings_preview against incomplete references; retain valid cleanup after restore. [type: bug] [source: consumer2026-12-26] | M | items/organize-usings-unrestored-imports.md |
 
 ## Low
 

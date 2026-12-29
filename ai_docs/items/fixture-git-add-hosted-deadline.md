@@ -1,10 +1,10 @@
 # fixture-git-add-hosted-deadline — Diagnose fixture Git staging deadlines
 
-**row:** `fixture-git-add-hosted-deadline` · **pri:** `Medium` · **size:** `M` · **verified:** `847d7f94a4f3565da05208010a1397da04f1047f`
+**row:** `fixture-git-add-hosted-deadline` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
-- `tests/RoslynMcp.Tests/Support/GitFixtureRunner.cs:103-123`
+- `tests/RoslynMcp.Tests/Support/GitFixtureRunner.cs:104` — RunGitCaptureAsync forwards the existing exit/drain deadline.
 - `tests/RoslynMcp.Tests/Helpers/PwshScriptRunner.cs:102-170`
 - `tests/RoslynMcp.Tests/WorkspaceValidationVerdictTests.cs:25-35`
 - `tests/RoslynMcp.Tests/WorkspaceValidationVerdictTests.cs:85-95`
