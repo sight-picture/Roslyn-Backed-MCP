@@ -107,7 +107,6 @@ public sealed class GeneratedTypeNameValidationTests : InterfaceRouteTestBase
                 sourceFilePath,
                 "AnimalService",
                 [new SplitServicePartition(invalidName, ["GetAllAnimals"])],
-                hostRegistrationFile: null,
                 CancellationToken.None));
     }
 
@@ -231,7 +230,6 @@ public sealed class GeneratedTypeNameValidationTests : InterfaceRouteTestBase
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 }

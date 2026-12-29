@@ -573,7 +573,6 @@ public sealed class RecordFieldAddSatelliteTests : IsolatedWorkspaceTestBase
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 

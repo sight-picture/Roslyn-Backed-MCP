@@ -26,6 +26,7 @@ public sealed class SurfaceCatalogTests
         "move_type_to_project_preview",
         "change_type_namespace_preview",
         "workspace_drift_check",
+        "split_service_with_di_preview",
     ];
 
     private static readonly string[] V231ChangedTools =
@@ -329,7 +330,7 @@ public sealed class SurfaceCatalogTests
             "The four 5.0.0 alias removals are the only removed tools since 2.3.1.");
         Assert.AreEqual(4, diff.Summary.Removed);
         Assert.AreEqual(0, diff.Summary.Promoted);
-        Assert.AreEqual(14, diff.Summary.Changed);
+        Assert.AreEqual(15, diff.Summary.Changed);
         var changedRefactorLoop = diff.Prompts.Changed.Single(entry => entry.Name == "refactor_loop");
         CollectionAssert.AreEqual(
             new[] { "summary" },
@@ -346,7 +347,7 @@ public sealed class SurfaceCatalogTests
         Assert.AreEqual("2.3.1", fromVersion.GetString());
         Assert.IsTrue(document.RootElement.TryGetProperty("summary", out var summary));
         Assert.AreEqual(5, summary.GetProperty("added").GetInt32());
-        Assert.AreEqual(14, summary.GetProperty("changed").GetInt32());
+        Assert.AreEqual(15, summary.GetProperty("changed").GetInt32());
         Assert.IsTrue(document.RootElement.TryGetProperty("tools", out var tools));
         Assert.IsTrue(tools.TryGetProperty("changed", out var changed));
         CollectionAssert.AreEquivalent(

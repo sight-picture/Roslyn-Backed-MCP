@@ -460,7 +460,7 @@ public sealed class ToolCallErrorWireContractTests : IsolatedWorkspaceTestBase
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync();
         var service = new SymbolRefactorService(WorkspaceManager, RefactoringService, EditService,
-            new RestructureService(WorkspaceManager, PreviewStore), new CompositePreviewStore(), DiRegistrationService,
+            new RestructureService(WorkspaceManager, PreviewStore), new CompositePreviewStore(),
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         await using var harness = await CreateHarnessAsync(protocol, service);
         Assert.AreEqual(protocol, harness.Client.NegotiatedProtocolVersion);
