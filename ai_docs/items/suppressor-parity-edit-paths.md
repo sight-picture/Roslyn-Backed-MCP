@@ -1,6 +1,6 @@
 # suppressor-parity-edit-paths — Run diagnostic suppressors on edit paths
 
-**row:** `suppressor-parity-edit-paths` · **pri:** `Medium` · **size:** `L` · **verified:** `b815dd9bdb02314d13ff8c428408f0f13df7a61c` · **deps:** `compile-check-diagnostic-suppressor-parity`
+**row:** `suppressor-parity-edit-paths` · **pri:** `Medium` · **size:** `L` · **verified:** `b815dd9bdb02314d13ff8c428408f0f13df7a61c`
 
 ## Anchors
 

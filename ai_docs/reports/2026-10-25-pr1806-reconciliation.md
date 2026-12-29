@@ -69,7 +69,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | [fixture-restore-process-lifetime](../items/fixture-restore-process-lifetime.md) | Medium / M | — | Bound fixture-owned restore processes |
 | [test-fixture-primary-cleanup-preservation](../items/test-fixture-primary-cleanup-preservation.md) | Medium / L | — | Preserve primary failures while attempting all owned cleanup |
 | [solution-diff-truncation-source-substring-test](../items/solution-diff-truncation-source-substring-test.md) | Low / S | — | Assert real omitted-file preview behavior |
-| [compile-check-diagnostic-suppressor-parity](../items/compile-check-diagnostic-suppressor-parity.md) | Medium / S | — | Investigate suppressor parity with native compiler results |
+| `compile-check-diagnostic-suppressor-parity` (closed) | Medium / S | — | Investigate suppressor parity with native compiler results |
 | [workspace-cache-retention-policy](../items/workspace-cache-retention-policy.md) | Low / M | — | Decide bounded persisted cache retention |
 | [analyzer-shadow-sweep-path-authority](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1923) | High / M | — | Keep analyzer sweeping inside owned no-follow paths (closed by PR #1923) |
 | `central-package-query-evaluated-policy` (closed) | Medium / M | — | Read central package versions from the active evaluated context |
