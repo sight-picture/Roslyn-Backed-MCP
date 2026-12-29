@@ -137,12 +137,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
     {
         try
         {
-            var suffix = CrossProjectRefactoringService.TargetFrameworkSuffix(project);
-            // Only a multi-targeted head differs from its file name; a file name can itself end in parentheses.
-            var metadata = suffix.Length > 2 && project.Name != Path.GetFileNameWithoutExtension(project.FilePath)
-                ? MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
-                    project.FilePath!, workspace.Properties, suffix[1..^1], evaluation)
-                : MsBuildMetadataHelper.EvaluateProjectMetadata(project.FilePath!, workspace.Properties, evaluation);
+            var metadata = ProjectMetadataParser.ReadEvaluatedEntry(workspace.Properties, project, evaluation);
             return metadata.ProjectReferences
                 .Where(item => item.ReferenceOutputAssembly && item.EmbedInteropTypes)
                 .Select(item => item.FullPath)
@@ -241,7 +236,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
                     })
                     .ToList(),
                 TargetFrameworks: ProjectMetadataParser.GetTargetFrameworks(project, projectDoc, logger, evaluation),
-                IsTestProject: ProjectMetadataParser.IsTestProject(projectDoc),
+                IsTestProject: ProjectMetadataParser.EvaluateIsTestProject(project, projectDoc, evaluation, logger),
                 AssemblyName: ProjectMetadataParser.GetAssemblyName(project),
                 OutputType: ProjectMetadataParser.GetOutputType(project, projectDoc, logger, evaluation));
         }).ToImmutableArray();

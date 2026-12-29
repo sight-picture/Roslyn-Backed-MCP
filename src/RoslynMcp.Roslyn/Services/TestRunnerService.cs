@@ -88,50 +88,21 @@ public sealed partial class TestRunnerService : ITestRunnerService
     public async Task<TestRunPlan> PrepareTestRunAsync(string workspaceId, string? projectName, string? filter, CancellationToken ct)
     {
         var status = await _workspaceManager.GetStatusAsync(workspaceId, ct).ConfigureAwait(false);
-        var testProjects = status.Projects.Where(p => p.IsTestProject).ToList();
-
         ProjectStatusDto? resolvedProject = null;
         if (projectName is not null)
         {
             resolvedProject = _executor.ResolveProject(workspaceId, projectName);
-            if (!resolvedProject.IsTestProject)
+            if (!resolvedProject.IsTestProject &&
+                !ProjectMetadataParser.IsRunnableTestProjectFile(resolvedProject.FilePath, status.Projects, _logger))
             {
                 throw new PublicInvalidOperationException(
                     "The selected project is not a test project. Use workspace_status with verbose=true to find test projects, " +
                     "then pass a test project's name as projectName.");
             }
         }
-        else if (testProjects.Count == 0)
+        else
         {
-            throw new PublicInvalidOperationException(
-                "No test projects found in the workspace. " +
-                "Ensure the workspace contains projects with a test SDK reference (e.g., MSTest, xUnit, NUnit).");
-        }
-        else if (testProjects.Count == 1)
-        {
-            // tunit-projectname-null-single-test-project-routing: an omitted projectName is
-            // unambiguous whenever the workspace contains exactly one test project, regardless of
-            // whether the workspace was loaded from that .csproj, a one-project solution, or a
-            // solution that also contains non-test application projects. Route the sole test
-            // project through the same per-project MTP plan as an explicitly named target.
-            resolvedProject = testProjects[0];
-        }
-        else if (testProjects.Any(ProjectRequiresMtpNativeExecution))
-        {
-            // tunit-solution-level-mixed-mtp-refusal: Microsoft documents mixing VSTest and MTP
-            // projects in one dotnet test invocation as unsupported, so a genuinely multi-project
-            // run can't safely take the MTP branch for everything. But silently staying on the
-            // classic VSTest path here would silently skip this MTP-only project's tests (the
-            // exact failure tunit-mtp-native-test-run exists to fix) rather than telling the
-            // caller. Refuse instead of guessing: the caller can pass projectName to target the
-            // MTP-only project individually, or run each project's tests separately.
-            throw new PublicInvalidOperationException(
-                $"The workspace contains {testProjects.Count} test projects, and at least " +
-                "one only supports Microsoft.Testing.Platform (MTP) — TUnit never registers with the " +
-                "classic VSTest adapter, and Microsoft does not support mixing VSTest and MTP projects " +
-                "in one 'dotnet test' invocation. Running the whole workspace would silently skip that " +
-                "project's tests. Pass projectName to target the MTP-only project individually, or run " +
-                "each project's tests separately.");
+            resolvedProject = SelectSoleTestProject(workspaceId, status.Projects, ct);
         }
 
         var targetPath = resolvedProject?.FilePath ?? status.LoadedPath;
@@ -145,7 +116,8 @@ public sealed partial class TestRunnerService : ITestRunnerService
         // VSTest adapter, so dotnet test's default VSTest mode silently ignores --logger/
         // --filter for it — it needs a different, MTP-native argument shape.
         var mtpPlan = resolvedProject is not null
-            ? await ResolveMtpNativeExecutionPlanAsync(resolvedProject, filter, workspaceId, ct).ConfigureAwait(false)
+            ? await ResolveMtpNativeExecutionPlanAsync(resolvedProject, status.Projects, filter, workspaceId, ct)
+                .ConfigureAwait(false)
             : MtpNativeExecutionPlan.NotRequired;
 
         return new TestRunPlan(
@@ -290,9 +262,75 @@ public sealed partial class TestRunnerService : ITestRunnerService
         public static readonly MtpNativeExecutionPlan NotRequired = new(false, null);
     }
 
+    /// <summary>
+    /// The one project an unnamed run targets, or <see langword="null"/> to run the whole loaded
+    /// path. Projects declaring a test project in their own XML stay the candidates when another
+    /// project is TUnit only through evaluation, or when the sole declared one requires MTP.
+    /// </summary>
+    /// <exception cref="PublicInvalidOperationException">
+    /// The workspace has no test project, or several of which one only supports MTP.
+    /// </exception>
+    private ProjectStatusDto? SelectSoleTestProject(
+        string workspaceId, IReadOnlyList<ProjectStatusDto> projects, CancellationToken ct)
+    {
+        var authored = projects.Where(p => ProjectMetadataParser.IsTestProject(
+            ProjectMetadataParser.LoadProjectDocument(p.FilePath, _logger))).ToList();
+        var runnable = projects.Where(p =>
+            ProjectMetadataParser.IsRunnableTestProjectFile(p.FilePath, projects, _logger)).ToList();
+
+        var keepAuthored = authored.Count > 0 &&
+            ((authored.Count == 1 && ProjectRequiresMtpNativeExecution(authored[0])) ||
+             runnable.Except(authored).Any(p => EvaluatedMtpNativeExecution(workspaceId, p, ct)));
+        var testProjects = keepAuthored ? authored : runnable;
+
+        if (testProjects.Count == 0)
+        {
+            throw new PublicInvalidOperationException(
+                "No test projects found in the workspace. " +
+                "Ensure the workspace contains projects with a test SDK reference (e.g., MSTest, xUnit, NUnit).");
+        }
+
+        // tunit-projectname-null-single-test-project-routing: an omitted projectName is
+        // unambiguous whenever the workspace contains exactly one test project, regardless of
+        // whether the workspace was loaded from that .csproj, a one-project solution, or a
+        // solution that also contains non-test application projects. Route the sole test
+        // project through the same per-project MTP plan as an explicitly named target.
+        if (testProjects.Count == 1)
+        {
+            return testProjects[0];
+        }
+
+        // tunit-solution-level-mixed-mtp-refusal: Microsoft documents mixing VSTest and MTP
+        // projects in one dotnet test invocation as unsupported, so a genuinely multi-project
+        // run can't safely take the MTP branch for everything. But silently staying on the
+        // classic VSTest path here would silently skip this MTP-only project's tests (the
+        // exact failure tunit-mtp-native-test-run exists to fix) rather than telling the
+        // caller. Refuse instead of guessing: the caller can pass projectName to target the
+        // MTP-only project individually, or run each project's tests separately.
+        if (testProjects.Any(p => ProjectRequiresMtpNativeExecution(p) ||
+                (authored.Count == 0 && EvaluatedMtpNativeExecution(workspaceId, p, ct))))
+        {
+            throw new PublicInvalidOperationException(
+                $"The workspace contains {testProjects.Count} test projects, and at least " +
+                "one only supports Microsoft.Testing.Platform (MTP) — TUnit never registers with the " +
+                "classic VSTest adapter, and Microsoft does not support mixing VSTest and MTP projects " +
+                "in one 'dotnet test' invocation. Running the whole workspace would silently skip that " +
+                "project's tests. Pass projectName to target the MTP-only project individually, or run " +
+                "each project's tests separately.");
+        }
+
+        return null;
+    }
+
     private bool ProjectRequiresMtpNativeExecution(ProjectStatusDto project) =>
         ProjectMetadataParser.RequiresMtpNativeExecution(
             ProjectMetadataParser.LoadProjectDocument(project.FilePath, _logger));
+
+    /// <summary>Whether any evaluated head of the project references an MTP-only test framework.</summary>
+    private bool EvaluatedMtpNativeExecution(string workspaceId, ProjectStatusDto project, CancellationToken ct) =>
+        File.Exists(project.FilePath) &&
+        ProjectMetadataParser.RequiresMtpNativeExecution(ProjectMetadataParser.EvaluatedPackageNames(
+            _workspaceManager.GetCurrentSolution(workspaceId), project.FilePath, _logger, ct));
 
     /// <exception cref="InvalidOperationException">
     /// The project is MTP-only (TUnit) but the run can't currently produce a structured result:
@@ -308,9 +346,11 @@ public sealed partial class TestRunnerService : ITestRunnerService
     /// .NET 10 SDK and later"</c> — so there is no fallback to attempt without the opt-in.
     /// </exception>
     private async Task<MtpNativeExecutionPlan> ResolveMtpNativeExecutionPlanAsync(
-        ProjectStatusDto resolvedProject, string? filter, string workspaceId, CancellationToken ct)
+        ProjectStatusDto resolvedProject, IReadOnlyList<ProjectStatusDto> projects, string? filter,
+        string workspaceId, CancellationToken ct)
     {
-        if (!ProjectRequiresMtpNativeExecution(resolvedProject))
+        var authoredMtp = ProjectRequiresMtpNativeExecution(resolvedProject);
+        if (!authoredMtp && !EvaluatedMtpNativeExecution(workspaceId, resolvedProject, ct))
         {
             return MtpNativeExecutionPlan.NotRequired;
         }
@@ -318,6 +358,13 @@ public sealed partial class TestRunnerService : ITestRunnerService
         var projectDirectory = GatedCommandExecutor.GetWorkingDirectory(resolvedProject.FilePath);
         if (!DotnetTestModeResolver.UsesNativeMtpDotnetTest(projectDirectory, _logger))
         {
+            // An authored test project whose TUnit reference is only imported keeps its VSTest run.
+            if (!authoredMtp && ProjectMetadataParser.IsTestProject(
+                    ProjectMetadataParser.LoadProjectDocument(resolvedProject.FilePath, _logger)))
+            {
+                return MtpNativeExecutionPlan.NotRequired;
+            }
+
             throw new PublicInvalidOperationException(
                 $"Project '{resolvedProject.Name}' only supports Microsoft.Testing.Platform (MTP) — TUnit never " +
                 "registers with the classic VSTest adapter, and the legacy VSTest-mode MTP bridge is removed on " +
@@ -359,8 +406,14 @@ public sealed partial class TestRunnerService : ITestRunnerService
             // construction; an ambiguous or mistyped caller-supplied filter is safely declined
             // instead of silently matching zero (or the wrong) tests.
             var discovery = await _testDiscoveryService.DiscoverTestsAsync(workspaceId, ct).ConfigureAwait(false);
+            // Every head of the file: discovery lists only the heads that are test projects.
+            var headNames = projects
+                .Where(p => string.Equals(p.FilePath, resolvedProject.FilePath, FileSystemPath.Comparison))
+                .Select(p => p.Name)
+                .Append(resolvedProject.Name)
+                .ToHashSet(StringComparer.Ordinal);
             IReadOnlyCollection<string> knownFullyQualifiedTestNames = discovery.TestProjects
-                .Where(p => string.Equals(p.ProjectName, resolvedProject.Name, StringComparison.Ordinal))
+                .Where(p => headNames.Contains(p.ProjectName))
                 .SelectMany(p => p.Tests.Select(t => t.FullyQualifiedName))
                 .ToList();
 

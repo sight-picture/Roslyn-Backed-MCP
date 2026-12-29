@@ -2,8 +2,11 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Build.Evaluation;
+using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
+using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Services;
 using RoslynProject = Microsoft.CodeAnalysis.Project;
 
 namespace RoslynMcp.Roslyn.Helpers;
@@ -34,24 +37,8 @@ internal static class ProjectMetadataParser
                 return null;
             }
 
-            using var stream = File.OpenRead(assetsPath);
-            using var document = JsonDocument.Parse(stream);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("libraries", out var libraries) ||
-                libraries.ValueKind != JsonValueKind.Object)
+            foreach (var versionText in ResolvedVersionTexts(ReadAssetsLibraryNames(assetsPath), packageId))
             {
-                return null;
-            }
-
-            var prefix = packageId + "/";
-            foreach (var library in libraries.EnumerateObject())
-            {
-                if (!library.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var versionText = library.Name[prefix.Length..];
                 if (Version.TryParse(versionText, out var version))
                 {
                     return version;
@@ -60,12 +47,35 @@ internal static class ProjectMetadataParser
 
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (IsExpectedAssetsReadFailure(ex))
         {
             logger?.LogDebug(ex, "Failed to read resolved version of {PackageId} from {Path}", packageId, assetsPath);
             return null;
         }
     }
+
+    /// <summary>The <c>Name/Version</c> keys of the assets file's <c>libraries</c> object.</summary>
+    private static string[] ReadAssetsLibraryNames(string assetsPath)
+    {
+        using var stream = File.OpenRead(assetsPath);
+        using var document = JsonDocument.Parse(stream);
+        return document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty("libraries", out var libraries) &&
+            libraries.ValueKind == JsonValueKind.Object
+                ? libraries.EnumerateObject().Select(library => library.Name).ToArray()
+                : [];
+    }
+
+    private static IEnumerable<string> ResolvedVersionTexts(string[] libraryNames, string packageId)
+    {
+        var prefix = packageId + "/";
+        return libraryNames
+            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(name => name[prefix.Length..]);
+    }
+
+    private static bool IsExpectedAssetsReadFailure(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or JsonException;
 
     /// <summary>Returns only an existing evaluated active assets file; stale default files are never fallback authority.</summary>
     internal static string? GetExistingAssetsPath(
@@ -231,6 +241,10 @@ internal static class ProjectMetadataParser
         "TUnit",
     };
 
+    /// <summary>
+    /// Authored-XML syntax predicate: an unevaluated read of the project file alone. It decides only
+    /// where evaluation is unavailable, and what stays runnable for authored test projects.
+    /// </summary>
     public static bool IsTestProject(XDocument? document)
     {
         if (document is null)
@@ -260,13 +274,152 @@ internal static class ProjectMetadataParser
     }
 
     /// <summary>
-    /// Whether the Roslyn project is a test project (<c>IsTestProject</c> or test framework packages).
+    /// Evaluates the loaded head of <paramref name="project"/>: a multi-targeted head is evaluated
+    /// for its own target framework, any other under <paramref name="globalProperties"/> alone.
+    /// Evaluation failures propagate (see <see cref="MsBuildMetadataHelper.IsExpectedEvaluationFailure"/>).
     /// </summary>
-    public static bool IsTestProject(RoslynProject project)
+    internal static MsBuildMetadataHelper.EvaluatedProjectMetadata ReadEvaluatedEntry(
+        IReadOnlyDictionary<string, string> globalProperties,
+        RoslynProject project,
+        MsBuildMetadataHelper.SharedEvaluation? evaluation,
+        params string[] propertyNames)
     {
-        var doc = LoadProjectDocument(project.FilePath, null);
-        return IsTestProject(doc);
+        var suffix = CrossProjectRefactoringService.TargetFrameworkSuffix(project);
+        // Only a multi-targeted head differs from its file name; a file name can itself end in parentheses.
+        return suffix.Length > 2 && project.Name != Path.GetFileNameWithoutExtension(project.FilePath)
+            ? MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
+                project.FilePath!, globalProperties, suffix[1..^1], evaluation, propertyNames)
+            : MsBuildMetadataHelper.EvaluateProjectMetadata(project.FilePath!, globalProperties, evaluation, propertyNames);
     }
+
+    /// <summary>
+    /// The published classification of one loaded head. An evaluated <c>IsTestProject=true</c> or an
+    /// evaluated test package makes it a test project. An explicit <c>false</c> overrides a VSTest
+    /// package only once the restore assets hold every such package: until then a package's own
+    /// props have not had their say. It never overrides an MTP-only framework, which runs without
+    /// reading the property. Falls back to the authored XML when evaluation fails.
+    /// </summary>
+    internal static bool EvaluateIsTestProject(
+        RoslynProject project,
+        XDocument? document,
+        MsBuildMetadataHelper.SharedEvaluation? evaluation,
+        ILogger? logger)
+    {
+        if (string.IsNullOrWhiteSpace(project.FilePath) || !File.Exists(project.FilePath))
+        {
+            return false;
+        }
+
+        var globalProperties = MsBuildMetadataHelper.GetWorkspaceGlobalProperties(project.Solution.Workspace);
+        try
+        {
+            var entry = ReadEvaluatedEntry(globalProperties, project, evaluation, "IsTestProject");
+            bool? declared = bool.TryParse(entry.Properties["IsTestProject"], out var parsed) ? parsed : null;
+            if (declared == true)
+            {
+                return true;
+            }
+
+            var testPackages = entry.PackageReferences
+                .Select(reference => reference.Include)
+                .Where(TestPackageNames.Contains)
+                .ToArray();
+            return testPackages.Length > 0 &&
+                (declared is null || RequiresMtpNativeExecution(testPackages) ||
+                 !RestoreHoldsAll(project.FilePath, testPackages, globalProperties, evaluation, logger));
+        }
+        catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
+        {
+            logger?.LogWarning(ex,
+                "Could not evaluate whether '{ProjectName}' is a test project; using the authored project XML.",
+                project.Name);
+            return IsTestProject(document);
+        }
+    }
+
+    private static bool RestoreHoldsAll(
+        string projectFilePath,
+        string[] packageIds,
+        IReadOnlyDictionary<string, string> globalProperties,
+        MsBuildMetadataHelper.SharedEvaluation? evaluation,
+        ILogger? logger)
+    {
+        var assetsPath = GetExistingAssetsPath(projectFilePath, globalProperties, evaluation);
+        if (assetsPath is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var libraryNames = ReadAssetsLibraryNames(assetsPath);
+            return packageIds.All(packageId => ResolvedVersionTexts(libraryNames, packageId).Any());
+        }
+        catch (Exception ex) when (IsExpectedAssetsReadFailure(ex))
+        {
+            logger?.LogDebug(ex, "Failed to read restored packages from {Path}", assetsPath);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="project"/>'s published status entry, matched by name and path, is a
+    /// test project. A multi-targeted project has one entry per target framework.
+    /// </summary>
+    public static bool IsTestProject(RoslynProject project, IReadOnlyList<ProjectStatusDto> statuses)
+    {
+        var name = ResolveProjectName(project);
+        var path = ResolveProjectPath(project);
+        return statuses.Any(status => status.IsTestProject &&
+            string.Equals(status.Name, name, StringComparison.Ordinal) &&
+            string.Equals(status.FilePath, path, FileSystemPath.Comparison));
+    }
+
+    /// <summary>
+    /// Whether the surfaces that run tests accept the project file: one of its published entries is
+    /// a test project, or its authored XML declares one.
+    /// </summary>
+    public static bool IsRunnableTestProjectFile(
+        string? filePath,
+        IReadOnlyList<ProjectStatusDto> statuses,
+        ILogger? logger = null) =>
+        statuses.Any(status => status.IsTestProject &&
+            string.Equals(status.FilePath, filePath, FileSystemPath.Comparison)) ||
+        IsTestProject(LoadProjectDocument(filePath, logger));
+
+    /// <summary>
+    /// The evaluated <c>PackageReference</c> names of every loaded head of <paramref name="filePath"/>;
+    /// a head that cannot be evaluated contributes none.
+    /// </summary>
+    internal static IReadOnlySet<string> EvaluatedPackageNames(
+        Solution solution,
+        string filePath,
+        ILogger? logger,
+        CancellationToken ct)
+    {
+        var globalProperties = MsBuildMetadataHelper.GetWorkspaceGlobalProperties(solution.Workspace);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var project in solution.Projects.Where(project =>
+                     string.Equals(project.FilePath, filePath, FileSystemPath.Comparison)))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var entry = ReadEvaluatedEntry(globalProperties, project, evaluation: null);
+                names.UnionWith(entry.PackageReferences.Select(reference => reference.Include));
+            }
+            catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
+            {
+                logger?.LogWarning(ex, "Could not evaluate the package references of '{ProjectName}'.", project.Name);
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>Whether evaluated package names include an MTP-only test framework.</summary>
+    internal static bool RequiresMtpNativeExecution(IEnumerable<string> packageNames) =>
+        packageNames.Any(MtpOnlyTestFrameworkPackageNames.Contains);
 
     /// <summary>
     /// Test frameworks that are built entirely on Microsoft.Testing.Platform (MTP) and never

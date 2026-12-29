@@ -60,20 +60,21 @@ public sealed class CohesionAnalysisService : ICohesionAnalysisService
         var results = new List<CohesionMetricsDto>();
         var analyzedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var failedTypeCount = 0;
+        var statuses = excludeTestProjects ? _workspace.GetStatus(workspaceId).Projects : [];
 
         IEnumerable<Document> documents;
         if (!string.IsNullOrWhiteSpace(filePath))
         {
             var normalizedPath = PhysicalPathResolver.Resolve(filePath);
             documents = solution.Projects
-                .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p))
+                .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p, statuses))
                 .SelectMany(p => p.Documents)
                 .Where(d => d.FilePath is not null && PhysicalPathResolver.Resolve(d.FilePath).Equals(normalizedPath, FileSystemPath.Comparison));
         }
         else
         {
             var projects = ProjectFilterHelper.ResolveProjects(solution, projectFilter)
-                .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p));
+                .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p, statuses));
             documents = projects.SelectMany(p => p.Documents).Where(d => !PathFilter.IsPackageFile(d.FilePath));
         }
 
