@@ -1,6 +1,6 @@
 # scaffolding-test-project-evaluated-detection — Detect test projects and frameworks in ScaffoldingService from evaluated metadata
 
-**row:** `scaffolding-test-project-evaluated-detection` · **pri:** `Medium` · **size:** `M` · **deps:** `evaluated-test-project-classification`
+**row:** `scaffolding-test-project-evaluated-detection` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 

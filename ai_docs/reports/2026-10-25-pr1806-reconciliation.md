@@ -80,7 +80,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | [mstest-formatter-enum-zero-comparison](../items/mstest-formatter-enum-zero-comparison.md) | Medium / M | — | Investigate enum-zero assertion formatter dependency behavior |
 | `process-environment-fixture-isolation` (closed by PR 2131) | Medium / M | — | Isolate shared process environment fixture actors |
 | `physical-compensation-external-edit-ownership` (closed; shipped in PR 1963) | High / M | — | Preserve external edits during failed persistence compensation |
-| [evaluated-test-project-classification](../items/evaluated-test-project-classification.md) | Medium / M | msbuild-evaluation-project-context-cache | Classify test projects from actual evaluated context |
+| `evaluated-test-project-classification` (closed, PR 2503) | Medium / M | msbuild-evaluation-project-context-cache | Classify test projects from actual evaluated context |
 
 ## Existing and held ownership
 
