@@ -13,10 +13,10 @@ namespace RoslynMcp.Roslyn.Services;
 /// </summary>
 public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposable
 {
-    private static readonly Action<ILogger, string, string, int, Exception?> LogCommandExecuted =
-        LoggerMessage.Define<string, string, int>(
+    private static readonly Action<ILogger, int, Exception?> LogCommandExecuted =
+        LoggerMessage.Define<int>(
             LogLevel.Information, new EventId(LogEvents.CommandExecuted, LogEvents.CommandExecutedName),
-            "Executed dotnet command for {TargetPath}: {Arguments} (ExitCode={ExitCode})");
+            "Executed dotnet command (ExitCode={ExitCode})");
 
     // Gate-level boundary: the runner cannot see queue wait or the timeout-vs-cancel distinction (the
     // total budget includes queue wait and is converted to TimeoutException here), and queue-wait timeouts
@@ -165,7 +165,7 @@ public sealed class GatedCommandExecutor : IGatedCommandExecutor, IAsyncDisposab
                 }
             }
 
-            LogCommandExecuted(_logger, targetPath, string.Join(" ", arguments), execution.ExitCode, null);
+            LogCommandExecuted(_logger, execution.ExitCode, null);
 
             outcome = "completed";
             exitCode = execution.ExitCode;

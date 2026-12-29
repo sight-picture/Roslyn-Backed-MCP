@@ -27,10 +27,7 @@ namespace RoslynMcp.Core.Services;
 /// </remarks>
 public interface IUndoService
 {
-    /// <summary>
-    /// Captures the current solution state before an apply operation.
-    /// Call this immediately before mutating the workspace.
-    /// </summary>
+    /// <summary>Samples pre-apply state without changing the pending slot or history.</summary>
     /// <param name="workspaceId">The workspace being mutated.</param>
     /// <param name="description">Human-readable description of the operation being applied.</param>
     /// <param name="preApplySolution">
@@ -38,30 +35,23 @@ public interface IUndoService
     /// paths that mutate files outside the Roslyn workspace model (e.g., .editorconfig writes).
     /// </param>
     /// <param name="fileSnapshots">
-    /// Explicit list of <c>(filePath, originalText)</c> pairs captured before the
-    /// mutation. When populated, <see cref="RevertAsync"/> uses this authoritative list to
+    /// Explicit list of <c>(filePath, originalText)</c> pairs read before the
+    /// mutation. When published, <see cref="RevertAsync"/> uses this authoritative list to
     /// restore disk content directly — bypassing the fragile "did the Roslyn <c>Solution</c>
     /// diff detect a change?" path that fails when <c>MSBuildWorkspace.TryApplyChanges</c>
     /// silently no-ops. Direct-file callers such as <c>EditService</c> and
     /// <c>EditorConfigService</c> should always populate this.
     /// </param>
-    /// <returns>
-    /// The identity of this capture. The apply operation passes it to
-    /// <see cref="IChangeTracker.RecordChange"/> when it records the same logical operation, so
-    /// only that record can promote this snapshot into the revert history.
-    /// </returns>
-    /// <exception cref="KeyNotFoundException">The workspace is not open, or closed while the snapshot was being captured.</exception>
-    UndoCaptureId CaptureBeforeApply(
-        string workspaceId,
-        string description,
-        object? preApplySolution,
-        IReadOnlyList<FileSnapshotDto>? fileSnapshots);
-
-    /// <summary>Samples pre-apply state without changing the pending slot or history.</summary>
+    /// <exception cref="KeyNotFoundException">The workspace is not open.</exception>
     PreparedUndoCapture Prepare(string workspaceId, string description, object? preApplySolution,
         IReadOnlyList<FileSnapshotDto>? fileSnapshots);
 
     /// <summary>Publishes the prepared pre-image after a successful apply or a proven residual effect.</summary>
+    /// <returns>
+    /// The identity of this capture, or <see cref="UndoCaptureId.None"/> when the workspace closed.
+    /// The apply operation passes it to <see cref="IChangeTracker.RecordChange"/> when it records the
+    /// same logical operation, so only that record can promote this snapshot into the revert history.
+    /// </returns>
     UndoCaptureId Publish(PreparedUndoCapture prepared, IReadOnlyList<FileSnapshotDto>? ownedSnapshots,
         UndoRecoveryMode recoveryMode);
 
@@ -111,7 +101,7 @@ public interface IUndoService
     /// <param name="workspaceId">The workspace identifier.</param>
     /// <param name="sequenceNumber">The sequence number assigned by <see cref="IChangeTracker"/>.</param>
     /// <param name="affectedFiles">The file set recorded by <see cref="IChangeTracker"/>.</param>
-    /// <param name="capture">The capture the recording operation obtained from <see cref="CaptureBeforeApply"/>.</param>
+    /// <param name="capture">The capture the recording operation obtained from <see cref="Publish"/>.</param>
     void CommitPendingCapture(string workspaceId, int sequenceNumber, IReadOnlyList<string> affectedFiles, UndoCaptureId capture);
 
     /// <summary>
@@ -121,7 +111,7 @@ public interface IUndoService
 }
 
 /// <summary>
-/// Identity of one <see cref="IUndoService.CaptureBeforeApply"/> call. Binds a recorded change to the
+/// Identity of one <see cref="IUndoService.Publish"/> call. Binds a recorded change to the
 /// capture its own operation took, so a record that owns no capture can never promote another
 /// operation's snapshot.
 /// </summary>
@@ -169,7 +159,7 @@ public sealed record UndoEntry(
     DateTime AppliedAtUtc);
 
 /// <summary>
-/// An explicit pre-apply file snapshot passed to <see cref="IUndoService.CaptureBeforeApply"/>
+/// An explicit pre-apply file snapshot passed to <see cref="IUndoService.Publish"/>
 /// by direct-file callers. Used by <see cref="IUndoService.RevertAsync"/> to restore disk
 /// content even when the workspace <c>Solution</c> diff is empty.
 /// </summary>
