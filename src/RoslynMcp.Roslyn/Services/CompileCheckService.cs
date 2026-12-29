@@ -13,10 +13,16 @@ public sealed class CompileCheckService : ICompileCheckService
     private readonly IWorkspaceManager _workspace;
     private readonly ILogger<CompileCheckService> _logger;
 
-    public CompileCheckService(IWorkspaceManager workspace, ILogger<CompileCheckService> logger)
+    private readonly IUnexpectedExceptionReporter? _exceptionReporter;
+
+    public CompileCheckService(
+        IWorkspaceManager workspace,
+        ILogger<CompileCheckService> logger,
+        IUnexpectedExceptionReporter? exceptionReporter = null)
     {
         _workspace = workspace;
         _logger = logger;
+        _exceptionReporter = exceptionReporter;
     }
 
     /// <summary>
@@ -138,7 +144,7 @@ public sealed class CompileCheckService : ICompileCheckService
     /// <see cref="OperationCanceledException"/> to let the caller set the cancelled
     /// flag with an accurate completed-projects count.
     /// </summary>
-    private static async Task CollectDiagnosticsAsync(
+    private async Task CollectDiagnosticsAsync(
         IReadOnlyList<Project> projectList,
         bool emitValidation,
         DiagnosticSeverity? minSeverity,
@@ -158,9 +164,12 @@ public sealed class CompileCheckService : ICompileCheckService
             }
             var compilation = snapshot.Compilation;
 
-            var diagnostics = emitValidation
-                ? EmitAndGetDiagnostics(compilation, ct)
-                : compilation.GetDiagnostics(ct);
+            var diagnostics = await CompilerDiagnosticSuppression.ApplyAsync(
+                compilation,
+                project,
+                emitValidation ? EmitAndGetDiagnostics(compilation, ct) : compilation.GetDiagnostics(ct),
+                _exceptionReporter,
+                ct).ConfigureAwait(false);
 
             AppendFilteredDiagnostics(
                 diagnostics.Concat(snapshot.GeneratorDiagnostics),
