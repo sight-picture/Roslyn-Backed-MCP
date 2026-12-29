@@ -9,7 +9,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 10 implementation. Walks each test project's methods and records every productive
+/// Walks each test project's methods and records every productive
 /// symbol (method/property/constructor) they invoke via Roslyn's semantic model. Productive
 /// symbols live in projects that are NOT test projects themselves.
 /// </summary>
@@ -61,7 +61,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
             "Static reference analysis misses reflection, DI-constructed calls, and mocks. " +
             "Runtime coverage from test_coverage remains the authoritative view for those.");
 
-        // Item 9: detect NSubstitute mock-drift across the same test projects.
+        // Detect NSubstitute mock-drift across the same test projects.
         var mockDrift = await DetectMockDriftAsync(solution, mockDriftScopeProjects, testProjectIds, ct).ConfigureAwait(false);
 
         // Phase 4: compute ordered sets + stable pagination.
@@ -330,7 +330,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
     }
 
     /// <summary>
-    /// Item 9 implementation. For every test class that uses
+    /// For every test class that uses
     /// <c>NSubstitute.Substitute.For&lt;TInterface&gt;()</c>, collect the interface and the test
     /// class. Then for each interface method called by production code that the test class
     /// references, check whether the test class also calls <c>.Returns(...)</c> /

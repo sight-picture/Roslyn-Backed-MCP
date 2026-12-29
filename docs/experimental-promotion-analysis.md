@@ -18,6 +18,8 @@ This document tracks promotion history and criteria, not the live surface totals
 
 Operational evidence for promotion decisions should come from the latest raw `*_mcp-server-surface-test.md` run in the repository-root `audit-reports/` directory.
 
+The tracked [`audit-reports/_latest-promotion-scorecard.json`](../audit-reports/_latest-promotion-scorecard.json) is a **dated snapshot** from **2026-11-20** (`serverVersion` 5.1.1). It is not a live scorecard; do not treat its recommendations as current.
+
 Most of the tools named in the historical tiers below have since been promoted; the Tier 1 sections after v1.9.0 and the "Next promotion pass" section reflect that. Verify any individual tool's tier against the live catalog before relying on this document.
 
 ## Tier 1 — promoted (v1.6.0)

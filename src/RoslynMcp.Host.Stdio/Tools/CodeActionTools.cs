@@ -8,16 +8,13 @@ using RoslynMcp.Host.Stdio.Catalog;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry points for Roslyn code-action operations. Each shim body delegates
-/// to the corresponding <see cref="ToolDispatch"/> helper instead of carrying the
-/// 7-line dispatch boilerplate inline — the canary for the WS1 inline-dispatch pattern
-/// subsequently rolled out across 87+ tool methods in phases 1.3-1.6.
+/// MCP tool entry points for Roslyn code-action operations.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The <see cref="ICodeActionService.GetCodeActionsAsync"/> result type is
 /// <see cref="RoslynMcp.Core.Models.CodeActionListDto"/> (a <c>count / hint / actions</c>
-/// record) rather than a raw <c>IReadOnlyList&lt;CodeActionDto&gt;</c> so the FLAG-6B
+/// record) rather than a raw <c>IReadOnlyList&lt;CodeActionDto&gt;</c> so the
 /// empty-result hint lives in the service — making every tool body in this file a
 /// pure dispatch.
 /// </para>
@@ -90,8 +87,6 @@ public static class CodeActionTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "apply_code_action", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.CodeAction,
             invokedRoute: "apply_code_action");
 }

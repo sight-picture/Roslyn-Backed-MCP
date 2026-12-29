@@ -2,7 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Diagnostics;
-using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -29,7 +29,7 @@ public sealed class ServerObservabilitySinkTests
             details = reporter.ReportUnexpected(
                 exception,
                 UnexpectedExceptionCategory.ToolCall);
-            publicEnvelope = ToolErrorHandler.ClassifyAndFormat(exception, "synthetic_tool");
+            publicEnvelope = ToolExecutionTestHarness.ClassifyAndFormat(exception, "synthetic_tool");
         }
 
         Assert.AreEqual(correlationId, details.Public.CorrelationId);

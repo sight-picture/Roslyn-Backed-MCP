@@ -32,7 +32,7 @@ public sealed class SymbolRelationshipService : ISymbolRelationshipService
         var symbol = await SymbolResolver.ResolveAsync(solution, locator, ct).ConfigureAwait(false);
         if (symbol is not INamedTypeSymbol namedType) return null;
 
-        // BUG-006: For interface symbols, FindDerivedClassesAsync returns nothing (it only walks
+        // For interface symbols, FindDerivedClassesAsync returns nothing (it only walks
         // class inheritance) and namedType.BaseType is also null, so the legacy implementation
         // produced an empty hierarchy for every interface. Use FindImplementationsAsync to find
         // implementing types and FindDerivedInterfacesAsync to find sub-interfaces, and treat
@@ -437,7 +437,7 @@ public sealed class SymbolRelationshipService : ISymbolRelationshipService
     }
 
     /// <summary>
-    /// FLAG-006: shared helper that promotes a type-token resolution to the enclosing member when
+    /// Shared helper that promotes a type-token resolution to the enclosing member when
     /// the caller requested <c>preferDeclaringMember</c>. Used by both <see cref="GetSignatureHelpAsync"/>
     /// and <see cref="GetSymbolRelationshipsAsync"/>.
     /// </summary>

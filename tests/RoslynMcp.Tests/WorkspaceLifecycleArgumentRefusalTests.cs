@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Protocol;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
@@ -147,7 +146,7 @@ public sealed class WorkspaceLifecycleArgumentRefusalTests
         Assert.AreEqual(parameter, exception.ParamName);
         StringAssert.Contains(exception.PublicMessage, correction);
         Assert.IsFalse(exception.Message.Contains(Sentinel, StringComparison.Ordinal));
-        AssertEnvelope(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_load"), correction, path);
+        AssertEnvelope(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_load"), correction, path);
     }
 
     private static void AssertEnvelope(string raw, string correction, string? path)

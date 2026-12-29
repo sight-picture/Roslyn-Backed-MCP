@@ -17,7 +17,7 @@ public sealed record PreviewStoreOptions
     public int TtlMinutes { get; init; } = 5;
 
     /// <summary>
-    /// Item 6 (v1.18, <c>preview-token-cross-process-handoff</c>): when set, composite preview
+    /// When set, composite preview
     /// tokens are persisted to disk under this directory so a separate <c>roslynmcp</c> process
     /// (e.g. an apply-phase sub-agent) can redeem them. <see langword="null"/> = in-memory only
     /// (default, preserves pre-v1.18 behavior). Set via <c>ROSLYNMCP_PREVIEW_PERSIST_DIR</c>.

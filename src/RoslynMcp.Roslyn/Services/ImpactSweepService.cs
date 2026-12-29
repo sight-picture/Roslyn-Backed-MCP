@@ -7,7 +7,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 9 implementation. Runs three sub-queries in parallel:
+/// Runs three sub-queries in parallel:
 /// <list type="number">
 ///   <item><description>Cross-solution references for the target symbol.</description></item>
 ///   <item><description>Switch-exhaustiveness diagnostics (CS8509, CS8524, IDE0072) project-wide.</description></item>
@@ -70,7 +70,7 @@ public sealed class ImpactSweepService : IImpactSweepService
         var isStaticExtensionHost = resolvedSymbol is INamedTypeSymbol { IsStatic: true } host &&
             host.GetMembers().OfType<IMethodSymbol>().Any(m => m.IsExtensionMethod);
 
-        // Item 10: when the swept symbol is a property carrying a JSON/DataMember attribute,
+        // When the swept symbol is a property carrying a JSON/DataMember attribute,
         // surface paired-DTO mapper findings (To*/From* asymmetry).
         var persistenceFindings = await CollectPersistenceLayerFindingsAsync(workspaceId, locator, ct).ConfigureAwait(false);
 
@@ -107,7 +107,7 @@ public sealed class ImpactSweepService : IImpactSweepService
     }
 
     /// <summary>
-    /// Item 10 implementation. If the target symbol is a property:
+    /// If the target symbol is a property:
     /// <list type="number">
     ///   <item><description>Collect serialization attributes on the property (<c>JsonPropertyName</c>, <c>JsonInclude</c>, <c>DataMember</c>).</description></item>
     ///   <item><description>Find sibling DTO types in the solution that contain a property with the same name (or matching <c>JsonPropertyName</c>).</description></item>

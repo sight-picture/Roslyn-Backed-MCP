@@ -2,6 +2,7 @@ using System.Text.Json;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Resources;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -54,7 +55,7 @@ public sealed class WorkspaceResourceTests : SharedWorkspaceTestBase
             }
             Assert.IsInstanceOfType<IPublicMessageException>(cause);
             Assert.AreEqual(item.Parameter, cause.ParamName);
-            using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(cause, "resource"));
+            using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(cause, "resource"));
             Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
             Assert.AreEqual(item.Message, doc.RootElement.GetProperty("message").GetString());
             Assert.AreEqual(nameof(ArgumentException), doc.RootElement.GetProperty("exceptionType").GetString());
@@ -71,7 +72,7 @@ public sealed class WorkspaceResourceTests : SharedWorkspaceTestBase
             WorkspaceResources.GetSourceFileLines(WorkspaceExecutionGate, WorkspaceManager, WorkspaceId, path, $"{total + 1}-{total + 2}"));
         Assert.IsInstanceOfType<IPublicMessageException>(eof);
         Assert.AreEqual("lineRange", eof.ParamName);
-        using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(eof, "resource"));
+        using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(eof, "resource"));
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
         Assert.AreEqual($"Parameter 'lineRange' startLine ({total + 1}) is past the end of the file ({total} lines).", doc.RootElement.GetProperty("message").GetString());
         Assert.AreEqual(nameof(ArgumentOutOfRangeException), doc.RootElement.GetProperty("exceptionType").GetString());

@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests.Skills;
 
@@ -52,7 +52,7 @@ public sealed class ArchiveOldReportsScriptTests
     }
 
     [TestMethod]
-    public void Script_DryRun_PerformsNoFilesystemMutations()
+    public async Task Script_DryRun_PerformsNoFilesystemMutations()
     {
         var scriptPath = ResolveScriptPath();
         var reportsDir = SeedAuditReports(_tempRoot, oldFileCount: 3, youngFileCount: 2);
@@ -62,7 +62,7 @@ public sealed class ArchiveOldReportsScriptTests
             .OrderBy(p => p, StringComparer.Ordinal)
             .ToArray();
 
-        var result = RunPwshScript(scriptPath, _tempRoot, dryRun: true, olderThanDays: 30);
+        var result = await RunPwshScriptAsync(scriptPath, _tempRoot, dryRun: true, olderThanDays: 30);
 
         Assert.AreEqual(0, result.ExitCode,
             $"archive-old-reports.ps1 -DryRun failed with exit code {result.ExitCode}. " +
@@ -83,7 +83,7 @@ public sealed class ArchiveOldReportsScriptTests
     }
 
     [TestMethod]
-    public void Script_DryRun_DoesNotProposeArchivingPinnedFiles()
+    public async Task Script_DryRun_DoesNotProposeArchivingPinnedFiles()
     {
         var scriptPath = ResolveScriptPath();
         var reportsDir = SeedAuditReports(_tempRoot, oldFileCount: 0, youngFileCount: 0);
@@ -98,7 +98,7 @@ public sealed class ArchiveOldReportsScriptTests
             File.SetLastWriteTimeUtc(path, ancient);
         }
 
-        var result = RunPwshScript(scriptPath, _tempRoot, dryRun: true, olderThanDays: 30);
+        var result = await RunPwshScriptAsync(scriptPath, _tempRoot, dryRun: true, olderThanDays: 30);
 
         Assert.AreEqual(0, result.ExitCode,
             $"archive-old-reports.ps1 -DryRun failed with exit code {result.ExitCode}. " +
@@ -117,12 +117,12 @@ public sealed class ArchiveOldReportsScriptTests
     }
 
     [TestMethod]
-    public void Script_ApplyMode_IsIdempotent()
+    public async Task Script_ApplyMode_IsIdempotent()
     {
         var scriptPath = ResolveScriptPath();
         var reportsDir = SeedAuditReports(_tempRoot, oldFileCount: 2, youngFileCount: 1);
 
-        var firstRun = RunPwshScript(scriptPath, _tempRoot, dryRun: false, olderThanDays: 30);
+        var firstRun = await RunPwshScriptAsync(scriptPath, _tempRoot, dryRun: false, olderThanDays: 30);
         Assert.AreEqual(0, firstRun.ExitCode,
             $"First apply run failed with exit code {firstRun.ExitCode}. stdout: {firstRun.StdOut} stderr: {firstRun.StdErr}");
 
@@ -142,7 +142,7 @@ public sealed class ArchiveOldReportsScriptTests
             string.Join(", ", movedFiles));
 
         // Second run — should be a no-op (no candidates remain in the top-level dir).
-        var secondRun = RunPwshScript(scriptPath, _tempRoot, dryRun: false, olderThanDays: 30);
+        var secondRun = await RunPwshScriptAsync(scriptPath, _tempRoot, dryRun: false, olderThanDays: 30);
         Assert.AreEqual(0, secondRun.ExitCode,
             $"Second (idempotent) apply run failed with exit code {secondRun.ExitCode}. " +
             $"stdout: {secondRun.StdOut} stderr: {secondRun.StdErr}");
@@ -196,7 +196,7 @@ public sealed class ArchiveOldReportsScriptTests
         return reportsDir;
     }
 
-    private static PwshResult RunPwshScript(string scriptPath, string repoRoot, bool dryRun, int olderThanDays)
+    private static Task<PwshScriptResult> RunPwshScriptAsync(string scriptPath, string repoRoot, bool dryRun, int olderThanDays)
     {
         var args = new List<string>
         {
@@ -211,42 +211,10 @@ public sealed class ArchiveOldReportsScriptTests
             args.Add("-DryRun");
         }
 
-        var pwshExecutable = ResolvePwshExecutable();
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = pwshExecutable,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var a in args)
-        {
-            psi.ArgumentList.Add(a);
-        }
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Failed to start '{pwshExecutable}'.");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        if (!proc.WaitForExit(milliseconds: 60_000))
-        {
-            proc.Kill(entireProcessTree: true);
-            throw new TimeoutException("pwsh archive-old-reports.ps1 invocation timed out after 60s.");
-        }
-
-        return new PwshResult(proc.ExitCode, stdout, stderr);
-    }
-
-    private static string ResolvePwshExecutable()
-    {
-        // Use the platform's conventional PowerShell 7 executable name.
-        if (OperatingSystem.IsWindows())
-        {
-            return "pwsh.exe";
-        }
-        return "pwsh";
+        return PwshScriptRunner.RunAsync(
+            args,
+            timeout: TimeSpan.FromSeconds(60),
+            description: "pwsh archive-old-reports.ps1");
     }
 
     private static int CountOccurrences(string haystack, string needle)
@@ -264,6 +232,4 @@ public sealed class ArchiveOldReportsScriptTests
         }
         return count;
     }
-
-    private sealed record PwshResult(int ExitCode, string StdOut, string StdErr);
 }

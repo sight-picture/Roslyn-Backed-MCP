@@ -7,9 +7,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// MCP tool entry points for cross-project refactorings (move-type-to-project,
-/// extract-interface-cross-project, dependency-inversion). WS1 phase 1.6 — each
-/// shim body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>
-/// instead of carrying the dispatch boilerplate inline.
+/// extract-interface-cross-project, dependency-inversion).
 /// </summary>
 [McpServerToolType]
 public static class CrossProjectRefactoringTools

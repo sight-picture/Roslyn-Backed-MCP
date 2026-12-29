@@ -3,7 +3,7 @@ namespace RoslynMcp.Core.Models;
 /// <summary>
 /// Per-request observability summary attached to every tool response under the <c>_meta</c> key.
 /// Lets clients observe concurrency-gate state, queue wait time, and lock-hold time without
-/// depending on a protocol logging capability. See FLAG-D root cause discussion.
+/// depending on a protocol logging capability.
 /// </summary>
 /// <param name="GateMode">
 /// The gate this request was serialized through: <c>rw-lock</c> (per-workspace reader/writer

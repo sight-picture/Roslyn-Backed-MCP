@@ -1,12 +1,13 @@
 # ci-weekly-schedule-duplicates-daily-base-suite — BLOCKED: operator decision on the weekly ci suite leg
 
-**row:** `ci-weekly-schedule-duplicates-daily-base-suite` · **pri:** `Low` · **size:** `M` · **verified:** `b13d25947d983b6b22e5108fc834b8e5cce75e8b`
+**row:** `ci-weekly-schedule-duplicates-daily-base-suite` · **pri:** `Low` · **size:** `M`
 
 ## Anchors
 
-- `.github/workflows/ci.yml` — `schedule: cron "45 5 * * 1"`; the dispatch/schedule leg runs `./eng/verify-release.ps1 -Configuration Release` (unsharded, coverage, network).
-- `.github/workflows/verify-release-base.yml` — `cron "15 6 * * *"`; runs `./eng/verify-release.ps1 -Configuration Release -NoCoverage` (unsharded, network). Release evidence C1: not to be changed.
-- `CI_POLICY.md` — § Trigger And Routing Contract, § Release Evidence C5, § Docs Route Test Selection (exposure rule names the Monday schedule).
+- `.github/workflows/ci.yml` — weekly Monday05:45UTC schedule and dispatch suite leg.
+- `.github/workflows/verify-release-base.yml` — daily06:15UTC base suite; release evidence C1 remains unchanged.
+- `eng/verify-release.ps1` — shared unsharded verifier; weekly includes coverage/network, daily uses NoCoverage/network.
+- `CI_POLICY.md` — Trigger And Routing Contract, Release Evidence C5 and docs-route exposure rule.
 
 ## Acceptance
 

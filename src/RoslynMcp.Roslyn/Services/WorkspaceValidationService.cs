@@ -7,7 +7,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 5 implementation. Composes the four primitives an agent typically runs after an edit:
+/// Composes the four primitives an agent typically runs after an edit:
 /// <list type="number">
 ///   <item><description><see cref="ICompileCheckService.CheckAsync"/> across the whole workspace.</description></item>
 ///   <item><description>Filtering of compiler/analyzer diagnostics down to severity <c>Error</c>.</description></item>

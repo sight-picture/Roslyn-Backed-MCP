@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 using static RoslynMcp.Tests.TestInfrastructure.InterfaceExtractionTestContext;
 
 namespace RoslynMcp.Tests;
@@ -158,7 +159,7 @@ public sealed class CrossProjectPartialTypeMoveIntegrationTests : IsolatedWorksp
             CrossProjectRefactoringTools.PreviewMoveTypeToProject(WorkspaceExecutionGate, service, workspace.WorkspaceId,
                 sourcePath, TypeName, "Contracts", DestinationNamespace));
 
-        var json = ToolErrorHandler.ClassifyAndFormat(exception, "move_type_to_project_preview");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(exception, "move_type_to_project_preview");
         using var envelope = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", envelope.RootElement.GetProperty("exceptionType").GetString());

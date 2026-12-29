@@ -35,7 +35,7 @@ public sealed class SnippetAnalysisService : ISnippetAnalysisService
         var usingBlock = string.Join("\n", allUsings.Select(u => $"using {u};"));
         var (wrappedCode, userStartLine, userStartColumn) = WrapCode(code, kind, usingBlock, allUsings.Count);
 
-        // UX-001/FLAG-C: Diagnostics from the wrapped source carry line/column positions relative
+        // Diagnostics from the wrapped source carry line/column positions relative
         // to the wrapper, not the user's input. Subtract userStartLine from the wrapped line, and
         // for diagnostics that land on the first wrapped user line also subtract the column prefix
         // length (the wrapper text inserted before the user code). Subsequent user lines start at

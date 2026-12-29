@@ -10,7 +10,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 6 implementation. Pattern grammar:
+/// Pattern grammar:
 /// <list type="bullet">
 ///   <item><description><c>__name__</c> (two underscores on each side) is a capture placeholder that matches any node of compatible kind.</description></item>
 ///   <item><description>Everything else must match structurally via <see cref="SyntaxFactory.AreEquivalent(SyntaxNode?, SyntaxNode?, bool)"/> (trivia ignored).</description></item>

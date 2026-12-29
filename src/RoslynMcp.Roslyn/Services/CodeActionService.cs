@@ -76,7 +76,7 @@ public sealed class CodeActionService : ICodeActionService
         var text = await document.GetTextAsync(ct).ConfigureAwait(false);
         var span = CreateSpan(text, startLine, startColumn, endLine, endColumn);
 
-        // FLAG-6C: track which actions came from a code-fix provider vs a refactoring provider so
+        // Track which actions came from a code-fix provider vs a refactoring provider so
         // the Kind column reflects the real category instead of always returning "Unknown".
         var fixActions = new List<CodeAction>();
         var refactoringActions = new List<CodeAction>();
@@ -109,7 +109,7 @@ public sealed class CodeActionService : ICodeActionService
     }
 
     /// <summary>
-    /// Wrap the action list with the FLAG-6B empty-result hint. The hint lives here (not
+    /// Wrap the action list with the empty-result hint. The hint lives here (not
     /// in the Tool shim) so the generated MCP dispatch shim can use the ordinary
     /// ToolDispatch.ReadByWorkspaceIdAsync&lt;TDto&gt; path without custom result-shaping.
     /// Serialized JSON shape is preserved byte-identical: { count, hint, actions } in camelCase.
@@ -128,7 +128,7 @@ public sealed class CodeActionService : ICodeActionService
     }
 
     /// <summary>
-    /// FLAG-6C: Pick a meaningful Kind for a code action. Roslyn's <c>CodeAction.Tags</c> may
+    /// Pick a meaningful Kind for a code action. Roslyn's <c>CodeAction.Tags</c> may
     /// contain semantic tags like "Refactoring" / "Style" / "Quality"; if not, fall back to the
     /// caller-provided default (CodeFix vs Refactoring derived from which provider produced it).
     /// </summary>

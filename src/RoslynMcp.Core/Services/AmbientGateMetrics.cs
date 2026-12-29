@@ -163,7 +163,7 @@ public sealed class GateMetricsBuilder
         {
             if (_activeGateDepth <= 0)
             {
-                throw new InvalidOperationException("Gate timing exit did not have a matching entry.");
+                throw InvalidOperationErrors.Internal("Gate timing exit did not have a matching entry.");
             }
 
             if (--_activeGateDepth == 0)

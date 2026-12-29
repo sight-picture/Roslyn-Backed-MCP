@@ -32,7 +32,7 @@ public static class ImpactSweepTools
         [Description("Optional: 1-based column number")] int? column = null,
         [Description("Optional: stable symbol handle returned by other semantic tools")] string? symbolHandle = null,
         [Description("Optional: fully qualified metadata name (preferred when caller knows the symbol shape)")] string? metadataName = null,
-        [Description("When true, drops per-reference preview text to keep the response small for high-fan-out symbols. File path + line + column + classification still populated. Default false preserves the v1.18 shape.")] bool summary = false,
+        [Description("When true, drops per-reference preview text to keep the response small for high-fan-out symbols. File path + line + column + classification still populated. Default false includes preview text.")] bool summary = false,
         [Description("Optional cap on items per category (References, MapperCallsites, SwitchExhaustivenessIssues). Use together with summary=true on extremely high-fan-out symbols.")] int? maxItemsPerCategory = null,
         CancellationToken ct = default)
     {

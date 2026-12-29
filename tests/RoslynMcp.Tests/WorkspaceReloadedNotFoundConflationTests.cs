@@ -24,7 +24,7 @@ public sealed class WorkspaceReloadedNotFoundConflationTests
     /// surface as <c>NotFound</c>, not <c>WorkspaceReloadedDuringCall</c>, even when
     /// <c>StaleAction="auto-reloaded"</c> is stamped. Verifies the
     /// <see cref="GateMetricsBuilder.ReloadConfirmedNotFound"/> flag is respected by
-    /// <see cref="ToolErrorHandler.ClassifyAndFormat"/>.
+    /// <see cref="ToolExecutionTestHarness.ClassifyAndFormat"/>.
     /// </summary>
     [TestMethod]
     public async Task DocumentNotFound_WithAutoReloadedAndReloadConfirmedNotFound_SurfacesNotFound()

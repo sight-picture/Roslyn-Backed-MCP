@@ -10,6 +10,7 @@ using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 using static RoslynMcp.Tests.TestInfrastructure.InterfaceExtractionTestContext;
 
 namespace RoslynMcp.Tests;
@@ -66,7 +67,7 @@ public sealed class MovedDeclarationFileOwnershipIntegrationTests : IsolatedWork
                     nestedType, "Original", "Destination", route == "new-file" ? targetPath : null));
 
         var tool = route == "cross-project" ? "move_type_to_project_preview" : "change_type_namespace_preview";
-        var json = ToolErrorHandler.ClassifyAndFormat(exception, tool);
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(exception, tool);
         using var envelope = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", envelope.RootElement.GetProperty("exceptionType").GetString());

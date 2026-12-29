@@ -102,7 +102,7 @@ public sealed class ExpandedSurfaceIntegrationTests : SharedWorkspaceTestBase
             (positionError, "probe_position"),
         })
         {
-            using var document = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(error, toolName));
+            using var document = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(error, toolName));
             var message = document.RootElement.GetProperty("message").GetString();
             StringAssert.Contains(message, "document in the loaded workspace");
             Assert.IsFalse(message!.Contains(missingPath, StringComparison.Ordinal));

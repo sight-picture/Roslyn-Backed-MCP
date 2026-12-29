@@ -250,7 +250,7 @@ public sealed class HostArgumentRefusalEnvelopeTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(parameter, ex.ParamName);
         var info = ToolErrorHandler.ClassifyError(ex, tool);
         Assert.AreEqual(parameter, info.ParamName);
-        Assert.AreEqual(ToolErrorHandler.ErrorCategories.InvalidArgument, info.Category);
+        Assert.AreEqual(ToolErrorHandler.ToolErrorCategory.InvalidArgument, info.Category);
         Assert.AreEqual(ex.PublicMessage, info.Message);
         StringAssert.Contains(info.Message, correction);
         Assert.IsFalse(info.Message.Contains(Sentinel, StringComparison.Ordinal));

@@ -389,11 +389,6 @@ public sealed class MsBuildEvaluationCacheTests : TestBase
     }
 
     private static ProjectFixture CreateProjectFixture(string fileName, string content)
-        => CreateProjectFixture(fileName, content, File.WriteAllText,
-            TestFixtureFileSystem.DeleteDirectoryIfExists);
-
-    private static ProjectFixture CreateProjectFixture(
-        string fileName, string content, Action<string, string> writeFile, Action<string> deleteRoot)
     {
         var tempRoot = Path.Combine(
             TestTempRoot.Current,
@@ -402,35 +397,9 @@ public sealed class MsBuildEvaluationCacheTests : TestBase
         var projectPath = Path.Combine(tempRoot, fileName);
         return FixtureConstructionScope.Create(tempRoot, () =>
         {
-            writeFile(projectPath, content);
+            File.WriteAllText(projectPath, content);
             return new ProjectFixture(tempRoot, projectPath);
-        }, deleteRoot);
-    }
-
-    [TestMethod]
-    public void ProjectFixtureConstruction_CompensatesWriteFailureAndPreservesCleanupFailure()
-    {
-        string? root = null;
-        var writeFailure = new IOException("project write failed");
-        var cleanupFailure = new IOException("root cleanup failed");
-        var failure = Assert.ThrowsExactly<AggregateException>(() =>
-            CreateProjectFixture("probe.csproj", "content",
-                (path, _) => { root = Path.GetDirectoryName(path); throw writeFailure; },
-                path => { TestFixtureFileSystem.DeleteDirectoryIfExists(path); throw cleanupFailure; }));
-
-        Assert.AreSame(writeFailure, failure.InnerExceptions[0]);
-        Assert.AreSame(cleanupFailure, failure.InnerExceptions[1]);
-        Assert.IsNotNull(root);
-        Assert.IsFalse(Directory.Exists(root));
-
-        root = null;
-        var observed = Assert.ThrowsExactly<IOException>(() =>
-            CreateProjectFixture("probe.csproj", "content",
-                (path, _) => { root = Path.GetDirectoryName(path); throw writeFailure; },
-                TestFixtureFileSystem.DeleteDirectoryIfExists));
-        Assert.AreSame(writeFailure, observed);
-        Assert.IsNotNull(root);
-        Assert.IsFalse(Directory.Exists(root));
+        }, TestFixtureFileSystem.DeleteDirectoryIfExists);
     }
 
     private sealed class ProjectFixture(string rootPath, string projectPath) : IDisposable

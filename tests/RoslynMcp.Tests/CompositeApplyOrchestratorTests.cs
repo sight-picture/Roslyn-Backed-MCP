@@ -1205,7 +1205,7 @@ public sealed class CompositeApplyOrchestratorTests
             orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None));
 
         using var envelope = JsonDocument.Parse(
-            RoslynMcp.Host.Stdio.Tools.ToolErrorHandler.ClassifyAndFormat(exception, "apply_composite"));
+            ToolExecutionTestHarness.ClassifyAndFormat(exception, "apply_composite"));
         Assert.AreEqual("PreviewTokenStale", envelope.RootElement.GetProperty("category").GetString());
         var message = envelope.RootElement.GetProperty("message").GetString()!;
         StringAssert.Contains(message, "EnvelopeTarget.cs");

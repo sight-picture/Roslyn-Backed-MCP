@@ -24,18 +24,17 @@ public interface IPreviewStore
 
     /// <summary>
     /// Stores a preview along with whether its diff was truncated by the per-solution /
-    /// per-file caps in <see cref="Helpers.SolutionDiffHelper"/>. The apply path refuses to
+    /// per-file caps in <c>RoslynMcp.Roslyn.Helpers.SolutionDiffHelper</c>. The apply path refuses to
     /// redeem a truncated preview unless the caller opts into a blind apply via <c>force: true</c>.
     /// </summary>
     string Store(string workspaceId, Solution modifiedSolution, int workspaceVersion, string description, bool diffTruncated);
 
     /// <summary>
-    /// Same as the <paramref name="diffTruncated"/> overload, plus a producer-family
-    /// <paramref name="kind"/> so an apply route can verify provenance before mutating.
+    /// Stores a preview with a producer-family <paramref name="kind"/> so apply can verify provenance.
     /// </summary>
     /// <remarks>
-    /// Default implementation drops <paramref name="kind"/> and delegates to the untagged
-    /// overload so test fakes keep compiling; only stores that persist provenance override it.
+    /// Default implementation drops <paramref name="kind"/> so test fakes keep compiling; only
+    /// stores that persist provenance override it.
     /// </remarks>
     /// <param name="kind">The producer family that created this preview.</param>
     string Store(
@@ -49,7 +48,7 @@ public interface IPreviewStore
 
     /// <summary>
     /// Convenience overload: derives the truncated flag from the presence of
-    /// <see cref="Helpers.SolutionDiffHelper.TruncatedSentinelFilePath"/> in <paramref name="changes"/>.
+    /// <c>RoslynMcp.Roslyn.Helpers.SolutionDiffHelper.TruncatedSentinelFilePath</c> in <paramref name="changes"/>.
     /// </summary>
     string Store(
         string workspaceId,
@@ -59,13 +58,11 @@ public interface IPreviewStore
         IReadOnlyList<FileChangeDto> changes);
 
     /// <summary>
-    /// Same as the <paramref name="changes"/> overload, plus a producer-family
-    /// <paramref name="kind"/> so an apply route can verify provenance before mutating.
+    /// Stores a preview from <paramref name="changes"/> with a producer-family <paramref name="kind"/>.
     /// </summary>
     /// <remarks>
-    /// Default implementation drops <paramref name="kind"/> and delegates to the untagged
-    /// overload so test fakes keep compiling. Untagged producers are
-    /// <see cref="PreviewKind.Unspecified"/>, which every apply route must accept.
+    /// Default implementation drops <paramref name="kind"/> so test fakes keep compiling. Untagged
+    /// producers are <see cref="PreviewKind.Unspecified"/>, which every apply route must accept.
     /// </remarks>
     /// <param name="kind">The producer family that created this preview.</param>
     string Store(

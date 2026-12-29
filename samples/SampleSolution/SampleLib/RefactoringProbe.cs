@@ -16,7 +16,7 @@ public class RefactoringProbe
         return doubled;
     }
 
-    // Line 21: expression suitable for "introduce variable"
+    // Line 22: expression suitable for "introduce variable"
     public double CalculateArea(double radius)
     {
         return Math.PI * radius * radius;
@@ -29,7 +29,7 @@ public class RefactoringProbe
         return greeting;
     }
 
-    // Lines 35-39: extract a region that REASSIGNS an existing local. The previous extract
+    // Lines 38-40: extract a region that REASSIGNS an existing local. The previous extract
     // method implementation always emitted `var result = M(...)` at the call site, producing
     // CS0136+CS0841. Post-fix it must emit `result = M(...)` (plain assignment) so the
     // extracted method can be applied without breaking compilation.

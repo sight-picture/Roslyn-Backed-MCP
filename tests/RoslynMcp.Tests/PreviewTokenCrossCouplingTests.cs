@@ -4,8 +4,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -277,7 +277,7 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
 
         var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(async () =>
             await RefactoringService.ApplyRefactoringAsync(token, "test_apply", CancellationToken.None));
-        var json = ToolErrorHandler.ClassifyAndFormat(error, "refactoring_apply");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(error, "refactoring_apply");
         using var envelope = JsonDocument.Parse(json);
         var publishedMessage = envelope.RootElement.GetProperty("message").GetString()!;
         Assert.IsTrue(envelope.RootElement.GetProperty("error").GetBoolean(), json);

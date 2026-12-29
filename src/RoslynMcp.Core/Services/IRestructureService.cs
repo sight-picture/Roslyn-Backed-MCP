@@ -3,7 +3,7 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Item 6: syntax-tree pattern-based find-and-replace. The service parses <c>pattern</c> and
+/// Syntax-tree pattern-based find-and-replace. The service parses <c>pattern</c> and
 /// <c>goal</c> as C# syntax fragments where <c>__name__</c> identifiers act as capture
 /// placeholders: each occurrence matches any sub-expression / statement in the scoped
 /// documents, then is substituted when the goal is re-rendered for the rewrite.

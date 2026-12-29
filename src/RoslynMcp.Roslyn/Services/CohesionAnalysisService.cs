@@ -353,7 +353,7 @@ public sealed class CohesionAnalysisService : ICohesionAnalysisService
     /// For each method, build two maps:
     /// - <c>methodFieldMap</c>: the field/property names the method accesses (used for SharedFields output).
     /// - <c>methodCallMap</c>: the owned method symbols the method calls (used for cluster connectivity).
-    /// Splitting these prevents BUG-N9 where a private helper showed up both as a method node AND
+    /// Splitting these prevents the case where a private helper showed up both as a method node AND
     /// inside the SharedFields list of its caller's cluster.
     /// </summary>
     private static (Dictionary<IMethodSymbol, HashSet<string>> Fields, Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> Calls) BuildMethodAccessMaps(
@@ -517,7 +517,7 @@ public sealed class CohesionAnalysisService : ICohesionAnalysisService
     /// - <c>fields</c>: instance/static fields and properties on the containing type that the method reads or writes.
     /// - <c>calls</c>: ordinary methods on the containing type that the method calls.
     ///
-    /// Keeping these separated fixes BUG-N9 — previously private-helper names were merged into
+    /// Keeping these separated: previously private-helper names were merged into
     /// the same set as field names, so the SharedFields output for an LCOM4 cluster ended up
     /// containing helper-method names alongside real fields.
     /// </summary>
@@ -641,7 +641,7 @@ public sealed class CohesionAnalysisService : ICohesionAnalysisService
         // Build adjacency: two methods are connected if they share any field/property access OR
         // any owned-method call. The two relationships are kept in separate maps so
         // that cluster connectivity considers both, while SharedFields output only contains
-        // real field/property names (BUG-N9).
+        // real field/property names.
         var methodSymbols = methodFieldMap.Keys.ToList();
         var parent = new Dictionary<IMethodSymbol, IMethodSymbol>(SymbolEqualityComparer.Default);
         foreach (var method in methodSymbols)

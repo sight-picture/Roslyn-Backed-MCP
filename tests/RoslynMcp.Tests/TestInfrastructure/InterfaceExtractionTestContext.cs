@@ -67,7 +67,6 @@ internal static class InterfaceExtractionTestContext
                 string.Join(",", compilation.GetDiagnostics().Select(d => d.Id).Distinct().Order(StringComparer.Ordinal).Take(20)));
         }
         var context = string.Join(Environment.NewLine, facts);
-        Console.WriteLine(context);
         Assert.AreEqual(0, errors.Length, context);
         foreach (var project in workspaceManager.GetCurrentSolution(workspaceId).Projects)
             Assert.AreEqual(NullableContextOptions.Enable, (await project.GetCompilationAsync())!.Options.NullableContextOptions, project.Name);

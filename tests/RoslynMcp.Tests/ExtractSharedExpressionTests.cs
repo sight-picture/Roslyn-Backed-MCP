@@ -270,7 +270,6 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         }
         catch (Exception error) when (error is not AssertFailedException)
         {
-            Console.WriteLine("TYPE-POSITION:" + line + ":" + start + ":" + end + ":" + error);
             Assert.IsInstanceOfType<PublicArgumentException>(error);
             Assert.AreEqual("exampleStartColumn", ((ArgumentException)error).ParamName);
         }

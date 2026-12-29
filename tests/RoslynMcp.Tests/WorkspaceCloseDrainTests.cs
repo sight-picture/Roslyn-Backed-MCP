@@ -554,7 +554,7 @@ public sealed class WorkspaceCloseDrainTests
             inDirProcess = await StartLongLivedProcessUnderAsync(Path.Combine(workingDirectory, "host"));
             var inDirPid = inDirProcess.Id;
             var logger = new RecordingLogger();
-            var reporter = new RecordingUnexpectedExceptionReporter();
+            var reporter = new RecordingUnexpectedExceptionReporter("test-correlation");
 
             var json = await WorkspaceTools.CloseWorkspaceCore(
                 gate: new PassthroughGate(),
@@ -627,7 +627,7 @@ public sealed class WorkspaceCloseDrainTests
             Assert.IsTrue(parent.WaitForExit(10_000), "The candidate must exit before the drain resolves it.");
 
             var logger = new RecordingLogger();
-            var reporter = new RecordingUnexpectedExceptionReporter();
+            var reporter = new RecordingUnexpectedExceptionReporter("test-correlation");
             var candidate = enumerated;
 
             var json = await WorkspaceTools.CloseWorkspaceCore(
@@ -683,7 +683,7 @@ public sealed class WorkspaceCloseDrainTests
         {
             inDirProcess = await StartLongLivedProcessUnderAsync(Path.Combine(workingDirectory, "host"));
             var inDirPid = inDirProcess.Id;
-            var reporter = new RecordingUnexpectedExceptionReporter();
+            var reporter = new RecordingUnexpectedExceptionReporter("test-correlation");
 
             var json = await WorkspaceTools.CloseWorkspaceCore(
                 gate: new PassthroughGate(),
@@ -1063,7 +1063,7 @@ public sealed class WorkspaceCloseDrainTests
         const string expectedWorkspaceId = "test-ws-drain-outcome";
         var loadedPath = Path.Combine(Path.GetTempPath(), "repo", "DrainOutcome.slnx");
         using var callerCancellation = new CancellationTokenSource();
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter("test-correlation");
         var commandRunner = new RecordingDotnetCommandRunner
         {
             Outcome = outcome,
@@ -1502,19 +1502,6 @@ public sealed class WorkspaceCloseDrainTests
                 DurationMs: 0,
                 StdOut: string.Empty,
                 StdErr: string.Empty);
-        }
-    }
-
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public List<(Exception Exception, UnexpectedExceptionCategory Category)> Reports { get; } = [];
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            Reports.Add((exception, category));
-            return PublicExceptionDetailPolicy.ProjectUnexpected(exception, correlationId: "test-correlation");
         }
     }
 

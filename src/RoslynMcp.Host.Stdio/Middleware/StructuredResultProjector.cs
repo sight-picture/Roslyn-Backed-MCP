@@ -101,7 +101,7 @@ internal static class StructuredResultProjector
             // not run. The request's arguments may already have been restored after an MRTR retry.
             // Restrict refinement to binding-like errors and preserve server-authored refusals.
             if (attempt.ArgumentNames is { } argumentNames &&
-                errorInfo.Category == ToolErrorHandler.ErrorCategories.InvalidArgument &&
+                errorInfo.Category == ToolErrorHandler.ToolErrorCategory.InvalidArgument &&
                 exception is not IPublicMessageException &&
                 UnknownArgumentDetector.DetectMissingRequiredNames(context, toolName, argumentNames) is { Count: > 0 } missing)
             {
@@ -110,11 +110,11 @@ internal static class StructuredResultProjector
                     : $"Required parameters {string.Join(", ", missing.Select(static name => $"'{name}'"))} " +
                       "are missing. Provide values and retry.";
                 errorInfo = new ToolErrorHandler.ErrorInfo(
-                    ToolErrorHandler.ErrorCategories.InvalidArgument,
+                    ToolErrorHandler.ToolErrorCategory.InvalidArgument,
                     message,
                     ParamName: missing[0]);
             }
-            var isInternalError = errorInfo.Category == ToolErrorHandler.ErrorCategories.InternalError;
+            var isInternalError = errorInfo.Category == ToolErrorHandler.ToolErrorCategory.InternalError;
             if (isInternalError && exceptionReporter is not null)
             {
                 exceptionReporter.ReportUnexpected(exception, UnexpectedExceptionCategory.ToolCall);

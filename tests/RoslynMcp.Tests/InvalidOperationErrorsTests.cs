@@ -1,6 +1,6 @@
 using System.Text.Json;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -19,7 +19,7 @@ public sealed class InvalidOperationErrorsTests
         Assert.AreEqual(detail, exception.Message);
         Assert.AreSame(inner, exception.InnerException);
         Assert.IsFalse(exception is IPublicMessageException);
-        using var document = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "some_tool"));
+        using var document = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "some_tool"));
         Assert.AreEqual("InvalidOperation", document.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("InvalidOperationException", document.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(document.RootElement.GetProperty("message").GetString(), "Check the tool contract");
@@ -30,7 +30,7 @@ public sealed class InvalidOperationErrorsTests
     public void PublicRefusal_StillReturnsAuthoredGuidanceAndHidesInner()
     {
         var exception = new PublicInvalidOperationException("Choose a valid operation.", new Exception("SECRET-SENTINEL"));
-        using var document = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "some_tool"));
+        using var document = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "some_tool"));
         Assert.AreEqual("Choose a valid operation.", document.RootElement.GetProperty("message").GetString());
         Assert.IsFalse(document.RootElement.ToString().Contains("SECRET-SENTINEL", StringComparison.Ordinal));
     }

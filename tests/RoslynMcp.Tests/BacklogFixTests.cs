@@ -14,7 +14,7 @@ namespace RoslynMcp.Tests;
 /// (<see cref="RoslynMcp.Host.Stdio.Tools.ToolErrorHandler"/>,
 /// <c>SnippetAnalysisService.AnalyzeAsync</c>) or reads through the assembly-shared
 /// <c>WorkspaceManager</c>'s <c>ConcurrentDictionary</c>-backed session table (<c>ListWorkspaces</c>,
-/// <c>GetCurrentSolution</c>, <c>HasSession</c>) and the synchronized <c>WorkspaceIdCache</c>
+/// <c>GetCurrentSolution</c>, <c>ContainsWorkspace</c>) and the synchronized <c>WorkspaceIdCache</c>
 /// (<c>GetOrLoadWorkspaceIdAsync</c>). No test method here calls <c>WorkspaceManager.LoadAsync</c>
 /// or <c>.Close</c> directly, so <c>[DoNotParallelize]</c> was removed after a >=3x repeated
 /// alongside-siblings run stayed green.
@@ -93,7 +93,7 @@ public sealed class BacklogFixTests : SharedWorkspaceTestBase
 
         foreach (var exception in exceptions)
         {
-            var envelope = ToolErrorHandler.ClassifyAndFormat(exception, "secret_safe_tool");
+            var envelope = ToolExecutionTestHarness.ClassifyAndFormat(exception, "secret_safe_tool");
 
             Assert.IsFalse(
                 envelope.Contains(sentinel, StringComparison.Ordinal),
@@ -108,13 +108,13 @@ public sealed class BacklogFixTests : SharedWorkspaceTestBase
     public void ToolErrorHandler_UnauthorizedAccess_ClassifiesWithoutDisclosingPath()
     {
         const string secretPath = "C:/private/tenant/solution.slnx";
-        var envelope = ToolErrorHandler.ClassifyAndFormat(
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(
             new UnauthorizedAccessException(secretPath),
             "workspace_load");
         using var json = JsonDocument.Parse(envelope);
 
         Assert.AreEqual(
-            ToolErrorHandler.ErrorCategories.PermissionDenied.ToString(),
+            ToolErrorHandler.ToolErrorCategory.PermissionDenied.ToString(),
             json.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(envelope.Contains(secretPath, StringComparison.OrdinalIgnoreCase));
     }
@@ -191,16 +191,16 @@ public sealed class BacklogFixTests : SharedWorkspaceTestBase
     }
 
     [TestMethod]
-    public void WorkspaceManager_HasSession_ReturnsFalseForNonexistent()
+    public void WorkspaceManager_ContainsWorkspace_ReturnsFalseForNonexistent()
     {
-        Assert.IsFalse(WorkspaceManager.HasSession("nonexistent-workspace-id"));
+        Assert.IsFalse(WorkspaceManager.ContainsWorkspace("nonexistent-workspace-id"));
     }
 
     [TestMethod]
-    public async Task WorkspaceManager_HasSession_ReturnsTrueForActive()
+    public async Task WorkspaceManager_ContainsWorkspace_ReturnsTrueForActive()
     {
         var workspaceId = await LoadSampleSolutionAsync();
-        Assert.IsTrue(WorkspaceManager.HasSession(workspaceId));
+        Assert.IsTrue(WorkspaceManager.ContainsWorkspace(workspaceId));
     }
 
     // ── Helper ──

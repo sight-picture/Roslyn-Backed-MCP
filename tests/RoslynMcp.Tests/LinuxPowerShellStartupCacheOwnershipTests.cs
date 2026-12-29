@@ -14,8 +14,10 @@ public sealed class LinuxPowerShellStartupCacheOwnershipTests
         var root = TestFixtureFileSystem.FindRepositoryRoot();
         var ci = File.ReadAllText(Path.Combine(root, ".github/workflows/ci.yml")).ReplaceLineEndings("\n");
         var publish = File.ReadAllText(Path.Combine(root, ".github/workflows/publish-nuget.yml")).ReplaceLineEndings("\n");
+        var verifyReleaseBase = File.ReadAllText(Path.Combine(root, ".github/workflows/verify-release-base.yml")).ReplaceLineEndings("\n");
         AssertInitialization(GetJob(ci, "validate"), linuxMatrix: true);
         AssertInitialization(GetJob(publish, "publish"), linuxMatrix: false);
+        AssertInitialization(GetJob(verifyReleaseBase, "verify-release-base"), linuxMatrix: false);
         foreach (var role in new[] { "route", "quality", "sdk_floor", "evidence_lint", "validate-gate" })
         {
             Assert.IsFalse(GetJob(ci, role).Contains("initialize-pwsh-startup-cache.sh", StringComparison.Ordinal), role);

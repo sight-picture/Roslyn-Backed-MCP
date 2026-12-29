@@ -370,14 +370,14 @@ public sealed class WorkspacePathMrtrWireTests
         }
 
         Assert.IsNotNull(validationError);
-        var envelope = ToolErrorHandler.ClassifyAndFormat(validationError, _toolName);
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(validationError, _toolName);
         using var document = JsonDocument.Parse(envelope);
         Assert.AreEqual(
-            ToolErrorHandler.ErrorCategories.InvalidArgument.ToString(),
+            ToolErrorHandler.ToolErrorCategory.InvalidArgument.ToString(),
             document.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(envelope.Contains(outsidePath, StringComparison.OrdinalIgnoreCase));
         Assert.IsFalse(envelope.Contains(
-            ToolErrorHandler.ErrorCategories.PermissionDenied.ToString(),
+            ToolErrorHandler.ToolErrorCategory.PermissionDenied.ToString(),
             StringComparison.Ordinal));
     }
 
@@ -408,7 +408,7 @@ public sealed class WorkspacePathMrtrWireTests
             var text = ((TextContentBlock)result.Content![0]).Text;
             using var payloadDocument = JsonDocument.Parse(text);
             var payload = payloadDocument.RootElement;
-            Assert.AreEqual(ToolErrorHandler.ErrorCategories.InvalidOperation.ToString(),
+            Assert.AreEqual(ToolErrorHandler.ToolErrorCategory.InvalidOperation.ToString(),
                 payload.GetProperty("category").GetString());
             Assert.AreEqual(_workspaceStatusToolName, payload.GetProperty("tool").GetString());
             Assert.IsFalse(text.Contains(privateFailureDetail, StringComparison.Ordinal),
@@ -458,7 +458,7 @@ public sealed class WorkspacePathMrtrWireTests
                            resultType.GetString() == "input_required");
             using var payloadDocument = JsonDocument.Parse(((TextContentBlock)result.Content![0]).Text);
             var payload = payloadDocument.RootElement;
-            Assert.AreEqual(ToolErrorHandler.ErrorCategories.InvalidArgument.ToString(),
+            Assert.AreEqual(ToolErrorHandler.ToolErrorCategory.InvalidArgument.ToString(),
                 payload.GetProperty("category").GetString());
         }
         finally
@@ -645,7 +645,7 @@ public sealed class WorkspacePathMrtrWireTests
             using var payloadDocument = JsonDocument.Parse(
                 result.GetProperty("content")[0].GetProperty("text").GetString()!);
             var payload = payloadDocument.RootElement;
-            Assert.AreEqual(ToolErrorHandler.ErrorCategories.InvalidArgument.ToString(),
+            Assert.AreEqual(ToolErrorHandler.ToolErrorCategory.InvalidArgument.ToString(),
                 payload.GetProperty("category").GetString());
         }
         finally

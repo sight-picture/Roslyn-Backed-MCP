@@ -1,6 +1,6 @@
 using System.Text.Json;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -19,7 +19,7 @@ public sealed class PublicMessageExceptionTests
         var ex = new PublicArgumentOutOfRangeException("Choose a line before EOF.", "lineRange");
         Assert.IsInstanceOfType<IPublicMessageException>(ex);
         Assert.AreEqual("lineRange", ex.ParamName);
-        using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "resource"));
+        using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "resource"));
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("Choose a line before EOF.", doc.RootElement.GetProperty("message").GetString());
         Assert.AreEqual(nameof(ArgumentOutOfRangeException), doc.RootElement.GetProperty("exceptionType").GetString());
@@ -50,7 +50,7 @@ public sealed class PublicMessageExceptionTests
     [TestMethod]
     public void ClassifyAndFormat_PublicArgumentException_VerbatimMessageAndBclExceptionType()
     {
-        var json = ToolErrorHandler.ClassifyAndFormat(
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(
             new PublicArgumentException("Parameter 'mode' must be one of: a, b.", "mode"), "some_tool");
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -63,7 +63,7 @@ public sealed class PublicMessageExceptionTests
     [TestMethod]
     public void ClassifyAndFormat_PublicInvalidOperationException_VerbatimMessageAndBclExceptionType()
     {
-        var json = ToolErrorHandler.ClassifyAndFormat(
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(
             new PublicInvalidOperationException("Run restore, then retry."), "some_tool");
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -76,7 +76,7 @@ public sealed class PublicMessageExceptionTests
     [TestMethod]
     public void ClassifyAndFormat_PlainArgumentException_StillReportsThrownTypeName()
     {
-        var json = ToolErrorHandler.ClassifyAndFormat(new ArgumentOutOfRangeException("count"), "some_tool");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(new ArgumentOutOfRangeException("count"), "some_tool");
         using var doc = JsonDocument.Parse(json);
 
         Assert.AreEqual(nameof(ArgumentOutOfRangeException), doc.RootElement.GetProperty("exceptionType").GetString());

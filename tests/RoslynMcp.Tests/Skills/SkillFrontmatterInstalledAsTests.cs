@@ -29,10 +29,6 @@ public sealed class SkillFrontmatterInstalledAsTests
     private static readonly Regex ValidInstalledAsPattern =
         new(@"^(?:roslyn-mcp:)?[a-z][a-z0-9-]+$", RegexOptions.Compiled);
 
-    // Frontmatter block: leading `---\n` ... `\n---\n` (non-greedy, dotall).
-    private static readonly Regex FrontmatterPattern =
-        new(@"^---\s*\r?\n(?<body>.*?)\r?\n---\s*\r?\n", RegexOptions.Compiled | RegexOptions.Singleline);
-
     [TestMethod]
     public void AllSkillFiles_ShouldHave_InstalledAs_Frontmatter()
     {
@@ -51,7 +47,7 @@ public sealed class SkillFrontmatterInstalledAsTests
         foreach (var path in skillFiles)
         {
             var contents = File.ReadAllText(path);
-            var frontmatter = ExtractFrontmatter(contents, path);
+            var frontmatter = SkillFrontmatterParser.TryExtract(contents);
 
             if (frontmatter is null)
             {
@@ -108,33 +104,6 @@ public sealed class SkillFrontmatterInstalledAsTests
         }
 
         return result;
-    }
-
-    private static Dictionary<string, string>? ExtractFrontmatter(string contents, string path)
-    {
-        var match = FrontmatterPattern.Match(contents);
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var raw in match.Groups["body"].Value.Split('\n'))
-        {
-            var line = raw.TrimEnd('\r');
-            if (string.IsNullOrWhiteSpace(line)) { continue; }
-            var colon = line.IndexOf(':');
-            if (colon < 0) { continue; }
-            var key = line[..colon].Trim();
-            var value = line[(colon + 1)..].Trim();
-            // Strip surrounding double quotes.
-            if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            {
-                value = value[1..^1];
-            }
-            dict[key] = value;
-        }
-        return dict;
     }
 
     private static string RelPath(string repoRoot, string fullPath)

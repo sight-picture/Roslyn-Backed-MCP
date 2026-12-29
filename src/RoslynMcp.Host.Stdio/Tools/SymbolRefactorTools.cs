@@ -8,9 +8,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// <summary>
 /// Item 7 (v1.18, <c>agent-symbol-refactor-unified-preview</c>): one composite preview that
 /// chains rename + edit + restructure operations in order. Each op sees the rewritten state
-/// from earlier ops; the final accumulator is stored under one preview token. WS1 phase 1.6
-/// — each shim body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>
-/// instead of carrying the dispatch boilerplate inline.
+/// from earlier ops; the final accumulator is stored under one preview token.
 /// </summary>
 [McpServerToolType]
 public static class SymbolRefactorTools

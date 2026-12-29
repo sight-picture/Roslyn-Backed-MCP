@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -27,7 +28,7 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
         await WriteScanFixturesAsync(workspace);
 
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"scan-test-{count}");
         var compilationCache = new CompilationCache(WorkspaceManager);
         var probe = await RunDetailedSyntaxTreeScanAsync(
             scanKind,
@@ -65,7 +66,7 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"scan-test-{count}");
         var compilationCache = new CompilationCache(WorkspaceManager);
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
             RunDetailedSyntaxTreeScanAsync(
@@ -83,7 +84,7 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
     public async Task NuGetDetailedScan_MixedFailure_RetainsHealthyProjectsAndCompatibilityProjectionFailsClosed()
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"scan-test-{count}");
         var logger = new CaptureLogger<NuGetDependencyService>();
         var evaluator = new MixedOutcomeMsBuildEvaluationService("SampleLib");
         var service = new NuGetDependencyService(
@@ -125,7 +126,7 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        var reporter = new RecordingUnexpectedExceptionReporter();
+        var reporter = new RecordingUnexpectedExceptionReporter(count => $"scan-test-{count}");
         var service = new NuGetDependencyService(
             WorkspaceManager,
             GatedCommandExecutor,
@@ -238,22 +239,6 @@ public sealed class AnalysisScanCompletenessTests : IsolatedWorkspaceTestBase
         int ObservedCount,
         string LogMessage,
         Exception? LoggedException);
-
-    private sealed class RecordingUnexpectedExceptionReporter : IUnexpectedExceptionReporter
-    {
-        public int ReportCount { get; private set; }
-
-        public List<UnexpectedExceptionCategory> Categories { get; } = [];
-
-        public UnexpectedExceptionDetails ReportUnexpected(
-            Exception exception,
-            UnexpectedExceptionCategory category)
-        {
-            ReportCount++;
-            Categories.Add(category);
-            return PublicExceptionDetailPolicy.ProjectUnexpected(exception, $"scan-test-{ReportCount}");
-        }
-    }
 
     private sealed class MixedOutcomeMsBuildEvaluationService(string failingProject) : IMsBuildEvaluationService
     {

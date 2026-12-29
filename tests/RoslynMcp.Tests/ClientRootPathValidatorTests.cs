@@ -724,7 +724,7 @@ public class ClientRootPathValidatorTests
                 CancellationToken.None,
                 securityOptions: new SecurityOptions()));
 
-        var envelope = ToolErrorHandler.ClassifyAndFormat(error, "workspace_load");
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(error, "workspace_load");
         using var document = JsonDocument.Parse(envelope);
         var message = document.RootElement.GetProperty("message").GetString();
 
@@ -793,7 +793,7 @@ public class ClientRootPathValidatorTests
                 CancellationToken.None,
                 securityOptions: new SecurityOptions { SanctionedRoots = [sanctionedRoot] }));
 
-        var envelope = ToolErrorHandler.ClassifyAndFormat(error, "workspace_load");
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(error, "workspace_load");
         using var document = JsonDocument.Parse(envelope);
 
         Assert.AreEqual("InvalidArgument", document.RootElement.GetProperty("category").GetString());
@@ -809,7 +809,7 @@ public class ClientRootPathValidatorTests
     public void OrdinaryPathArgumentFailure_WithBoundaryPrefix_RemainsRedactedAndKeepsSchemaHint()
     {
         const string privateDetail = "caller-controlled private-path:C:/tenant/private.slnx";
-        var envelope = ToolErrorHandler.ClassifyAndFormat(
+        var envelope = ToolExecutionTestHarness.ClassifyAndFormat(
             new ArgumentException(
                 ClientRootPathValidator.SanctionedRootBoundaryRefusalMessage + " " + privateDetail,
                 "path"),
@@ -1216,7 +1216,7 @@ public class ClientRootPathValidatorTests
             {
                 Assert.IsFalse(ex.Message.Contains(privatePath, StringComparison.Ordinal));
             }
-            using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "replace_text"));
+            using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "replace_text"));
             Assert.AreEqual("ArgumentException", payload.RootElement.GetProperty("exceptionType").GetString());
             Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
             Assert.AreEqual("// lexical target", File.ReadAllText(lexical));

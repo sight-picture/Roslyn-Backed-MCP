@@ -228,12 +228,12 @@ public static partial class RoslynPrompts
         [Description("The workspace session identifier")] string workspaceId,
         CancellationToken ct = default)
     {
-        // analyze-dependencies-prompt-payload-overflow (gh #755): aggregate prompt body
+        // analyze-dependencies-prompt-payload-overflow: aggregate prompt body
         // overflowed the MCP inline payload cap (~63 KB) on 9+ project workspaces with
         // heavily-namespaced code. Lower namespace-node and namespace-edge caps from 100
         // to 50, add an explicit cap on CircularDependencies (20), and emit count footers
         // for every truncated list so callers can re-run targeted tools when they need
-        // the full picture. Mirrors the pattern from guided_extract_interface (gh #776).
+        // the full picture. Mirrors the pattern from guided_extract_interface.
         const int NamespaceNodeCap = 50;
         const int NamespaceEdgeCap = 50;
         const int CircularDependencyCap = 20;

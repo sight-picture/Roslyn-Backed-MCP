@@ -16,7 +16,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// Cancellation kills the entire process tree.
 ///
 /// <para>
-/// Item 4 (<c>test-run-file-lock-fast-fail</c>): when callers supply
+/// When callers supply
 /// <see cref="EarlyKillPattern"/> entries, the runner scans each freshly-read buffer slice for a
 /// match and, on hit, terminates the process tree and populates
 /// <see cref="CommandExecutionDto.EarlyKillReason"/> so callers (e.g.
@@ -141,7 +141,7 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
                 kill.Runner.TryKillProcessTree(kill.Process, "cancellation");
             }, new ProcessKillState(this, process));
 
-            // Item 4: share a single early-kill coordinator across both stream readers so either
+            // Share a single early-kill coordinator across both stream readers so either
             // stdout or stderr can terminate the process on first match.
             var earlyKill = earlyKillPatterns is { Count: > 0 }
                 ? new EarlyKillCoordinator(this, process, earlyKillPatterns)
@@ -288,7 +288,7 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
             ProcessPipeSource.Create(redirectedOutput),
             redirectedOutput.CurrentEncoding,
             _outputLimit,
-            // Item 4: scan only the fresh chunk (not the whole bounded buffer) to keep the match
+            // Scan only the fresh chunk (not the whole bounded buffer) to keep the match
             // cost per read O(patterns × chunk-length), regardless of how much output accumulated.
             earlyKill is null && collector is null ? null : chunk =>
             {
