@@ -10,9 +10,9 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Supports <c>add</c>, <c>remove</c>, <c>rename</c>, and
-/// <c>reorder</c> ops by rewriting both the method declaration and every callsite in one
-/// atomic preview. Reorder accepts a <c>NewOrder</c> permutation of parameter names or
+/// Supports <c>add</c>, <c>remove</c>, <c>rename</c>, and <c>reorder</c> ops on methods, constructors and
+/// primary constructors by rewriting both the declaration and every callsite in one
+/// atomic preview. A rename that would change what existing code binds to is refused. Reorder accepts a <c>NewOrder</c> permutation of parameter names or
 /// 0-based indices; mixed positional+named callsites raise an actionable error.
 /// </summary>
 public sealed class ChangeSignatureService : IChangeSignatureService
@@ -74,10 +74,6 @@ public sealed class ChangeSignatureService : IChangeSignatureService
 
         if (symbol is INamedTypeSymbol namedType)
             symbol = namedType.InstanceConstructors.SingleOrDefault(IsPrimaryConstructor) ?? symbol;
-        if (symbol is IMethodSymbol primaryCtor && IsPrimaryConstructor(primaryCtor)
-            && request.Op.ToLowerInvariant() is not ("add" or "remove"))
-            throw PrimaryConstructorRefusal(primaryCtor.ContainingType);
-
         if (symbol is not IMethodSymbol method)
             throw new PublicInvalidOperationException(
                 $"change_signature_preview requires a method, constructor, or primary-constructor type; the locator resolved " +
@@ -87,7 +83,7 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         {
             "add" => await PreviewAddParameterAsync(workspaceId, solution, method, request, ct).ConfigureAwait(false),
             "remove" => await PreviewRemoveParameterAsync(workspaceId, solution, method, request, ct).ConfigureAwait(false),
-            "rename" => await PreviewRenameParameterAsync(workspaceId, method, request, ct).ConfigureAwait(false),
+            "rename" => await PreviewRenameParameterAsync(workspaceId, solution, method, request, ct).ConfigureAwait(false),
             "reorder" => await PreviewReorderParametersAsync(workspaceId, solution, method, request, ct).ConfigureAwait(false),
             _ => throw new PublicArgumentException(
                 "Parameter 'op' is not supported. Valid values: add, remove, rename, reorder.", "op"),
@@ -202,6 +198,24 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         return [property, RecordShapeWarning];
     }
 
+    private static async Task<string> RecordRenameWarningAsync(
+        Solution original, Solution candidate, INamedTypeSymbol record, string name, string newName, CancellationToken ct)
+    {
+        var updated = await FindInCandidateAsync(original, candidate, record, ct).ConfigureAwait(false);
+        var removed = ChangeSignatureRetainedBindings.SynthesizesProperty(record, name);
+        var added = ChangeSignatureRetainedBindings.SynthesizesProperty(updated, newName);
+        if (removed && !added)
+            throw new PublicInvalidOperationException(
+                $"The requested signature change would remove the record's positional property '{name}' without adding " +
+                $"'{newName}', because a member '{newName}' already exists. Rename or remove that member first.");
+        if (removed)
+            return $"The positional property '{name}' is renamed to '{newName}', so ToString output changes. " +
+                "Reflection, serializers and consumers outside the loaded solution are not checked.";
+        return added
+            ? $"The positional property '{newName}' is added, so equality, hash code and ToString change."
+            : $"No positional property is renamed: the declared member '{name}' remains.";
+    }
+
     private static IReadOnlyList<string> RecordRemoveWarnings(INamedTypeSymbol record, string name) =>
     [
         ChangeSignatureRetainedBindings.SynthesizesProperty(record, name)
@@ -209,16 +223,6 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             : $"No positional property is removed: the declared member '{name}' remains.",
         RecordShapeWarning,
     ];
-
-    private static PublicInvalidOperationException PrimaryConstructorRefusal(INamedTypeSymbol type)
-    {
-        var recordNote = type.IsRecord
-            ? " For a record these parameters are also synthesized public properties, so a signature edit would change its public shape."
-            : string.Empty;
-        return new PublicInvalidOperationException(
-            $"change_signature_preview does not support primary-constructor parameters ('{type.Name}'); " +
-            $"edit the parameter list on the type declaration directly.{recordNote}");
-    }
 
     private async Task<RefactoringPreviewDto> PreviewAddParameterAsync(
         string workspaceId, Solution solution, IMethodSymbol method, ChangeSignatureRequest request, CancellationToken ct)
@@ -318,11 +322,11 @@ public sealed class ChangeSignatureService : IChangeSignatureService
     }
 
     /// <summary>
-    /// Rename of a method parameter delegates to the existing rename engine on the parameter
-    /// symbol — that engine already handles named-argument call sites correctly.
+    /// Rename of a parameter delegates to the existing rename engine on the parameter symbol, then verifies the
+    /// stored candidate, because that engine can capture or collide without reporting it.
     /// </summary>
     private async Task<RefactoringPreviewDto> PreviewRenameParameterAsync(
-        string workspaceId, IMethodSymbol method, ChangeSignatureRequest request, CancellationToken ct)
+        string workspaceId, Solution solution, IMethodSymbol method, ChangeSignatureRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
             throw new PublicArgumentException("op='rename' requires parameter 'name' (the current parameter name).", "name");
@@ -343,7 +347,54 @@ public sealed class ChangeSignatureService : IChangeSignatureService
                 "Point filePath/line/column at a source-declared method.");
         var lineSpan = loc.GetLineSpan();
         var renameLocator = SymbolLocator.BySource(loc.SourceTree!.FilePath, lineSpan.StartLinePosition.Line + 1, lineSpan.StartLinePosition.Character + 1);
-        return await _refactoringService.PreviewRenameAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
+        var preview = await _refactoringService.PreviewRenameAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
+        try
+        {
+            var candidate = _previewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
+            // Symbols are named without the verbatim prefix.
+            var newName = SyntaxFactory.ParseToken(request.NewName).ValueText;
+            await ChangeSignatureRenameVerification.VerifyAsync(solution, candidate, paramSymbol, newName, ct).ConfigureAwait(false);
+            if (PositionalRecord(method) is not { } record) return preview;
+
+            await RefuseSynthesizedMemberShiftAsync(solution, candidate, record, ct).ConfigureAwait(false);
+            await RefuseLateBoundPropertyReadAsync(solution, candidate, record, paramSymbol, ct).ConfigureAwait(false);
+            var warning = await RecordRenameWarningAsync(solution, candidate, record, paramSymbol.Name, newName, ct)
+                .ConfigureAwait(false);
+            return preview with { Warnings = [.. preview.Warnings ?? [], warning] };
+        }
+        catch
+        {
+            _previewStore.Invalidate(preview.PreviewToken);
+            throw;
+        }
+    }
+
+    // A late-bound read of the renamed property compiles and then fails at runtime.
+    private static async Task RefuseLateBoundPropertyReadAsync(
+        Solution original, Solution candidate, INamedTypeSymbol record, IParameterSymbol parameter, CancellationToken ct)
+    {
+        var declaration = (ParameterSyntax)await parameter.DeclaringSyntaxReferences[0].GetSyntaxAsync(ct).ConfigureAwait(false);
+        var list = (ParameterListSyntax)declaration.Parent!;
+        var updated = await FindInCandidateAsync(original, candidate, record, ct).ConfigureAwait(false);
+        var updatedList = updated.DeclaringSyntaxReferences
+            .Select(reference => reference.GetSyntax(ct))
+            .OfType<TypeDeclarationSyntax>()
+            .Select(type => type.ParameterList)
+            .OfType<ParameterListSyntax>()
+            .Single();
+        var bindings = new ChangeSignatureRetainedBindings();
+        bindings.Track(list, updatedList, record);
+
+        var declaring = original.GetDocument(declaration.SyntaxTree)!.Project.Id;
+        var projects = original.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(declaring)
+            .Append(declaring);
+        foreach (var document in projects.SelectMany(id => original.GetProject(id)!.Documents))
+        {
+            var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
+            var model = (await document.GetSemanticModelAsync(ct).ConfigureAwait(false))!;
+            foreach (var node in root.DescendantNodes())
+                bindings.RefuseLateBoundMember(node, model, ct);
+        }
     }
 
     /// <summary>
@@ -405,6 +456,10 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             updateDeclaration: existingList => BuildReorderedParameterList(existingList, permutation),
             updateCallsite: (context, args) => context.Reorder(args),
             ct).ConfigureAwait(false);
+
+        if (PositionalRecord(method) is not null)
+            warnings.Add("The record's property and ToString order and its Deconstruct signature change. " +
+                "Reflection-based access and consumers outside the loaded solution are not checked.");
 
         var orderDescription = string.Join(", ",
             permutation.Select(i => method.Parameters[i].Name));
