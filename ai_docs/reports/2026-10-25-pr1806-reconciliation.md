@@ -44,7 +44,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | Row | Priority / size | Dependency | Objective |
 |---|---|---|---|
 | `pr1806-unshipped-authority-proposal` (closed 2026-10-27, rejected; see Addendum) | Defer / — | — | Decide the retained preview/native/physical authority proposal |
-| [build-command-captured-evaluation-context](../items/build-command-captured-evaluation-context.md) | Medium / M | — | Build with the loaded evaluation context |
+| `build-command-captured-evaluation-context` (closed) | Medium / M | — | Build with the loaded evaluation context |
 | [test-trx-definition-qualified-identity](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1943) (shipped, PR #1943) | Medium / S | — | Resolve failed TRX methods through test definitions |
 | [test-trx-verdict-consistency](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1943) (shipped, PR #1943) | Medium / M | — | Reject inconsistent and unsuccessful test-report proof |
 | [mtp-resolved-engine-version-selection](../items/mtp-resolved-engine-version-selection.md) | Medium / M | — | Gate MTP filters on every applicable resolved engine |
@@ -59,7 +59,7 @@ Each current finding is source-supported or explicitly an investigation. Require
 | `refactoring-rebase-source-kind-preservation` (shipped, #1908) | High / M | — | Preserve reviewed document source kind during replay |
 | `automatic-reload-analyzer-reader-lifetime` (shipped, #1909) | High / M | — | Exclude readers before automatic reload retires providers |
 | [gated-command-executor-disposal-drains-active-runs](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/2100) (shipped, PR #2100) | Medium / M | — | Drain owned command runs before disposing gates |
-| [watcher-delivery-loss-observation](../items/watcher-delivery-loss-observation.md) | Medium / M | — | Treat lost watcher delivery as unknown freshness |
+| `watcher-delivery-loss-observation` (closed) | Medium / M | — | Treat lost watcher delivery as unknown freshness |
 | [cache-graph-identity-framing](https://github.com/darylmcd/Roslyn-Backed-MCP/pull/1940) (shipped, PR #1940) | Medium / S | — | Frame graph cache identity unambiguously |
 | `workspace-idle-diagnostic-touch-order` (shipped, PR #1920) | Low / S | — | Measure idle time before access updates |
 | `workspace-load-registration-compensation` (shipped, PR 1902) | High / M | — | Compensate failed watcher registration |
