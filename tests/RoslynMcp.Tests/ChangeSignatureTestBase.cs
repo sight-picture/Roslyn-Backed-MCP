@@ -433,7 +433,7 @@ public abstract class ChangeSignatureTestBase : OwnedRefactoringTestBase
             context.Unload();
         }
     }
-    private protected async Task AssertSignatureProofAsync(
+    private protected async Task<string> AssertSignatureProofAsync(
             string source, ChangeSignatureRequest request, int line, int column, string? expected, int? expectedCalls)
     {
         await using var workspace = CreateSingleProjectWorkspace();
@@ -462,6 +462,7 @@ public abstract class ChangeSignatureTestBase : OwnedRefactoringTestBase
         Assert.IsTrue(apply.Success, apply.Error);
         Assert.AreEqual(expectedValue, await RunSignatureFixtureAsync(
             Services.WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), "SampleLib.SignatureProof"));
+        return proofText;
     }
     private protected sealed class SignatureStoreProbe(IPreviewStore inner) : IPreviewStore
     {

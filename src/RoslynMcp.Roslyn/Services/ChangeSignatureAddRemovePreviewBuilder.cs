@@ -36,7 +36,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
 
         internal BoundCallContext(
             IMethodSymbol method, ImmutableArray<IArgumentOperation> operations,
-            SemanticModel model, SeparatedSyntaxList<ArgumentSyntax> arguments, int position, HashSet<string> requiredAliases)
+            SemanticModel model, IEnumerable<ExpressionSyntax> arguments, int position, HashSet<string> requiredAliases)
         {
             _method = method;
             _model = model;
@@ -46,7 +46,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             _bindings = [];
             foreach (var argument in arguments)
             {
-                var bound = ArgumentOperationResolver.Resolve(model, argument.Expression, CancellationToken.None);
+                var bound = ArgumentOperationResolver.Resolve(model, argument, CancellationToken.None);
                 if (bound?.Parameter is null)
                     throw Refuse("An existing argument has no original semantic parameter binding.");
                 var expanded = bound.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection;
@@ -513,7 +513,10 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                     AddAnnotation(annotations, node, retained.Annotation);
                     documentRetained.Add(retained);
                 }
-                if (GetArguments(node) is not { } list)
+                // Only attributes that construct an edited declaration are call sites.
+                if (GetArguments(node) is not { } list || node is AttributeSyntax
+                    && !(model.GetSymbolInfo(node, ct).Symbol is IMethodSymbol attributeTarget
+                        && declarationKeys.ContainsKey(getSymbolIdentity(CanonicalDefinition(attributeTarget)))))
                 {
                     if (node is ExpressionSyntax referenceExpression
                         && model.GetSymbolInfo(referenceExpression, ct).Symbol is IMethodSymbol referenceTarget)
@@ -578,7 +581,12 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                 documentEvidence.Add(binding);
                 var operationTarget = operation is IInvocationOperation boundInvocation
                     ? boundInvocation.TargetMethod : target;
-                calls[node] = new BoundCallContext(operationTarget, arguments, model, list.Arguments, node.SpanStart, requiredAliases);
+                var expressions = list.Arguments.Select(argument => argument.Expression);
+                // An attribute's argument list is a projection; bind and tag the source expressions.
+                if (node is AttributeSyntax source)
+                    expressions = source.ArgumentList?.Arguments.Where(argument => argument.NameEquals is null)
+                        .Select(argument => argument.Expression) ?? [];
+                calls[node] = new BoundCallContext(operationTarget, arguments, model, expressions, node.SpanStart, requiredAliases);
                 foreach (var conditional in node.Ancestors().OfType<ConditionalAccessExpressionSyntax>())
                 {
                     var tag = annotations.TryGetValue(conditional, out var existing)
@@ -603,12 +611,12 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                         with
                     { Parameter = operationTarget.Parameters[0].Name });
                 }
-                foreach (var argument in list.Arguments)
+                foreach (var expression in expressions)
                 {
                     var argAnnotation = new SyntaxAnnotation(ArgumentTag);
-                    AddAnnotation(annotations, argument.Expression, argAnnotation);
-                    var owner = ArgumentOperationResolver.Resolve(model, argument.Expression, ct);
-                    documentEvidence.Add(CreateEvidence(argAnnotation, operationTarget, argument.Expression, model,
+                    AddAnnotation(annotations, expression, argAnnotation);
+                    var owner = ArgumentOperationResolver.Resolve(model, expression, ct);
+                    documentEvidence.Add(CreateEvidence(argAnnotation, operationTarget, expression, model,
                         declarationKeys, getSymbolIdentity) with
                     { Parameter = owner?.Parameter?.Name });
                 }
@@ -1148,8 +1156,41 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         BaseObjectCreationExpressionSyntax creation => creation.ArgumentList ?? SyntaxFactory.ArgumentList(),
         ConstructorInitializerSyntax initializer => initializer.ArgumentList,
         PrimaryConstructorBaseTypeSyntax primaryBase => primaryBase.ArgumentList,
+        AttributeSyntax attribute => AttributeConstructorArguments(attribute),
         _ => null,
     };
+
+    // An attribute's constructor arguments as a call argument list; `Property = value` assignments stay behind.
+    private static ArgumentListSyntax AttributeConstructorArguments(AttributeSyntax attribute)
+    {
+        var all = attribute.ArgumentList?.Arguments ?? default;
+        var constructor = all.Where(argument => argument.NameEquals is null).ToArray();
+        return SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(
+            constructor.Select(argument => SyntaxFactory.Argument(argument.NameColon, default, argument.Expression)),
+            all.GetSeparators().Take(Math.Max(0, constructor.Length - 1))));
+    }
+
+    private static AttributeSyntax WithAttributeConstructorArguments(AttributeSyntax attribute, ArgumentListSyntax list)
+    {
+        var all = attribute.ArgumentList?.Arguments ?? default;
+        var assignments = all.Where(argument => argument.NameEquals is not null).ToArray();
+        var arguments = list.Arguments.Select(argument =>
+            SyntaxFactory.AttributeArgument(null, argument.NameColon, argument.Expression)).Concat(assignments).ToArray();
+        if (arguments.Length == 0 && attribute.ArgumentList is null) return attribute;
+        var separators = list.Arguments.GetSeparators().ToList();
+        if (assignments.Length > 0)
+        {
+            var original = all.GetSeparators().TakeLast(assignments.Length - 1).ToList();
+            var boundary = all.Count - assignments.Length;
+            if (list.Arguments.Count > 0)
+                separators.Add(boundary > 0 ? all.GetSeparator(boundary - 1)
+                    : SyntaxFactory.Token(SyntaxKind.CommaToken).WithTrailingTrivia(SyntaxFactory.Space));
+            separators.AddRange(original);
+        }
+        var updated = SyntaxFactory.SeparatedList(arguments, separators);
+        return attribute.WithArgumentList(attribute.ArgumentList?.WithArguments(updated)
+            ?? SyntaxFactory.AttributeArgumentList(updated));
+    }
 
     private static SyntaxNode WithArguments(SyntaxNode node, ArgumentListSyntax list) => node switch
     {
@@ -1158,6 +1199,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         ImplicitObjectCreationExpressionSyntax creation => creation.WithArgumentList(list),
         ConstructorInitializerSyntax initializer => initializer.WithArgumentList(list),
         PrimaryConstructorBaseTypeSyntax primaryBase => primaryBase.WithArgumentList(list),
+        AttributeSyntax attribute => WithAttributeConstructorArguments(attribute, list),
         _ => throw Refuse("The bound call has no editable argument list."),
     };
 
@@ -1174,6 +1216,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
     {
         IInvocationOperation invocation => invocation.Arguments,
         IObjectCreationOperation creation => creation.Arguments,
+        IAttributeOperation attribute => ArgumentsOf(attribute.Operation),
         _ => FindArgumentOperations(operation),
     };
 

@@ -113,6 +113,51 @@ public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
         StringAssert.Contains(await File.ReadAllTextAsync(fixturePath), "new OrdinaryCtorFixture(1, 0)");
     }
 
+    private static string AttributeFixture(bool primary, string parameters, string use)
+    {
+        const string Value = "a * 100 + b * 10 + c";
+        var attribute = primary
+            ? $"public sealed class MAttribute({parameters}) : System.Attribute {{ public int P {{ get; set; }} public int V => {Value} + P * 1000; }}"
+            : $"public sealed class MAttribute : System.Attribute {{ private readonly int w; public MAttribute({parameters}) {{ w = {Value}; }} public int P {{ get; set; }} public int V => w + P * 1000; }}";
+        return "namespace SampleLib;\n" + attribute + "\n" + use + " public class Tagged;\n"
+            + "public static class SignatureProof { public static string Run() => "
+            + "$\"{((MAttribute)System.Attribute.GetCustomAttribute(typeof(Tagged), typeof(MAttribute))!).V}\"; }";
+    }
+
+    [TestMethod]
+    [DataRow(false, "reorder", "int a, int b, int c = 0", "[M(1, 2)]", "[M(a: 1, b: 2, c: (int)(0))]")]
+    [DataRow(false, "reorder", "int a, int b, int c = 0", "[M(1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
+    [DataRow(false, "remove", "int x = 0, int a = 0, int b = 0, int c = 0", "[M(9, 1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
+    [DataRow(true, "remove", "int x = 0, int a = 0, int b = 0, int c = 0", "[M(9, 1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
+    public async Task ChangeSignaturePreview_AttributeApplication_IsRewritten(
+        bool primary, string op, string parameters, string use, string expectedUse)
+    {
+        var source = AttributeFixture(primary, parameters, use);
+        var request = op == "reorder"
+            ? new ChangeSignatureRequest("reorder", NewOrder: "b,a,c")
+            : new ChangeSignatureRequest("remove", Name: "x");
+        var declaration = source.Split('\n')[1];
+        var column = primary
+            ? declaration.IndexOf("MAttribute(", StringComparison.Ordinal) + 1
+            : declaration.IndexOf("public MAttribute(", StringComparison.Ordinal) + "public ".Length + 1;
+
+        var rewritten = await AssertSignatureProofAsync(source, request, 2, column, expected: null, expectedCalls: 1);
+
+        StringAssert.Contains(rewritten, expectedUse);
+    }
+
+    [TestMethod]
+    public async Task ChangeSignaturePreview_MixedAttributeArguments_ReorderIsRefused()
+    {
+        var source = AttributeFixture(primary: false, "int a, int b = 0, int c = 0", "[M(a: 1, 2)]");
+        var column = source.Split('\n')[1].IndexOf("public MAttribute(", StringComparison.Ordinal) + "public ".Length + 1;
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => AssertSignatureProofAsync(
+            source, new ChangeSignatureRequest("reorder", NewOrder: "a,c,b"), 2, column, expected: null, expectedCalls: null));
+
+        StringAssert.Contains(error.Message, "mixes positional and named arguments");
+    }
+
     [TestMethod]
     [DataRow("class", "add", false)]
     [DataRow("struct", "add", true)]
