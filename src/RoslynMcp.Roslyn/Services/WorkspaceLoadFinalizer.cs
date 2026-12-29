@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Helpers;
 
@@ -61,6 +63,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         ILogger logger,
         MsBuildMetadataHelper.SharedEvaluation evaluation)
     {
+        RestoreEmbedInteropTypes(workspace, logger, evaluation);
         var solution = workspace.CurrentSolution;
         var projectStatuses = BuildProjectStatuses(solution, logger, evaluation);
         var documentPaths = BuildDocumentPathIndex(solution);
@@ -74,6 +77,83 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         var buildRequired = WorkspaceDiagnosticClassifier.HasBuildRequired(diagnostics);
 
         return new WorkspaceLoadProjection(projectStatuses, documentPaths, projectContexts, restoreRequired, buildRequired);
+    }
+
+    private static readonly Action<Workspace, ProjectId, ProjectReference>? s_removeProjectReferenceInMemory =
+        CreateProjectReferenceMutator("OnProjectReferenceRemoved");
+
+    private static readonly Action<Workspace, ProjectId, ProjectReference>? s_addProjectReferenceInMemory =
+        CreateProjectReferenceMutator("OnProjectReferenceAdded");
+
+    private static Action<Workspace, ProjectId, ProjectReference>? CreateProjectReferenceMutator(string name) =>
+        typeof(Workspace)
+            .GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic, binder: null,
+                [typeof(ProjectId), typeof(ProjectReference)], modifiers: null)
+            ?.CreateDelegate<Action<Workspace, ProjectId, ProjectReference>>();
+
+    /// <summary>
+    /// MSBuildWorkspace builds project references without <c>EmbedInteropTypes</c>. Restores the
+    /// evaluated value in memory; <see cref="Workspace.TryApplyChanges(Solution)"/> would rewrite project files.
+    /// </summary>
+    private static void RestoreEmbedInteropTypes(
+        MSBuildWorkspace workspace,
+        ILogger logger,
+        MsBuildMetadataHelper.SharedEvaluation evaluation)
+    {
+        if (s_removeProjectReferenceInMemory is null || s_addProjectReferenceInMemory is null)
+        {
+            throw InvalidOperationErrors.Internal(
+                "Workspace.OnProjectReferenceRemoved/Added(ProjectId, ProjectReference) is unavailable on the loaded Microsoft.CodeAnalysis.Workspaces assembly.");
+        }
+
+        var solution = workspace.CurrentSolution;
+        foreach (var project in solution.Projects)
+        {
+            var references = project.ProjectReferences.ToArray();
+            if (references.Length == 0 || !File.Exists(project.FilePath)) continue;
+
+            var embedded = ReadEmbeddedReferencePaths(workspace, project, logger, evaluation);
+            var corrected = references.Select(reference =>
+                !reference.EmbedInteropTypes
+                && solution.GetProject(reference.ProjectId)?.FilePath is { } target
+                && embedded.Contains(Path.GetFullPath(target))
+                    ? new ProjectReference(reference.ProjectId, reference.Aliases, embedInteropTypes: true)
+                    : reference).ToArray();
+            if (corrected.SequenceEqual(references)) continue;
+
+            // Re-add every reference so the corrected ones keep their position.
+            foreach (var reference in references)
+                s_removeProjectReferenceInMemory(workspace, project.Id, reference);
+            foreach (var reference in corrected)
+                s_addProjectReferenceInMemory(workspace, project.Id, reference);
+        }
+    }
+
+    private static HashSet<string> ReadEmbeddedReferencePaths(
+        MSBuildWorkspace workspace,
+        Project project,
+        ILogger logger,
+        MsBuildMetadataHelper.SharedEvaluation evaluation)
+    {
+        try
+        {
+            var suffix = CrossProjectRefactoringService.TargetFrameworkSuffix(project);
+            var metadata = suffix.Length > 2
+                ? MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
+                    project.FilePath!, workspace.Properties, suffix[1..^1], evaluation)
+                : MsBuildMetadataHelper.EvaluateProjectMetadata(project.FilePath!, workspace.Properties, evaluation);
+            return metadata.ProjectReferences
+                .Where(item => item.ReferenceOutputAssembly && item.EmbedInteropTypes)
+                .Select(item => item.FullPath)
+                .ToHashSet(FileSystemPath.Comparer);
+        }
+        catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
+        {
+            logger.LogWarning(ex,
+                "Could not evaluate project references of '{ProjectName}'; EmbedInteropTypes is left unset.",
+                project.Name);
+            return new HashSet<string>(FileSystemPath.Comparer);
+        }
     }
 
     private static ImmutableDictionary<ProjectId, MsBuildProjectContext> BuildProjectContexts(
