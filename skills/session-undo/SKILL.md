@@ -35,6 +35,10 @@ A failed composite apply does not roll back its writes. What `revert_last_apply`
 | While editing or deleting, after anything was written (new files included) | partial | reverts only the written files |
 | Before anything was written | none | targets the previous apply |
 
+## Refused undo: a file changed after the apply
+
+`revert_last_apply` and `revert_apply_by_sequence` check every file they would restore before writing any. If one holds neither its pre-apply content nor what the apply left (you, the user or another tool edited, replaced or deleted it), or cannot be read, they return `reverted: false`, name the file in `message` (by sequence also `reason: "revert-failed"`) and restore **nothing**. The undo entry is kept: put back the content the apply left and retry, or revert by hand or with git. Do not overwrite the later edit without asking the user.
+
 ## Atomic apply + verify (v1.15+)
 
 **`apply_with_verify(previewToken, rollbackOnError=true)`** wraps the three-step pattern (apply → `compile_check` → `revert_last_apply` on new errors) in a single atomic call. Prefer it over the manual chain when you're applying a preview whose outcome you're not sure about.

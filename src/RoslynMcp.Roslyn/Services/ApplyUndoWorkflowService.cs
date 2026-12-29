@@ -110,7 +110,11 @@ public sealed record SequenceRevertOutcome(
     string? RevertedOperation,
     IReadOnlyList<string> AffectedFiles,
     string? Reason,
-    IReadOnlyList<int>? BlockingSequences);
+    IReadOnlyList<int>? BlockingSequences)
+{
+    /// <summary>Same meaning as <see cref="UndoEntry.RefusedFile"/>.</summary>
+    public string? RefusedFile { get; init; }
+}
 
 /// <inheritdoc cref="IApplyUndoWorkflowService"/>
 public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
@@ -366,6 +370,9 @@ public sealed class ApplyUndoWorkflowService : IApplyUndoWorkflowService
             result.RevertedOperation,
             result.AffectedFiles,
             result.Reason,
-            result.BlockingSequences);
+            result.BlockingSequences)
+        {
+            RefusedFile = result.RefusedFile,
+        };
     }
 }

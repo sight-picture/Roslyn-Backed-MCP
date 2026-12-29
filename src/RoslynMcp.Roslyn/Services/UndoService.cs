@@ -41,6 +41,12 @@ namespace RoslynMcp.Roslyn.Services;
 /// A restore whose workspace reload or version restore does not complete, or whose reload fails to load a
 /// project that loaded at capture time, reports failure and retains the snapshot; the retry finishes the
 /// sync (the solution path replays the restore set it recorded).
+///
+/// A restore is all-or-nothing against later edits: before the first write or delete, every target
+/// must hold either its pre-apply content or the content the apply left (<see cref="UndoSnapshot.PostStates"/>).
+/// Otherwise nothing is restored, <see cref="UndoSnapshot.RefusedFile"/> names the file and the snapshot
+/// is retained. An edit made between the apply's write and the recording of its post-state, or between
+/// this check and the restore, is not detected.
 /// </summary>
 public sealed class UndoService : IUndoService, IDisposable
 {
@@ -100,7 +106,10 @@ public sealed class UndoService : IUndoService, IDisposable
         }
     }
 
-    /// <summary>Test arrangement: <see cref="Prepare"/> and <see cref="Publish"/> in one step, throwing when the workspace closed in between.</summary>
+    /// <summary>
+    /// Test arrangement: <see cref="Prepare"/> plus the pending-slot write in one step, throwing when the
+    /// workspace closed in between. Runs before any mutation, so it records no post-state.
+    /// </summary>
     internal UndoCaptureId CaptureBeforeApply(
         string workspaceId,
         string description,
@@ -108,7 +117,8 @@ public sealed class UndoService : IUndoService, IDisposable
         IReadOnlyList<FileSnapshotDto>? fileSnapshots)
     {
         var prepared = Prepare(workspaceId, description, preApplySolution, fileSnapshots);
-        var capture = Publish(prepared, fileSnapshots, UndoRecoveryMode.Full);
+        var capture = InstallPendingSnapshot(prepared, fileSnapshots, UndoRecoveryMode.Full,
+            new ConcurrentDictionary<string, FileMutationSnapshot>(FileSystemPath.Comparer));
         if (capture.IsNone)
             throw new KeyNotFoundException($"Workspace '{workspaceId}' was closed while its undo snapshot was being captured.");
         return capture;
@@ -140,6 +150,19 @@ public sealed class UndoService : IUndoService, IDisposable
             throw InvalidOperationErrors.Internal("File recovery requires owned file snapshots.");
         }
 
+        var postStates = new ConcurrentDictionary<string, FileMutationSnapshot>(FileSystemPath.Comparer);
+        if (recoveryMode != UndoRecoveryMode.ReloadOnly && ownedSnapshots is not null)
+            RecordPostStates(postStates, ownedSnapshots.Select(file => file.FilePath));
+
+        return InstallPendingSnapshot(prepared, ownedSnapshots, recoveryMode, postStates);
+    }
+
+    private UndoCaptureId InstallPendingSnapshot(
+        PreparedUndoCapture prepared,
+        IReadOnlyList<FileSnapshotDto>? ownedSnapshots,
+        UndoRecoveryMode recoveryMode,
+        ConcurrentDictionary<string, FileMutationSnapshot> postStates)
+    {
         lock (_registrySync)
         {
             if (!_workspaceManager.ContainsWorkspace(prepared.WorkspaceId))
@@ -157,8 +180,21 @@ public sealed class UndoService : IUndoService, IDisposable
                 AffectedFiles: Array.Empty<string>(),
                 capture,
                 recoveryMode,
-                prepared.LoadedProjectFiles);
+                prepared.LoadedProjectFiles,
+                postStates);
             return capture;
+        }
+    }
+
+    /// <summary>Records what the apply left at each path not yet recorded. An unreadable path stays unrecorded.</summary>
+    private static void RecordPostStates(
+        ConcurrentDictionary<string, FileMutationSnapshot> postStates, IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            var fullPath = Path.GetFullPath(path);
+            if (!postStates.ContainsKey(fullPath) && FileMutationSnapshot.TryRead(fullPath) is { } state)
+                postStates.TryAdd(fullPath, state);
         }
     }
 
@@ -167,7 +203,10 @@ public sealed class UndoService : IUndoService, IDisposable
         if (!_snapshots.TryGetValue(workspaceId, out var snapshot))
             return null;
 
-        return new UndoEntry(snapshot.WorkspaceId, snapshot.Description, snapshot.AppliedAtUtc);
+        return new UndoEntry(snapshot.WorkspaceId, snapshot.Description, snapshot.AppliedAtUtc)
+        {
+            RefusedFile = snapshot.RefusedFile,
+        };
     }
 
     public Task<bool> RevertAsync(string workspaceId, CancellationToken cancellationToken = default) =>
@@ -328,7 +367,7 @@ public sealed class UndoService : IUndoService, IDisposable
 
         if (!reverted)
         {
-            // Restore failed (disk I/O). Undo the claim so the target sequence remains retryable
+            // Restore failed or was refused. Undo the claim so the target sequence remains retryable
             // and keeps its ordinal position in the dependency-ordered history for future overlap
             // checks, then surface the failure.
             UnclaimRevert(workspaceId, claim);
@@ -337,7 +376,10 @@ public sealed class UndoService : IUndoService, IDisposable
                 RevertedOperation: target.Description,
                 AffectedFiles: target.AffectedFiles,
                 Reason: "revert-failed",
-                BlockingSequences: null);
+                BlockingSequences: null)
+            {
+                RefusedFile = target.RefusedFile,
+            };
         }
 
         return new RevertBySequenceResult(
@@ -518,6 +560,17 @@ public sealed class UndoService : IUndoService, IDisposable
             return;
         }
 
+        // Only here, from the still-unpromoted slot: after a failed or refused restore the disk may hold
+        // someone else's edit, which a retry must not adopt as the apply's output. A commit that finds the
+        // slot claimed records nothing, so that snapshot restores only files still at their pre-image.
+        if (_snapshots.TryGetValue(workspaceId, out var unsealed)
+            && unsealed.CaptureId == capture
+            && unsealed.SequenceNumber == 0)
+        {
+            RecordPostStates(unsealed.PostStates,
+                (unsealed.FileSnapshots?.Select(file => file.FilePath) ?? []).Concat(affectedFiles));
+        }
+
         // Same per-workspace lock RevertBySequenceAsync claims under, so the ownership check, the
         // promotion and the history append are one step relative to claims and other commits. The slot
         // peek and the history lookup/creation are ONE registry-gate section (the one Clear runs in): a
@@ -590,6 +643,7 @@ public sealed class UndoService : IUndoService, IDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        snapshot.RefusedFile = null;
         if (snapshot.RecoveryMode == UndoRecoveryMode.ReloadOnly)
             return ReloadForRecoveryAsync(snapshot, restoreVersion: null, filesRestored: false, cancellationToken);
 
@@ -670,42 +724,35 @@ public sealed class UndoService : IUndoService, IDisposable
             return false;
         }
 
-        foreach (var file in snapshot.FileSnapshots!)
+        var targets = snapshot.FileSnapshots!.Select(file => (file.FilePath, PreImage: PreImageOf(file))).ToList();
+        if (RefusesDriftedTarget(snapshot, targets))
+            return false;
+
+        foreach (var (filePath, preImage) in targets)
         {
             try
             {
-                if (file.OriginalText is null)
+                if (!preImage.Existed)
                 {
                     // The file did not exist before the apply — delete it on revert.
-                    if (File.Exists(file.FilePath))
+                    if (File.Exists(filePath))
                     {
-                        File.Delete(file.FilePath);
+                        File.Delete(filePath);
                         restoredAny = true;
                     }
                 }
                 else
                 {
-                    var directory = Path.GetDirectoryName(file.FilePath);
+                    var directory = Path.GetDirectoryName(filePath);
                     if (!string.IsNullOrEmpty(directory))
                     {
                         Directory.CreateDirectory(directory);
                     }
-                    if (!file.OriginalBytes.IsDefault)
-                    {
-                        await AtomicFileWriter.WriteAllBytesAsync(
-                            file.FilePath,
-                            file.OriginalBytes.ToArray(),
-                            cancellationToken,
-                            logger: _logger).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await AtomicFileWriter.WriteAllTextAsync(
-                            file.FilePath,
-                            file.OriginalText,
-                            cancellationToken,
-                            logger: _logger).ConfigureAwait(false);
-                    }
+                    await AtomicFileWriter.WriteAllBytesAsync(
+                        filePath,
+                        preImage.Bytes!,
+                        cancellationToken,
+                        logger: _logger).ConfigureAwait(false);
                     restoredAny = true;
                 }
             }
@@ -714,7 +761,7 @@ public sealed class UndoService : IUndoService, IDisposable
                 _logger.LogWarning(
                     ex,
                     "UndoService.RevertAsync (file-snapshot): failed to restore {FilePath}",
-                    file.FilePath);
+                    filePath);
                 diskOk = false;
             }
         }
@@ -734,6 +781,46 @@ public sealed class UndoService : IUndoService, IDisposable
         }
 
         return diskOk;
+    }
+
+    /// <summary>The state a file snapshot restores: absent, the captured bytes, or the captured text as UTF-8 without BOM.</summary>
+    private static FileMutationSnapshot PreImageOf(FileSnapshotDto file) =>
+        file.OriginalText is null
+            ? FileMutationSnapshot.Absent
+            : new FileMutationSnapshot(Existed: true, !file.OriginalBytes.IsDefault
+                ? file.OriginalBytes.ToArray()
+                : SourceFileEncoding.EncodeWithPreamble(SourceFileEncoding.FromSourceText(null), file.OriginalText));
+
+    /// <summary>
+    /// True when any target holds neither its pre-apply content (already restored) nor the content the
+    /// apply left, or cannot be read; the first such file is named in <see cref="UndoSnapshot.RefusedFile"/>.
+    /// Callers check every target before the first write or delete.
+    /// </summary>
+    private bool RefusesDriftedTarget(
+        UndoSnapshot snapshot, IEnumerable<(string FilePath, FileMutationSnapshot PreImage)> targets)
+    {
+        foreach (var (filePath, preImage) in targets)
+        {
+            var current = FileMutationSnapshot.TryRead(filePath);
+            if (current is not null
+                && (current.SameAs(preImage)
+                    || (snapshot.PostStates.TryGetValue(Path.GetFullPath(filePath), out var postState)
+                        && current.SameAs(postState))))
+            {
+                continue;
+            }
+
+            snapshot.RefusedFile = Path.GetFileName(filePath);
+            _logger.LogWarning(
+                "Undo refused for '{WorkspaceId}' (description: '{Description}'): {FilePath} does not hold what the apply left. " +
+                "Nothing was restored; the snapshot is retained.",
+                snapshot.WorkspaceId,
+                snapshot.Description,
+                filePath);
+            return true;
+        }
+
+        return false;
     }
 
     private async Task<bool> RevertFromSolutionSnapshotAsync(
@@ -1136,6 +1223,14 @@ public sealed class UndoService : IUndoService, IDisposable
             WorkspacePhysicalPathGuard.EnsurePhysicalPath(filePath);
         }
 
+        // Before TryApplyChanges, which writes document files itself.
+        if (RefusesDriftedTarget(snapshot, diskRestores.Select(restore => (restore.FilePath, new FileMutationSnapshot(
+                Existed: true,
+                SourceFileEncoding.EncodeWithPreamble(SourceFileEncoding.FromSourceText(restore.Encoding), restore.Text))))))
+        {
+            return false;
+        }
+
         // Never record an empty set: replaying it would report success having restored nothing.
         if (diskRestores.Count > 0)
             snapshot.PendingDiskRestores = diskRestores;
@@ -1243,8 +1338,12 @@ public sealed class UndoService : IUndoService, IDisposable
         IReadOnlyList<string> AffectedFiles,
         UndoCaptureId CaptureId,
         UndoRecoveryMode RecoveryMode,
-        IReadOnlyList<string> LoadedProjectFiles)
+        IReadOnlyList<string> LoadedProjectFiles,
+        ConcurrentDictionary<string, FileMutationSnapshot> PostStates)
     {
+        /// <summary>The file name the latest restore attempt refused over, or null. Written like <see cref="PendingDiskRestores"/>.</summary>
+        public string? RefusedFile { get; set; }
+
         /// <summary>
         /// Solution-path restore set of an attempt that started persisting. Written and read only by the
         /// holder of the exclusive claim (the instance is out of the slot and history then).

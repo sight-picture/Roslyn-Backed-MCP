@@ -918,7 +918,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
-        undoService.CaptureBeforeApply(workspaceId, "prior apply", preApplySolution: null,
+        undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
             [new FileSnapshotDto(priorPath, "prior-original")]);
 
         var source = Path.Combine(_tempDir, "source.cs");
@@ -951,7 +951,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
-        undoService.CaptureBeforeApply(workspaceId, "prior apply", preApplySolution: null,
+        undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
             [new FileSnapshotDto(priorPath, "prior-original")]);
         var blocker = Path.Combine(_tempDir, "blocker");
         await File.WriteAllTextAsync(blocker, "not a directory");
@@ -1004,7 +1004,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
-        undoService.CaptureBeforeApply(workspaceId, "prior apply", preApplySolution: null,
+        undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
             [new FileSnapshotDto(priorPath, "prior-original")]);
         var source = Path.Combine(_tempDir, "source.cs");
         var firstCreate = Path.Combine(_tempDir, "first.cs");
