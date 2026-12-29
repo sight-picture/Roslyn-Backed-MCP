@@ -12,7 +12,6 @@
 - [ ] Preserve record equality/hash/with/clone without injecting partition references into record equality state; each actual source/clone gets its own correctly published graph.
 - [ ] Preserve original dependency initialization and service/interface/factory/receiver/lifetime registrations; one actual owner's partitions share original state without collapsing distinct transient roots.
 - [ ] Prove reference identity and initialization counts across direct construction and three DI lifetimes, plus concurrent graph publication and collectability. Preserve struct/ref-struct byref ownership or prove a specific unrepresentable request before atomic refusal; no blanket source-kind refusal.
-- [ ] Close only after complete acceptance evidence; selected `split-service-refuse-cross-partition-references` owns these forced companions and is deferred at110000 for global admission. Public generated-contract changes require that selected ADR/migration.
 
 ## Evidence
 
@@ -31,3 +30,5 @@
 ## Notes
 
 2026-11-17 screen at c705e2e1. Include registration target identity in the ownership plan. SymbolRefactorService.cs:541–674 uses a simple-name regex to identify and replace embedded registrations, including service/factory shapes. Qualify same-name decoys, unrelated extension calls, and comments/literals together with preservation of already selected registration identities. Coordinate with extract-and-wire-semantic-registration-rewrite before shipping either semantic mutation.
+
+2026-12-29, after PR 2500/2501 (ownership split): re-derive before planning. The facade keeps its constructor and creates its partitions; coupled groups are refused; a compile and binding gate refuses shapes whose output would not compile. Anchors and the deferred-composition notes above predate this. Remaining here: specific reasons or correct forwarding for the refused shapes (signatures, ref/out/in), namespace-scoped using preservation including the class-split route, and record/this/struct-copy support (identity).
