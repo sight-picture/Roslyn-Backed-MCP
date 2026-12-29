@@ -165,6 +165,15 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         "public sealed class KeywordService\n{\n    private readonly int @event;\n" +
         "    public KeywordService(int @event) => this.@event = @event;\n" +
         "    public int Alpha() => @event;\n    public int Beta() => @event;\n    public int Kept() => @event;\n}\n")]
+    // A dropped field's trivia holds one half of a directive pair that kept code holds the other of.
+    [DataRow("RegionFieldService",
+        "public sealed class RegionFieldService\n{\n    #region State\n    private readonly string _name;\n    #endregion\n" +
+        "    public RegionFieldService(string name) { _name = name; }\n" +
+        "    public int Alpha() => _name.Length;\n    public int Beta() => 2;\n}\n")]
+    [DataRow("ConditionalCtorService",
+        "public sealed class ConditionalCtorService\n{\n#if DEBUG\n" +
+        "    public ConditionalCtorService(string name) { _name = name; }\n#endif\n    private readonly string _name;\n" +
+        "    public int Alpha() => _name.Length;\n    public int Beta() => 2;\n}\n")]
     public async Task Split_Service_With_Di_Preview_Emits_Compiling_Output(string typeName, string declaration)
     {
         await using var workspace = await ApplySplitAsync(typeName, "namespace SampleLib;\n\n" + declaration);

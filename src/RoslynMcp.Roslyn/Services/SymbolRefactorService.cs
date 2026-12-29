@@ -777,6 +777,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 .WithAdditionalAnnotations(Formatter.Annotation));
         }
 
+        var droppedField = new SyntaxAnnotation();
         foreach (var member in originalDeclaration.Members)
         {
             switch (member)
@@ -793,6 +794,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                     facadeMembers.Add(BuildFacadeConstructor(context, ctor, partitions, partitionFieldNames, retainedFieldNames));
                     break;
                 case FieldDeclarationSyntax field when IsDroppedField(field):
+                    facadeMembers.Add(field.WithAdditionalAnnotations(droppedField));
                     break;
                 default:
                     facadeMembers.Add(member);
@@ -800,7 +802,10 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             }
         }
 
+        // A dropped field's trivia can hold one half of a #region or #if whose other half stays.
         var facadeDeclaration = originalDeclaration.WithMembers(SyntaxFactory.List(facadeMembers));
+        facadeDeclaration = facadeDeclaration.RemoveNodes(
+            facadeDeclaration.GetAnnotatedNodes(droppedField), SyntaxRemoveOptions.KeepUnbalancedDirectives)!;
         return context.Root.ReplaceNode(originalDeclaration, facadeDeclaration);
     }
 
