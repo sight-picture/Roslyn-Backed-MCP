@@ -317,8 +317,11 @@ internal static partial class SplitServiceOwnership
         {
             IFieldSymbol state => !state.IsReadOnly && !state.IsConst,
             IEventSymbol => Node is EventFieldDeclarationSyntax,
-            IPropertySymbol { SetMethod.IsInitOnly: false } => Node is PropertyDeclarationSyntax property &&
-                property.AccessorList!.Accessors.Any(accessor => accessor.Body is null && accessor.ExpressionBody is null),
+            // A `field` backing store can be written by any accessor; an auto-property only through `set`.
+            IPropertySymbol value => Node is PropertyDeclarationSyntax property &&
+                (property.DescendantNodes().OfType<FieldExpressionSyntax>().Any() ||
+                 value.SetMethod is { IsInitOnly: false } && property.AccessorList!.Accessors.Any(accessor =>
+                     accessor.Body is null && accessor.ExpressionBody is null)),
             _ => false,
         };
     }

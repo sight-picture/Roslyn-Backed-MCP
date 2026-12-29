@@ -226,6 +226,23 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             Assert.AreEqual(6, Invoke(Construct(assembly.GetType("SampleLib." + typeName, throwOnError: true)!), "Alpha")));
     }
 
+    // Guards: a conditional chain inside a moved body keeps both branches; breaks if its directives
+    // are stripped, which makes the disabled branch live.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Keeps_A_Conditional_Chain_Inside_A_Moved_Body()
+    {
+        const string source =
+            "namespace SampleLib;\n\npublic sealed class ConditionalService\n{\n    public int Alpha()\n    {\n" +
+            "#if NEVER\n        return 1;\n#else\n        return 2;\n#endif\n    }\n}\n";
+        await using var workspace = await ApplySplitAsync("ConditionalService", source, "Alpha");
+
+        var partition = await File.ReadAllTextAsync(workspace.GetPath("SampleLib", "ConditionalServiceA.cs"));
+        CollectionAssert.AreEqual(
+            new[] { "#if NEVER", "return 1;", "#else", "return 2;", "#endif" },
+            partition.Split('\n').Select(line => line.Trim())
+                .Where(line => line.StartsWith('#') || line.StartsWith("return", StringComparison.Ordinal)).ToArray());
+    }
+
     // Guards: ownership follows symbols; breaks if a parameter spelled like a moved field counts as a use.
     [TestMethod]
     public async Task Split_Service_With_Di_Preview_Ignores_A_Parameter_Named_Like_A_Moved_Field()
@@ -298,6 +315,10 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     [DataRow("Alpha", "disabled '#if'",
         "public int Alpha()\n    {\n#if FOO\n        return Kept();\n#endif\n        return 1;\n    }\n    public int Kept() => 2;")]
     [DataRow("Alpha", "mutable state '_n'", "private int _n; public int Alpha() => ++_n; public object Copy() => MemberwiseClone();")]
+    [DataRow("Alpha", "mutable state 'N'",
+        "private int N { get => field; set => field = value; } public int Alpha() => ++N;", "public struct RefusedService")]
+    [DataRow("Alpha", "mutable state 'N'",
+        "private int N { get => ++field; } public int Alpha() => N; public object Copy() => MemberwiseClone();")]
     [DataRow("Alpha", "CS1620", "public void Alpha(ref int value) => value++;")]
     [DataRow("Alpha", "CS0411", "public void Alpha<T>() where T : class { }")]
     public async Task Split_Service_With_Di_Preview_Refuses_Splits_That_Would_Change_Behavior(
