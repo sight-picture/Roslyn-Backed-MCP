@@ -24,8 +24,10 @@ public interface ISymbolRefactorService
     /// <param name="sourceType">Name of the concrete type to split (e.g., <c>Foo</c>).</param>
     /// <param name="partitions">
     /// Partition specs: each <see cref="SplitServicePartition"/> lists the new type name and the
-    /// methods of <paramref name="sourceType"/> that move into it. Members not listed in any
-    /// partition stay on the facade.
+    /// methods of <paramref name="sourceType"/> that move into it, together with the private members
+    /// only they use. A member not listed stays on the facade unless one partition owns it that way
+    /// (a readonly field without an initializer, or a const, is copied to each user). Coupled groups
+    /// and output that would not compile or bind as before are refused without a token.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     Task<RefactoringPreviewDto> PreviewSplitServiceWithDiAsync(
@@ -97,7 +99,8 @@ public sealed record SymbolRefactorOperation(
 /// </summary>
 /// <param name="TypeName">The name of the new class that receives the listed methods.</param>
 /// <param name="MemberNames">
-/// Names of the source type's methods that move into this partition; each must exist on the source type.
+/// Names of the source type's methods that move into this partition, with the private members only they
+/// use; each must exist on the source type.
 /// </param>
 public sealed record SplitServicePartition(
     string TypeName,

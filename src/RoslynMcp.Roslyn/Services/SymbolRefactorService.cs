@@ -197,10 +197,21 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
         var context = await ResolveSplitServiceContextAsync(workspaceId, sourceFilePath, sourceType, partitions, ct).ConfigureAwait(false);
 
+        var allocation = await SplitServiceOwnership.AnalyzeAsync(
+            context.Document.Project.Solution,
+            context.SemanticModel,
+            context.TypeDeclaration,
+            partitions,
+            context.ConstructorInjections.Select(injection => (injection.Field, injection.Value)).ToArray(),
+            ct).ConfigureAwait(false);
+
         var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
 
-        await EmitPartitionFilesAsync(workspaceId, context, partitions, edits, ct).ConfigureAwait(false);
-        await EmitFacadeFileAsync(context, sourceFilePath, sourceType, partitions, edits, ct).ConfigureAwait(false);
+        await EmitPartitionFilesAsync(workspaceId, context, partitions, allocation, edits, ct).ConfigureAwait(false);
+        await EmitFacadeFileAsync(context, sourceFilePath, sourceType, partitions, allocation, edits, ct).ConfigureAwait(false);
+        await SplitServiceOwnership.RefuseBrokenOutputAsync(
+            context.Document, context.TypeDeclaration, partitions, allocation,
+            edits.Select(edit => edit.Mutation).ToArray(), ct).ConfigureAwait(false);
 
         var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade";
         // Refuses, before a token exists, a diff that cannot show every write.
@@ -248,16 +259,14 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     /// <summary>
-    /// Resolved context for a split-service preview: the target type declaration, its methods
-    /// and fields, the per-member partition mapping, and formatting scaffolding (namespace,
-    /// directory, usings). Field declarations are needed so that partition files include any
-    /// instance fields referenced by their migrated methods (split-service-with-di-broken-output).
+    /// Resolved context for a split-service preview: the target type declaration, its instance
+    /// fields, the per-member partition mapping, and formatting scaffolding
+    /// (namespace, directory, usings).
     /// </summary>
     private sealed record SplitServiceContext(
         Document Document,
         CompilationUnitSyntax Root,
         TypeDeclarationSyntax TypeDeclaration,
-        IReadOnlyList<MethodDeclarationSyntax> MethodDeclarations,
         IReadOnlyList<FieldDeclarationSyntax> FieldDeclarations,
         IReadOnlyDictionary<string, SplitServicePartition> MemberToPartition,
         IReadOnlyList<ConstructorInjection> ConstructorInjections,
@@ -303,10 +312,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         // a richer generator for properties / fields in scope).
         var methodDeclarations = typeDeclaration.Members.OfType<MethodDeclarationSyntax>().ToArray();
 
-        // split-service-with-di-broken-output: also collect instance field declarations so each
-        // partition file can migrate the fields its methods reference. Without this, partition
-        // classes emit field-less and any `_field.Member(...)` reference in the migrated method
-        // body fails to compile (gh #766).
         var fieldDeclarations = typeDeclaration.Members.OfType<FieldDeclarationSyntax>()
             .Where(field => !field.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword)))
             .ToArray();
@@ -380,7 +385,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             document,
             root,
             typeDeclaration,
-            methodDeclarations,
             fieldDeclarations,
             memberToPartition,
             constructorInjections,
@@ -393,87 +397,42 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 ?? throw InvalidOperationErrors.Internal("The split-service source document has no semantic model."));
     }
 
-    // 1) Create partition files. Each partition file emits the requested methods PLUS any
-    //    instance fields those methods reference (split-service-with-di-broken-output). When
-    //    the source constructor copied parameters into any of those fields, BuildPartitionFile
-    //    also emits a constructor reproducing exactly those copies.
+    // 1) Create partition files. Each declares the members it owns plus, when the source constructor
+    //    copied parameters into any of its fields, a constructor reproducing exactly those copies.
     private async Task EmitPartitionFilesAsync(
         string workspaceId,
         SplitServiceContext context,
         IReadOnlyList<SplitServicePartition> partitions,
+        SplitServiceAllocation allocation,
         List<CompositeSolutionMutationPlanner.FileEdit> edits,
         CancellationToken ct)
     {
         var receivingOptions = ReceivingNamespaceFactory.RequireCSharpOptions(context.Document.Project.ParseOptions);
         // Ignores case on every platform: `Foo` and `foo` would both declare the facade field `_foo` (CS0102).
         var claimedPartitionFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var partition in partitions)
+        for (var index = 0; index < partitions.Count; index++)
         {
-            var rawPartitionMethods = context.MethodDeclarations
-                .Where(method => partition.MemberNames.Contains(method.Identifier.ValueText, StringComparer.Ordinal))
-                .ToArray();
-
-            var partitionMethods = rawPartitionMethods
-                .Select(method => NormalizeForPartition(method))
-                .ToArray();
-
-            var referencedFields = ResolveFieldsReferencedByMethods(context.FieldDeclarations, rawPartitionMethods);
-
+            var partition = partitions[index];
             var partitionFilePath = Path.Combine(context.SourceDirectory, $"{partition.TypeName}.cs");
             await RefusePartitionFileCollisionAsync(
                 workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, ct).ConfigureAwait(false);
-            var referencedNames = DeclaredNames(referencedFields);
+
+            var owned = allocation.PartitionMembers[index];
+            var fieldNames = DeclaredNames(owned.OfType<FieldDeclarationSyntax>());
             var partitionInjections = context.ConstructorInjections
-                .Where(injection => referencedNames.Contains(injection.Field.ValueText))
+                .Where(injection => fieldNames.Contains(injection.Field.ValueText))
                 .ToArray();
-            RefuseFieldTypesNamingNestedTypes(context.TypeDeclaration, partition.TypeName, referencedFields);
+            var members = owned
+                .Select(member => member is MethodDeclarationSyntax method &&
+                        partition.MemberNames.Contains(method.Identifier.ValueText, StringComparer.Ordinal)
+                    ? NormalizeListedMethod(method)
+                    : CopyForPartition(member, allocation.CopiedReadonlyFields.Contains(member)))
+                .ToArray();
 
             var partitionContent = BuildPartitionFile(
-                context, partition.TypeName, referencedFields, partitionInjections, partitionMethods, receivingOptions);
+                context, partition.TypeName, members, partitionInjections, receivingOptions);
             edits.Add(new(new(partitionFilePath, partitionContent, CompositeFileMutationMode.Create), null));
         }
-    }
-
-    /// <summary>
-    /// Walks every method body and scans descendant <see cref="IdentifierNameSyntax"/> nodes
-    /// against the supplied field-name set. Any field whose declarator-name appears anywhere
-    /// in a method body is included in the returned set so the partition can carry it.
-    /// </summary>
-    private static IReadOnlyList<FieldDeclarationSyntax> ResolveFieldsReferencedByMethods(
-        IReadOnlyList<FieldDeclarationSyntax> candidateFields,
-        IReadOnlyList<MethodDeclarationSyntax> methods)
-    {
-        if (candidateFields.Count == 0 || methods.Count == 0)
-        {
-            return Array.Empty<FieldDeclarationSyntax>();
-        }
-
-        // Index every field by each declarator name so a multi-declarator field (`int x, y;`)
-        // is matched when either name appears in a method body.
-        var nameToField = new Dictionary<string, FieldDeclarationSyntax>(StringComparer.Ordinal);
-        foreach (var field in candidateFields)
-        {
-            foreach (var declarator in field.Declaration.Variables)
-            {
-                nameToField[declarator.Identifier.ValueText] = field;
-            }
-        }
-
-        var referenced = new HashSet<FieldDeclarationSyntax>();
-        foreach (var method in methods)
-        {
-            foreach (var identifier in method.DescendantNodes().OfType<IdentifierNameSyntax>())
-            {
-                if (nameToField.TryGetValue(identifier.Identifier.ValueText, out var field))
-                {
-                    referenced.Add(field);
-                }
-            }
-        }
-
-        // Preserve the original declaration order so the migrated file reads top-to-bottom
-        // in source order rather than a hash-randomized layout.
-        return candidateFields.Where(referenced.Contains).ToArray();
     }
 
     // 2) Rewrite the original file: the source type becomes a forwarding facade whose
@@ -487,11 +446,12 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         string sourceFilePath,
         string sourceType,
         IReadOnlyList<SplitServicePartition> partitions,
+        SplitServiceAllocation allocation,
         List<CompositeSolutionMutationPlanner.FileEdit> edits,
         CancellationToken ct)
     {
         var originalContent = (await context.Document.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-        var facadeRoot = BuildFacadeRoot(context, sourceType, partitions);
+        var facadeRoot = BuildFacadeRoot(context, sourceType, partitions, allocation);
 
         var formattedDocument = await AnnotatedFormatting.FormatAsync(
             context.Document.WithSyntaxRoot(facadeRoot), originalContent, ct).ConfigureAwait(false);
@@ -500,52 +460,62 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         edits.Add(new(new(sourceFilePath, facadeContent, CompositeFileMutationMode.Edit), originalContent));
     }
 
-    /// <summary>
-    /// Strips attribute lists and resets leading/trailing trivia so a migrated member (method or
-    /// field) sits cleanly in the generated partition file. Attributes on the source declaration
-    /// are kept on the facade's forwarding stub if the user needs them; the authoritative
-    /// implementation on the partition gets a neutral decoration. Field initializers are preserved
-    /// verbatim — they may carry trailing trivia we don't want to disturb
-    /// (e.g. <c>= new(); // configured at construction</c>).
-    /// </summary>
-    private static T NormalizeForPartition<T>(T member) where T : MemberDeclarationSyntax
-    {
-        // WithAttributeLists on the MemberDeclarationSyntax base returns the base type; the
-        // WithLeading/TrailingTrivia extensions are generic over the node type. Roslyn's Update
-        // preserves the concrete runtime node type through the whole chain, so the cast back to T
-        // is safe.
-        return (T)member
+    // A listed method's attributes and comments stay on its forwarding stub.
+    private static MemberDeclarationSyntax NormalizeListedMethod(MethodDeclarationSyntax method) =>
+        StripDirectives(method)
             .WithAttributeLists(SyntaxFactory.List<AttributeListSyntax>())
             .WithLeadingTrivia(SyntaxFactory.TriviaList(SyntaxFactory.ElasticCarriageReturnLineFeed))
             .WithTrailingTrivia(SyntaxFactory.TriviaList(SyntaxFactory.ElasticCarriageReturnLineFeed));
+
+    private static MemberDeclarationSyntax CopyForPartition(MemberDeclarationSyntax member, bool privateReadonly)
+    {
+        var copy = StripDirectives(member);
+        if (privateReadonly && copy is FieldDeclarationSyntax field)
+        {
+            var leading = field.GetLeadingTrivia();
+            copy = field
+                .WithModifiers(SyntaxFactory.TokenList(
+                    SyntaxFactory.Token(SyntaxKind.PrivateKeyword),
+                    SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword)))
+                .WithLeadingTrivia(leading);
+        }
+
+        return copy;
     }
+
+    // One half of a directive pair can sit on a member that stays behind. A conditional chain wholly
+    // inside a body stays: without it disabled code would go live or a branch would vanish.
+    private static T StripDirectives<T>(T member) where T : MemberDeclarationSyntax =>
+        member.ReplaceTrivia(
+            member.DescendantTrivia().Where(trivia => trivia.IsDirective && !IsBodyConditional(trivia, member)),
+            (_, _) => SyntaxFactory.Whitespace(string.Empty));
+
+    private static bool IsBodyConditional(SyntaxTrivia trivia, MemberDeclarationSyntax member) =>
+        trivia.GetStructure() is IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or
+            ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax &&
+        SplitServiceOwnership.IsInsideOneBody(
+            ((DirectiveTriviaSyntax)trivia.GetStructure()!).GetRelatedDirectives(), member);
 
     private static string BuildPartitionFile(
         SplitServiceContext context,
         string partitionTypeName,
-        IReadOnlyList<FieldDeclarationSyntax> referencedFields,
+        IReadOnlyList<MemberDeclarationSyntax> members,
         IReadOnlyList<ConstructorInjection> partitionInjections,
-        IReadOnlyList<MethodDeclarationSyntax> methods,
         CSharpParseOptions receivingOptions)
     {
-        // split-service-with-di-broken-output: assemble fields + (optional) ctor + methods so the
-        // partition file compiles when its migrated methods reference instance fields.
-        // split-service-with-di-ctor-injection-precision: the partition constructor reproduces
-        // exactly the source constructor's copies into the migrated fields. A field the source
-        // constructor never assigned stays unassigned here too, rather than becoming a DI
-        // parameter nothing can resolve. No copies means no constructor (implicit default).
-        var partitionMembers = new List<MemberDeclarationSyntax>();
-        partitionMembers.AddRange(referencedFields.Select(field => NormalizeForPartition(field)));
-
+        // A field the source constructor never assigned stays unassigned here too, rather than
+        // becoming a parameter nothing can supply. No copies means no constructor.
+        var partitionMembers = members.ToList();
         if (partitionInjections.Count > 0)
         {
-            partitionMembers.Add(BuildPartitionConstructor(partitionTypeName, partitionInjections));
+            var afterFields = partitionMembers.TakeWhile(member => member is FieldDeclarationSyntax).Count();
+            partitionMembers.Insert(afterFields, BuildPartitionConstructor(partitionTypeName, partitionInjections));
         }
 
-        partitionMembers.AddRange(methods);
-
+        var accessibility = context.SemanticModel.GetDeclaredSymbol(context.TypeDeclaration)!.DeclaredAccessibility;
         var classDecl = SyntaxFactory.ClassDeclaration(partitionTypeName)
-            .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PublicKeyword)))
+            .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(
+                accessibility == Accessibility.Public ? SyntaxKind.PublicKeyword : SyntaxKind.InternalKeyword)))
             .WithMembers(SyntaxFactory.List(partitionMembers));
 
         var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(context.Externs).WithUsings(context.Usings);
@@ -665,111 +635,33 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     /// <summary>
     /// Builds the facade by replacing only the source type's declaration node within the
     /// original compilation unit. The type keeps its attributes, modifiers, base list,
-    /// constraints, and every non-method member (constants, static members, properties,
-    /// events, nested types). Changes to its members:
+    /// constraints, and every member a partition does not own alone. Changes to its members:
     /// <list type="bullet">
-    /// <item>partitioned methods become forwarding stubs in their original positions;</item>
+    /// <item>listed non-private methods become forwarding stubs in their original positions;</item>
     /// <item>the instance constructor keeps its signature and also creates the partitions;</item>
-    /// <item>private instance fields migrated to a partition are dropped when no retained member
-    /// still references them (state belongs to the partitions).</item>
+    /// <item>private members only partitions use, listed private methods included, are dropped.</item>
     /// </list>
     /// </summary>
     private static CompilationUnitSyntax BuildFacadeRoot(
         SplitServiceContext context,
         string sourceType,
-        IReadOnlyList<SplitServicePartition> partitions)
+        IReadOnlyList<SplitServicePartition> partitions,
+        SplitServiceAllocation allocation)
     {
         var originalDeclaration = context.TypeDeclaration;
-        var memberToPartition = context.MemberToPartition;
-
-        var partitionedMethods = context.MethodDeclarations
-            .Where(method => memberToPartition.ContainsKey(method.Identifier.ValueText))
-            .ToArray();
-        var migratedFieldNames = ResolveFieldsReferencedByMethods(context.FieldDeclarations, partitionedMethods)
-            .SelectMany(field => field.Declaration.Variables)
-            .Select(declarator => declarator.Identifier.ValueText)
-            .ToHashSet(StringComparer.Ordinal);
-
-        // Identifiers used by members that stay on the facade verbatim. A migrated field still
-        // referenced here must stay too, or the retained member stops compiling.
-        var identifiersInRetainedMembers = originalDeclaration.Members
-            .Where(member => member switch
-            {
-                MethodDeclarationSyntax method => !memberToPartition.ContainsKey(method.Identifier.ValueText),
-                ConstructorDeclarationSyntax ctor => IsStatic(ctor.Modifiers),
-                FieldDeclarationSyntax field => !IsDroppableFacadeField(field),
-                _ => true,
-            })
-            .SelectMany(member => member.DescendantNodes().OfType<IdentifierNameSyntax>())
-            .Select(identifier => identifier.Identifier.ValueText)
-            .ToHashSet(StringComparer.Ordinal);
-
-        bool IsDroppedField(FieldDeclarationSyntax field) =>
-            IsDroppableFacadeField(field) && field.Declaration.Variables.All(declarator =>
-                migratedFieldNames.Contains(declarator.Identifier.ValueText) &&
-                !identifiersInRetainedMembers.Contains(declarator.Identifier.ValueText));
-
-        // Every owner of a field gets its own copy: each partition whose moved methods use it, plus
-        // the facade when the field stays there (a kept member uses it, or it is non-private/static
-        // and so part of the type's surface). Copies of mutable state diverge, and so do copies of
-        // an initializer (`= new()` yields one object per owner, splitting locks and collections).
-        // A readonly field with no initializer is safe: the facade's constructor hands every owner
-        // the same value.
-        var fieldOwners = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var partitionFieldNames = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var partition in partitions)
-        {
-            var methods = partitionedMethods
-                .Where(method => memberToPartition[method.Identifier.ValueText].TypeName == partition.TypeName)
-                .ToArray();
-            partitionFieldNames[partition.TypeName] =
-                DeclaredNames(ResolveFieldsReferencedByMethods(context.FieldDeclarations, methods));
-            foreach (var name in partitionFieldNames[partition.TypeName])
-            {
-                if (!fieldOwners.TryGetValue(name, out var owners))
-                {
-                    fieldOwners[name] = owners = new HashSet<string>(StringComparer.Ordinal);
-                }
-
-                owners.Add(partition.TypeName);
-            }
-        }
-
-        foreach (var field in context.FieldDeclarations.Where(field => !IsDroppedField(field)))
-        {
-            foreach (var declarator in field.Declaration.Variables)
-            {
-                if (fieldOwners.TryGetValue(declarator.Identifier.ValueText, out var owners))
-                {
-                    owners.Add(sourceType);
-                }
-            }
-        }
-
-        var duplicatedState = context.FieldDeclarations
-            .Where(field => !field.Modifiers.Any(token => token.IsKind(SyntaxKind.ConstKeyword)))
-            .SelectMany(field => field.Declaration.Variables.Select(declarator => (
-                Name: declarator.Identifier.ValueText,
-                IsShareable: field.Modifiers.Any(token => token.IsKind(SyntaxKind.ReadOnlyKeyword)) && declarator.Initializer is null)))
-            .FirstOrDefault(entry => !entry.IsShareable &&
-                fieldOwners.TryGetValue(entry.Name, out var owners) && owners.Count > 1);
-        if (duplicatedState.Name is not null)
-        {
-            throw new PublicInvalidOperationException(
-                $"Field '{duplicatedState.Name}' would be copied into {string.Join(" and ", fieldOwners[duplicatedState.Name].Order(StringComparer.Ordinal))}; " +
-                "it is mutable or has an initializer, so each copy would hold separate state. " +
-                "Move every member that uses it into the same partition, or make it a readonly field assigned from a constructor parameter.");
-        }
-
-        var retainedFieldNames = DeclaredNames(context.FieldDeclarations.Where(field => !IsDroppedField(field)));
-        RefuseCopyValuesNamingMovedMembers(context, sourceType, DeclaredNames(context.FieldDeclarations.Where(IsDroppedField)));
+        var partitionFieldNames = partitions
+            .Select((partition, index) => (
+                partition.TypeName,
+                Names: DeclaredNames(allocation.PartitionMembers[index].OfType<FieldDeclarationSyntax>())))
+            .ToDictionary(entry => entry.TypeName, entry => entry.Names, StringComparer.Ordinal);
+        var retainedFieldNames = DeclaredNames(
+            context.FieldDeclarations.Where(field => !allocation.Dropped.Contains(field)));
 
         var hasSourceConstructor = originalDeclaration.Members.OfType<ConstructorDeclarationSyntax>()
             .Any(ctor => !IsStatic(ctor.Modifiers));
         var facadeMembers = BuildPartitionFields(partitions, createInInitializer: !hasSourceConstructor).ToList();
         // A struct with field initializers must declare a constructor (CS8983).
-        if (!hasSourceConstructor &&
-            originalDeclaration.Kind() is SyntaxKind.StructDeclaration or SyntaxKind.RecordStructDeclaration)
+        if (!hasSourceConstructor && originalDeclaration.IsKind(SyntaxKind.StructDeclaration))
         {
             facadeMembers.Add(SyntaxFactory.ConstructorDeclaration(sourceType)
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
@@ -777,13 +669,19 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 .WithAdditionalAnnotations(Formatter.Annotation));
         }
 
-        var droppedField = new SyntaxAnnotation();
+        var dropped = new SyntaxAnnotation();
         foreach (var member in originalDeclaration.Members)
         {
+            if (allocation.Dropped.Contains(member))
+            {
+                facadeMembers.Add(member.WithAdditionalAnnotations(dropped));
+                continue;
+            }
+
             switch (member)
             {
                 case MethodDeclarationSyntax method
-                    when memberToPartition.TryGetValue(method.Identifier.ValueText, out var partition):
+                    when context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition):
                     facadeMembers.Add(BuildForwardingMethod(method, partition.TypeName)
                         .WithAttributeLists(method.AttributeLists)
                         .WithLeadingTrivia(method.GetLeadingTrivia())
@@ -793,19 +691,16 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 case ConstructorDeclarationSyntax ctor when !IsStatic(ctor.Modifiers):
                     facadeMembers.Add(BuildFacadeConstructor(context, ctor, partitions, partitionFieldNames, retainedFieldNames));
                     break;
-                case FieldDeclarationSyntax field when IsDroppedField(field):
-                    facadeMembers.Add(field.WithAdditionalAnnotations(droppedField));
-                    break;
                 default:
                     facadeMembers.Add(member);
                     break;
             }
         }
 
-        // A dropped field's trivia can hold one half of a #region or #if whose other half stays.
+        // A dropped member's trivia can hold one half of a #region or #if whose other half stays.
         var facadeDeclaration = originalDeclaration.WithMembers(SyntaxFactory.List(facadeMembers));
         facadeDeclaration = facadeDeclaration.RemoveNodes(
-            facadeDeclaration.GetAnnotatedNodes(droppedField), SyntaxRemoveOptions.KeepUnbalancedDirectives)!;
+            facadeDeclaration.GetAnnotatedNodes(dropped), SyntaxRemoveOptions.KeepUnbalancedDirectives)!;
         return context.Root.ReplaceNode(originalDeclaration, facadeDeclaration);
     }
 
@@ -910,35 +805,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         return injections;
     }
 
-    /// <summary>
-    /// A copy value runs in the facade constructor before the partitions exist, and the facade no
-    /// longer declares a dropped field. Refuses a value that binds to such a field or to a listed
-    /// method (CS0103, CS0120, or a forwarding stub over a null partition).
-    /// </summary>
-    private static void RefuseCopyValuesNamingMovedMembers(
-        SplitServiceContext context, string sourceType, IReadOnlySet<string> droppedFieldNames)
-    {
-        var declaredType = context.SemanticModel.GetDeclaredSymbol(context.TypeDeclaration);
-        foreach (var injection in context.ConstructorInjections)
-        {
-            var moved = injection.Value.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()
-                .SelectMany(name =>
-                {
-                    var info = context.SemanticModel.GetSymbolInfo(name);
-                    return info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
-                })
-                .FirstOrDefault(symbol => SymbolEqualityComparer.Default.Equals(symbol.ContainingType, declaredType) &&
-                    (symbol is IFieldSymbol && droppedFieldNames.Contains(symbol.Name) ||
-                     symbol is IMethodSymbol && context.MemberToPartition.ContainsKey(symbol.Name)));
-            if (moved is not null)
-            {
-                throw new PublicInvalidOperationException(
-                    $"The constructor copy into '{injection.Field.ValueText}' of '{sourceType}' names '{moved.Name}', which the " +
-                    "split moves off the facade. Remove that reference from the constructor, then split.");
-            }
-        }
-    }
-
     // "copied" + field name, suffixed until no identifier in the source type spells it.
     private static string UnusedCopyName(string fieldName, HashSet<string> takenNames)
     {
@@ -1035,40 +901,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
-    /// A partition declares the migrated fields but not the source type's nested types, so a field
-    /// type that names one would not compile there (CS0246).
-    /// </summary>
-    private static void RefuseFieldTypesNamingNestedTypes(
-        TypeDeclarationSyntax sourceDeclaration,
-        string partitionTypeName,
-        IReadOnlyList<FieldDeclarationSyntax> migratedFields)
-    {
-        var nestedTypeNames = sourceDeclaration.Members
-            .Select(member => member switch
-            {
-                BaseTypeDeclarationSyntax nested => nested.Identifier.ValueText,
-                DelegateDeclarationSyntax @delegate => @delegate.Identifier.ValueText,
-                _ => null,
-            })
-            .OfType<string>()
-            .ToHashSet(StringComparer.Ordinal);
-
-        foreach (var field in migratedFields)
-        {
-            var nestedType = field.Declaration.Type.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()
-                .Select(name => name.Identifier.ValueText)
-                .FirstOrDefault(nestedTypeNames.Contains);
-            if (nestedType is not null)
-            {
-                throw new PublicInvalidOperationException(
-                    $"The type of field '{field.Declaration.Variables[0].Identifier.ValueText}' names '{nestedType}', a nested type " +
-                    $"of the source type that partition '{partitionTypeName}' would not contain. " +
-                    "Move that type out of the source type, then split.");
-            }
-        }
-    }
-
-    /// <summary>
     /// Index of the constructor parameter a right-hand side copies (<c>x</c> or
     /// <c>x ?? throw ...</c>), or -1 when the value is anything else.
     /// </summary>
@@ -1099,12 +931,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
     private static bool IsStatic(SyntaxTokenList modifiers) =>
         modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword));
-
-    // Only private (or implicitly private) mutable-state instance fields may leave the facade;
-    // constants, static fields, and non-private fields are part of the type's surface.
-    private static bool IsDroppableFacadeField(FieldDeclarationSyntax field) =>
-        !field.Modifiers.Any(token => token.Kind() is SyntaxKind.StaticKeyword or SyntaxKind.ConstKeyword
-            or SyntaxKind.PublicKeyword or SyntaxKind.ProtectedKeyword or SyntaxKind.InternalKeyword);
 
     private static MethodDeclarationSyntax BuildForwardingMethod(MethodDeclarationSyntax original, string partitionTypeName)
     {
