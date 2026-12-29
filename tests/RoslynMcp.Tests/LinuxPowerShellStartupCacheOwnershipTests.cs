@@ -120,8 +120,9 @@ public sealed class LinuxPowerShellStartupCacheOwnershipTests
             }
             var candidateWasObserved = File.Exists(marker);
             var completedWhileLocked = await Task.WhenAny(run, Task.Delay(500)) == run;
+            // Complete the candidate through the lock already held: reopening it after release races the verifier's exclusive read.
+            writer.Write(Encoding.ASCII.GetBytes("PSMODULECACHEfixture"));
             writer.Dispose();
-            File.WriteAllBytes(pending, Encoding.ASCII.GetBytes("PSMODULECACHEfixture"));
             var result = await run;
             Assert.IsTrue(candidateWasObserved, result.AllOutput);
             Assert.IsFalse(completedWhileLocked, result.AllOutput);
