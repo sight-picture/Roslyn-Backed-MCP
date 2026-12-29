@@ -25,6 +25,16 @@ MCP prompt **`session_undo`** summarizes this workflow. Full inventory: **`rosly
 3. **`workspace_reload`** — re-read from disk when files changed outside MCP or the snapshot is stale (confirm with the user when destructive).
 4. **`workspace_close`** — tear down the session when finished.
 
+## After a failed `apply_composite`
+
+A failed composite apply does not roll back its writes. What `revert_last_apply` does next depends on where it stopped:
+
+| Failure | Files left | `revert_last_apply` |
+|---|---|---|
+| While creating new files (some may already exist) | the new files stay | targets the **previous** apply; remove the files listed in `appliedFiles` by hand |
+| While editing or deleting, after anything was written (new files included) | partial | reverts only the written files |
+| Before anything was written | none | targets the previous apply |
+
 ## Atomic apply + verify (v1.15+)
 
 **`apply_with_verify(previewToken, rollbackOnError=true)`** wraps the three-step pattern (apply → `compile_check` → `revert_last_apply` on new errors) in a single atomic call. Prefer it over the manual chain when you're applying a preview whose outcome you're not sure about.

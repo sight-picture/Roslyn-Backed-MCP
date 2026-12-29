@@ -24,9 +24,6 @@ internal sealed class FakeUndo : IUndoService
         return Task.FromResult(RevertReturns);
     }
 
-    public UndoCaptureId CaptureBeforeApply(string workspaceId, string description, object? preApplySolution,
-        IReadOnlyList<FileSnapshotDto>? fileSnapshots) => UndoCaptureId.None;
-
     public PreparedUndoCapture Prepare(string workspaceId, string description, object? preApplySolution,
         IReadOnlyList<FileSnapshotDto>? fileSnapshots) =>
         new(workspaceId, description, preApplySolution, fileSnapshots, 0, DateTime.UtcNow, []);
