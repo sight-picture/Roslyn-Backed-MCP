@@ -34,12 +34,10 @@ public static class TestCoverageCoordinator
         IMsBuildEvaluationService msbuildEvaluation,
         CancellationToken ct)
     {
-        var candidates = status.Projects.Where(p =>
-        {
-            if (!p.IsTestProject) return false;
-            if (projectName is null) return true;
-            return string.Equals(p.Name, projectName, StringComparison.OrdinalIgnoreCase);
-        }).ToList();
+        var candidates = status.Projects
+            .Where(p => projectName is null || string.Equals(p.Name, projectName, StringComparison.OrdinalIgnoreCase))
+            .Where(p => ProjectMetadataParser.IsRunnableTestProjectFile(p.FilePath, status.Projects))
+            .ToList();
 
         var withCoverlet = new List<ProjectStatusDto>();
         var withoutCoverlet = new List<string>();

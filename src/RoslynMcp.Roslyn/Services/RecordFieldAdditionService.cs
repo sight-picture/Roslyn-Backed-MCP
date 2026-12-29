@@ -84,7 +84,7 @@ public sealed class RecordFieldAdditionService : IRecordFieldAdditionService
         ClassifyReferenceSites(
             materialized, typeSymbol, existingPositionalParameters, newField,
             constructionSites, deconstructionSites, propertyPatternSites, withExpressionSites,
-            testFiles, dedupeSpans, ct);
+            testFiles, dedupeSpans, _workspace.GetStatus(workspaceId).Projects, ct);
 
         await WalkDocumentsForInferredSitesAsync(
             materialized, typeSymbol, existingPositionalParameters, newField,
@@ -158,6 +158,7 @@ public sealed class RecordFieldAdditionService : IRecordFieldAdditionService
         List<RecordWithExpressionSiteDto> withExpressionSites,
         HashSet<string> testFiles,
         HashSet<(string Path, int Line, int Col, string Kind)> dedupeSpans,
+        IReadOnlyList<ProjectStatusDto> statuses,
         CancellationToken ct)
     {
         foreach (var rich in materialized)
@@ -169,7 +170,7 @@ public sealed class RecordFieldAdditionService : IRecordFieldAdditionService
             var node = rich.SyntaxRoot.FindNode(sourceSpan, getInnermostNodeForTie: true);
             if (node is null) continue;
 
-            if (IsTestDocument(rich.Source.Document))
+            if (IsTestDocument(rich.Source.Document, statuses))
             {
                 var path = rich.Source.Document.FilePath;
                 if (!string.IsNullOrEmpty(path)) testFiles.Add(path);
@@ -643,12 +644,10 @@ public sealed class RecordFieldAdditionService : IRecordFieldAdditionService
         _ => null,
     };
 
-    private static bool IsTestDocument(Document document)
+    private static bool IsTestDocument(Document document, IReadOnlyList<ProjectStatusDto> statuses)
     {
-        // Heuristic: same one CouplingAnalysis / ImpactSweep use — IsTestProject metadata flag
-        // wins, otherwise file name heuristic. The metadata check requires reading the project's
-        // XML so we cache via IsTestProject(Project).
-        if (ProjectMetadataParser.IsTestProject(document.Project)) return true;
+        // The published project classification wins, otherwise the file name heuristic.
+        if (ProjectMetadataParser.IsTestProject(document.Project, statuses)) return true;
         var name = Path.GetFileNameWithoutExtension(document.FilePath);
         if (string.IsNullOrEmpty(name)) return false;
         return name.EndsWith("Tests", StringComparison.Ordinal)

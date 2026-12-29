@@ -72,8 +72,9 @@ public sealed class CouplingAnalysisService : ICouplingAnalysisService
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
 
+        var statuses = excludeTestProjects ? _workspace.GetStatus(workspaceId).Projects : [];
         var projects = ProjectFilterHelper.ResolveProjects(solution, projectFilter)
-            .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p))
+            .Where(p => !excludeTestProjects || !ProjectMetadataParser.IsTestProject(p, statuses))
             .ToList();
         var candidates = await CollectCandidatesAsync(
             workspaceId,

@@ -109,9 +109,7 @@ public sealed class TestReferenceMapService : ITestReferenceMapService
         var testProjectIds = new HashSet<ProjectId>();
         foreach (var project in solution.Projects)
         {
-            var projStatus = status.Projects.FirstOrDefault(p =>
-                string.Equals(p.FilePath, project.FilePath, StringComparison.OrdinalIgnoreCase));
-            if (projStatus is not null && projStatus.IsTestProject)
+            if (ProjectMetadataParser.IsTestProject(project, status.Projects))
                 testProjectIds.Add(project.Id);
         }
 
