@@ -9,11 +9,7 @@ using RoslynMcp.Tests.Helpers;
 namespace RoslynMcp.Tests;
 
 /// <summary>
-/// Targeted tests for the FirewallAnalyzer rw-lock audit (2026-04-07) fixes:
-/// FLAG-A (UnresolvedAnalyzerReference cascade), FLAG-B (compile_check pagination),
-/// FLAG-C (analyze_snippet column offset), FLAG-006 (return-type token resolution),
-/// FLAG-007 (analyze_snippet returnExpression kind), tool: "unknown" propagation,
-/// and the P3 per-response _meta diagnostics summary.
+/// Targeted tests for the FirewallAnalyzer rw-lock audit (2026-04-07) fixes.
 /// </summary>
 [TestClass]
 public sealed class AuditFixesTests : SharedWorkspaceTestBase

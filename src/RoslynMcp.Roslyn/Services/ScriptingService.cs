@@ -11,7 +11,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// <summary>
 /// Roslyn C# scripting host with hard wall-clock termination guarantees.
 ///
-/// FLAG-5C: <c>Microsoft.CodeAnalysis.CSharp.Scripting</c> does not honor
+/// <c>Microsoft.CodeAnalysis.CSharp.Scripting</c> does not honor
 /// <see cref="CancellationToken"/> for tight CPU loops (e.g. <c>while(true){}</c>).
 /// <see cref="ScriptExecutionSupervisor"/> runs every script in an owned child process.
 /// A dedicated parent-side monitor enforces the hard deadline without relying on a

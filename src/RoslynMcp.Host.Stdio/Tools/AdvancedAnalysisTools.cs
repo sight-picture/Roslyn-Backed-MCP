@@ -88,7 +88,7 @@ public static class AdvancedAnalysisTools
                         JsonDefaults.Indented);
                 }
 
-                // gh #771: bound the detailed response to a paged window. Mirrors find_type_usages /
+                // Bound the detailed response to a paged window. Mirrors find_type_usages /
                 // find_reflection_usages envelope — collect-all + Skip/Take; totalCount = full count;
                 // hasMore = (offset + count) < totalCount.
                 var pagedResults = results.Skip(offset).Take(limit).ToList();
@@ -123,7 +123,7 @@ public static class AdvancedAnalysisTools
                     JsonDefaults.Indented);
             }
 
-            // gh #771: same paging contract for the registrations list when override chains
+            // Same paging contract for the registrations list when override chains
             // are also emitted. overrideChainCount/overrideChains continue to reflect the
             // full chain set unchanged.
             var pagedRegistrations = scan.Registrations.Skip(offset).Take(limit).ToList();

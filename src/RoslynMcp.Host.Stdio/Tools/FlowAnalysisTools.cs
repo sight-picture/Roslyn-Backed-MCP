@@ -8,9 +8,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
 /// MCP tool entry points for Roslyn data-flow and control-flow analysis over a
-/// code region. WS1 phase 1.5 — each shim body delegates to
-/// <see cref="ToolDispatch.ReadByWorkspaceIdAsync"/> instead of carrying the dispatch
-/// boilerplate inline.
+/// code region.
 /// </summary>
 [McpServerToolType]
 public static class FlowAnalysisTools

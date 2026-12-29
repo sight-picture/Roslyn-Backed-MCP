@@ -19,7 +19,7 @@ Give Claude Code, Cursor, VS Code, and other MCP coding agents compiler-accurate
 - **Context-window control (`ROSLYNMCP_TOOL_TIERS=stable`)** — expose the full surface to lazy-loading clients, or set `ROSLYNMCP_TOOL_TIERS=stable` to register only the closed stable workflow for clients that load every tool schema up front.
 - **Turnkey Claude Code plugin** — ships **32 bundled agent skills** (`/roslyn-mcp:analyze`, `/roslyn-mcp:refactor`, `/roslyn-mcp:review`, `/roslyn-mcp:test-triage`, and more) plus advisory post-apply hooks that remind the agent to verify compilation.
 - **Concurrent read fan-out & ReadyToRun cold start** — overlapping read-only semantic queries run concurrently on a loaded workspace (with `_meta.elapsedMs`, `_meta.queuedMs`, and `_meta.heldMs` on every response), and `PublishReadyToRun` precompiles native code for fast stdio startup.
-- **100% local & fail-closed boundary** — zero telemetry or external network calls from the server; every file operation is validated against your `ROSLYNMCP_SANCTIONED_ROOTS` allowlist.
+- **100% local & fail-closed boundary** — no telemetry and no user-code upload; `server_info` makes a best-effort nuget.org latest-version check. Every file operation is validated against your `ROSLYNMCP_SANCTIONED_ROOTS` allowlist.
 
 ## Quick Start
 
@@ -168,11 +168,11 @@ See [SECURITY.md](https://github.com/sight-picture/Roslyn-Backed-MCP/blob/main/S
 This server runs entirely on your local machine and does not transmit or store telemetry, analytics, or personal data.
 
 - **Data processed:** `.sln`, `.csproj`, and `.cs` files from workspaces you explicitly load. All analysis happens in-process via Roslyn.
-- **Network access:** None from the server itself. `dotnet build` / `dotnet test` child processes may download NuGet packages as part of normal SDK behavior.
+- **Network access:** Best-effort GET to api.nuget.org for the latest published version when `server_info` runs. No telemetry and no user-code upload. `dotnet build` / `dotnet test` child processes may download NuGet packages as part of normal SDK behavior.
 - **Data retention:** Workspace state is in-memory only; preview tokens expire after 5 minutes. On disk the server writes a small `host-process.json` metadata file (previous-process PID, exit time and recycle reason) and, by default, a bounded diagnostic log, both under `%LOCALAPPDATA%\roslyn-mcp` on Windows or `$XDG_STATE_HOME/roslyn-mcp` elsewhere, plus the optional preview-persist directory when `ROSLYNMCP_PREVIEW_PERSIST_DIR` is set.
 - **Logging:** Operational logs use local stderr and never the MCP protocol stream. `ROSLYNMCP_OBSERVABILITY_SINK=stderr` unexpected-failure events contain only correlation, exception-type topology, and stack-frame counts; exception messages and user-code content are excluded.
 - **Default file sink:** unless `ROSLYNMCP_OBSERVABILITY_SINK=disabled` is set, the server writes bounded, rotated JSON-lines files (at most ~20 MiB per running host; finished-host files pruned by age and a 64 MiB total cap) under `%LOCALAPPDATA%\roslyn-mcp\logs` (Windows) or `$XDG_STATE_HOME/roslyn-mcp/logs`. Set `ROSLYNMCP_OBSERVABILITY_SINK=disabled` to opt out.
-- **Third-party sharing:** No data is shared with Anthropic, any third party, or any external service.
+- **Third-party sharing:** No telemetry and no user-code upload. The only server-initiated network call is the best-effort nuget.org latest-version check on `server_info`.
 
 ## Cross-platform notes
 

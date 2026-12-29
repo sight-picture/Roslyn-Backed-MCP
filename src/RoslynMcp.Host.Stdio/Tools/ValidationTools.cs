@@ -125,7 +125,10 @@ public static class ValidationTools
     {
         return gate.RunReadAsync(workspaceId, async c =>
         {
-            ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit));
+            if (limit <= 0)
+                throw new PublicArgumentException("limit must be greater than 0.", nameof(limit));
+            if (offset < 0)
+                throw new PublicArgumentException("offset must be non-negative.", nameof(offset));
 
             var result = await testDiscoveryService.DiscoverTestsAsync(workspaceId, c);
 
@@ -328,8 +331,10 @@ public static class ValidationTools
         {
             try
             {
-                ParameterValidation.ValidatePagination(
-                    failuresOffset, failuresLimit, nameof(failuresOffset), nameof(failuresLimit));
+                if (failuresLimit <= 0)
+                    throw new PublicArgumentException("failuresLimit must be greater than 0.", nameof(failuresLimit));
+                if (failuresOffset < 0)
+                    throw new PublicArgumentException("failuresOffset must be non-negative.", nameof(failuresOffset));
 
                 ProgressHelper.ReportStage(progress, 0, 3, "discovering-tests");
                 return await testRunnerService.PrepareTestRunAsync(workspaceId, projectName, filter, c);
@@ -420,7 +425,7 @@ public static class ValidationTools
 
         // compact=true: execution.stdOut/stdErr/command/arguments/workingDirectory
         // duplicate what total/passed/failed/skipped already say once the run
-        // demonstrably ran (targetPath/exitCode/succeeded/durationMs kept — see gh #1421).
+        // demonstrably ran (targetPath/exitCode/succeeded/durationMs kept).
         // Pagination fields are dropped only when there is nothing to paginate; a run with
         // failures still needs failuresOffset/failuresLimit/hasMoreFailures to page them.
         var compactExecution = new CompactCommandExecutionDto(
@@ -499,7 +504,7 @@ public static class ValidationTools
 /// Trimmed <c>test_run</c> <c>execution</c> shape used only when the caller passes
 /// <c>compact=true</c>. Drops <c>Command</c>/<c>Arguments</c>/<c>WorkingDirectory</c>/
 /// <c>StdOut</c>/<c>StdErr</c> — debugging aids for how a run failed to invoke, or output that
-/// duplicates the count fields once the run demonstrably passed. See gh #1421.
+/// duplicates the count fields once the run demonstrably passed.
 /// </summary>
 internal sealed record CompactCommandExecutionDto(
     string TargetPath,

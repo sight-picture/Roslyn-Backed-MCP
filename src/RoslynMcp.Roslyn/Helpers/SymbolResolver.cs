@@ -586,7 +586,7 @@ public static class SymbolResolver
     }
 
     /// <summary>
-    /// FLAG-006: When the caret lands on a member's type token (e.g. the return-type token of a
+    /// When the caret lands on a member's type token (e.g. the return-type token of a
     /// method declaration), <see cref="ResolveAtPositionAsync"/> resolves the *type* symbol rather
     /// than the enclosing member. This helper walks the syntax tree upward from the caret token
     /// looking for an enclosing member declaration (method, local function, or property) and

@@ -123,12 +123,12 @@ public class DiffGeneratorTests
     }
 
     [TestMethod]
-    public void Truncation_At_MaxChars_Produces_Flag6A_Marker()
+    public void Truncation_At_MaxChars_Produces_Truncated_Marker()
     {
         var oldText = string.Join("\n", Enumerable.Range(1, 100).Select(i => $"line {i}"));
         var newText = string.Join("\n", Enumerable.Range(1, 100).Select(i => $"changed {i}"));
         var result = DiffGenerator.GenerateUnifiedDiff(oldText, newText, "big.cs", maxChars: 200);
-        StringAssert.Contains(result, "FLAG-6A");
+        StringAssert.Contains(result, "# truncated:");
         StringAssert.Contains(result, "truncated");
     }
 
@@ -138,7 +138,7 @@ public class DiffGeneratorTests
         var oldText = string.Join("\n", Enumerable.Range(1, 100).Select(i => $"line {i}"));
         var newText = string.Join("\n", Enumerable.Range(1, 100).Select(i => $"changed {i}"));
         var result = DiffGenerator.GenerateUnifiedDiff(oldText, newText, "big.cs", maxChars: 0);
-        Assert.IsFalse(result.Contains("FLAG-6A"), "No truncation marker expected when maxChars=0");
+        Assert.IsFalse(result.Contains("# truncated:"), "No truncation marker expected when maxChars=0");
     }
 
     [TestMethod]

@@ -2,4 +2,4 @@
 category: Maintenance
 ---
 
-- **Maintenance:** Pin `/mcp-server-surface-test` maintainer login to `darylmcd` (not the org slug), delete unused `eng/` one-offs, share plugin-package allowlist matching, retarget archive-old-reports tests, and drop stale skill/config references. Closes `profile-large-solution-hardcoded-default-path`.
+- **Maintenance:** Standing rules now name the current sweep prompt instead of retired `/backlog-remediate`; setup points the former Desktop-extension default at `manifest.json` / Claude Desktop and drops the duplicated skill-family list. Closes `profile-large-solution-hardcoded-default-path`, `shared-expression-test-console-writeline`, `prompt-shim-json-options-and-type-describer-dedup`, `apply-composite-operator-guidance-and-hook`.

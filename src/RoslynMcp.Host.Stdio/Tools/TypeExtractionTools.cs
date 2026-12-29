@@ -8,9 +8,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry points for Roslyn type-extraction refactorings. WS1 phase 1.4 —
-/// each shim body delegates to the corresponding <see cref="ToolDispatch"/> helper
-/// instead of carrying the 7-line dispatch boilerplate inline.
+/// MCP tool entry points for Roslyn type-extraction refactorings.
 /// </summary>
 [McpServerToolType]
 public static class TypeExtractionTools
@@ -57,8 +55,6 @@ public static class TypeExtractionTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "extract_type_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.ExtractType,
             invokedRoute: "extract_type_apply");
 }

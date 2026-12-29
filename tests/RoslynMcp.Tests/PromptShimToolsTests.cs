@@ -200,7 +200,7 @@ public sealed class PromptShimToolsTests : SharedWorkspaceTestBase
                 CancellationToken.None]));
         var exception = Assert.IsInstanceOfType<PublicArgumentException>(wrapped.InnerException);
         Assert.AreEqual("parametersJson", exception.ParamName);
-        var json = ToolErrorHandler.ClassifyAndFormat(exception, "get_prompt_text");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(exception, "get_prompt_text");
         StringAssert.Contains(json, "callerValue");
         StringAssert.Contains(json, "String");
     }

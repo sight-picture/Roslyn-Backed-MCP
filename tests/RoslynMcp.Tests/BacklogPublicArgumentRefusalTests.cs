@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Protocol;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
-using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
@@ -63,7 +62,7 @@ public sealed class BacklogPublicArgumentRefusalTests : IsolatedWorkspaceTestBas
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => InvokeGuardAsync(scenario));
         Assert.IsInstanceOfType<IPublicMessageException>(exception, "Caller-correctable guards must explicitly own their public text.");
         Assert.AreEqual(parameter, exception.ParamName);
-        var json = ToolErrorHandler.ClassifyAndFormat(exception, "argument_refusal_probe");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(exception, "argument_refusal_probe");
         using var document = JsonDocument.Parse(json);
         var envelope = document.RootElement;
         Assert.IsTrue(envelope.GetProperty("error").GetBoolean(), json);

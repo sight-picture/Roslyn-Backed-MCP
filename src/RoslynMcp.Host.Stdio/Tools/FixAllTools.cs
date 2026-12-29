@@ -7,9 +7,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 namespace RoslynMcp.Host.Stdio.Tools;
 
 /// <summary>
-/// MCP tool entry points for fix-all-instances diagnostic remediation. WS1 phase 1.3 —
-/// each shim body delegates to the corresponding <see cref="ToolDispatch"/> helper
-/// instead of carrying the 7-line dispatch boilerplate inline.
+/// MCP tool entry points for fix-all-instances diagnostic remediation.
 /// </summary>
 [McpServerToolType]
 public static class FixAllTools
@@ -60,8 +58,6 @@ public static class FixAllTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "fix_all_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FixAll,
             invokedRoute: "fix_all_apply");
 }

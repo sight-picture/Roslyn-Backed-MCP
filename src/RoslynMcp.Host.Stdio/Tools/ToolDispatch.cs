@@ -15,7 +15,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// <c>src/RoslynMcp.Host.Stdio/Tools/*Tools.cs</c>. Every <c>*_apply</c>, <c>*_preview</c>,
 /// and read-only tool method whose body is pure "resolve workspace → gate → service →
 /// project result" delegates inline to the workspace-ID guard or one of the dispatch
-/// methods below; 87+ of ~157 stable tool shims currently route through this helper.
+/// methods below.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -46,22 +46,8 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// </para>
 ///
 /// <para>
-/// <b>Why a hand-written helper, not a source generator?</b> The original WS1 plan
-/// (phase 1.1) built an <c>McpToolShimGenerator</c> to emit these dispatch bodies
-/// from service-interface attributes. The phase-1.2 canary discovered an
-/// irreconcilable conflict with <c>ModelContextProtocol.Analyzers.XmlToDescriptionGenerator</c>
-/// (shipped in the MCP SDK) — both generators claim the same <c>public static partial</c>
-/// declaration slot, causing CS0756. Phases 1.2-1.6 pivoted to inline delegation
-/// (each tool body becomes one call into this helper). Phase 1.7 retired the unused
-/// generator scaffolding. See <c>CHANGELOG.md</c> Unreleased §Maintenance.
-/// </para>
-///
-/// <para>
-/// <b>API shape choice:</b> the helpers take a <see cref="Func{T, TResult}"/>
-/// (<c>Func&lt;CancellationToken, Task&lt;TDto&gt;&gt;</c>) rather than a generic
-/// <c>TArgs</c> + <c>Func&lt;string, TArgs, …&gt;</c>. Each tool body captures its
-/// own parameters via closure, so a <c>TArgs</c> bag would force a wrapper record
-/// per tool (~157 tools with different signatures) without reducing boilerplate.
+/// Helpers take a <c>Func&lt;CancellationToken, Task&lt;TDto&gt;&gt;</c> rather than a
+/// generic <c>TArgs</c> bag: each tool body captures its own parameters via closure.
 /// </para>
 /// </remarks>
 internal static class ToolDispatch

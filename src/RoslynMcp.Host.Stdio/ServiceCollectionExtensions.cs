@@ -19,17 +19,6 @@ namespace RoslynMcp.Host.Stdio;
 /// in lock-step — adding a new host-side singleton in one place means it lights
 /// up for both production and tests automatically.
 /// </summary>
-/// <remarks>
-/// di-graph-triple-registration-cleanup: prior to this refactor, the same six
-/// option singletons + the named NuGet <c>HttpClient</c> + <c>NuGetVersionChecker</c> +
-/// <see cref="ILatestVersionProvider"/> registrations were copy-pasted across
-/// <c>Program.cs</c>, <c>StartupDiagnosticsTests.BuildTestHost</c>, and
-/// <c>ToolDiResolutionTests.BuildHostServiceProvider</c>. The copy-paste pattern
-/// drifted (a comment in ToolDiResolutionTests explicitly warned operators
-/// "when Program.cs adds a new service, update here too — or a new tool method
-/// that injects an unregistered service will fail"). This extension consolidates
-/// the pattern.
-/// </remarks>
 public static class ServiceCollectionExtensions
 {
     /// <summary>
@@ -47,15 +36,9 @@ public static class ServiceCollectionExtensions
     /// <param name="referenceResponsePager">Pre-bound reference response byte budget; defaults when omitted.</param>
     /// <returns>The same <paramref name="services"/> for chaining.</returns>
     /// <remarks>
-    /// The dual <see cref="NuGetVersionChecker"/> / <see cref="ILatestVersionProvider"/>
-    /// registration is intentional: the concrete registration is needed for code that
-    /// imports the concrete type directly; the interface registration is what MCP tool
-    /// methods (e.g. server_info) inject. v1.19.0 shipped with only the concrete
-    /// registration, which caused the MCP SDK's parameter binder to fail to resolve
-    /// <c>ILatestVersionProvider versionChecker</c> and leak the service parameter
-    /// into the tool schema as a required user-supplied argument — breaking server_info
-    /// (fix: di-register-latest-version-provider). The factory delegate guarantees the
-    /// interface and concrete views observe the same singleton instance.
+    /// Dual <see cref="NuGetVersionChecker"/> / <see cref="ILatestVersionProvider"/>
+    /// registration: tool methods inject the interface; some call sites resolve the
+    /// concrete type. The factory binds both to the same singleton.
     /// </remarks>
     public static IServiceCollection AddRoslynMcpHostServices(
         this IServiceCollection services,

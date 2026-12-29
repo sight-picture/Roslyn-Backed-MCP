@@ -10,7 +10,7 @@ namespace RoslynMcp.Roslyn.Services;
 
 public sealed partial class TestRunnerService : ITestRunnerService
 {
-    // Item 4: MSBuild retries MSB3027/MSB3021 internally 10 times with a 1s delay. Fast-fail
+    // MSBuild retries MSB3027/MSB3021 internally 10 times with a 1s delay. Fast-fail
     // the child dotnet process as soon as the first retry line appears so callers see the
     // FailureEnvelope within 200ms instead of ~10s. The opt-out env var restores the legacy
     // behavior by skipping pattern construction.
@@ -232,7 +232,7 @@ public sealed partial class TestRunnerService : ITestRunnerService
             }
 
             var trxFiles = CollectTrxFiles(resultsDirectory, execution);
-            // FLAG-N1: always pass through to the parser — it handles the no-TRX failure case
+            // Always pass through to the parser — it handles the no-TRX failure case
             // by emitting a structured TestRunFailureEnvelopeDto instead of throwing. See
             // test-run-failure-envelope backlog row (2026-04-08 MSB3027 Windows file-lock audits).
             var result = DotnetOutputParser.ParseTestRun(execution, trxFiles) with

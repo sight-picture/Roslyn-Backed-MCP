@@ -226,10 +226,8 @@ public sealed class DuplicateMethodDetectorTests
     }
 
     [TestMethod]
-    public async Task FindDuplicatedMethods_OverloadsWithIdenticalBodies_Cluster()
+    public async Task FindDuplicatedMethods_OverloadsWithDifferentReturnCast_DoNotCluster()
     {
-        // Overload-handling invariant: bucketing is by body shape, not method name —
-        // so two overloads that happen to share an identical body DO cluster.
         var source = """
             namespace Sample;
             public class Overloads

@@ -781,7 +781,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         var document = XDocument.Parse(originalContent, LoadOptions.PreserveWhitespace);
         mutator(document);
 
-        // BUG-N14 + project-mutation-preview-xml-formatting: emit readable multi-line XML instead
+        // Emit readable multi-line XML instead
         // of a single-line <Project> blob. Delegates to OrchestrationMsBuildXml.FormatProjectXml
         // which uses MemoryStream + XmlWriter (preserves UTF-8 encoding declaration when present).
         var updatedContent = OrchestrationMsBuildXml.FormatProjectXml(document, originalContent);

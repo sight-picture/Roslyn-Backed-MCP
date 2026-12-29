@@ -398,10 +398,6 @@ public sealed class AnalysisToolsTests : SharedWorkspaceTestBase
             string workspaceId, SymbolLocator locator, ImpactAnalysisPaging paging, CancellationToken ct) =>
             Task.FromResult<ImpactAnalysisDto?>(null);
 
-        public Task<IReadOnlyList<PropertyWriteDto>> FindPropertyWritesAsync(
-            string workspaceId, SymbolLocator locator, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<PropertyWriteDto>>([]);
-
         public Task<(IReadOnlyList<PropertyWriteDto> Writes, string? ResolvedSymbolKind)> FindPropertyWritesWithMetadataAsync(
             string workspaceId, SymbolLocator locator, CancellationToken ct) =>
             Task.FromResult<(IReadOnlyList<PropertyWriteDto>, string?)>(([], null));

@@ -57,8 +57,6 @@ public static class RefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "rename_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.SymbolRename,
             invokedRoute: "rename_apply");
 
@@ -93,8 +91,6 @@ public static class RefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "organize_usings_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.OrganizeUsings,
             invokedRoute: "organize_usings_apply");
 
@@ -129,8 +125,6 @@ public static class RefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "format_document_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FormatDocument,
             invokedRoute: "format_document_apply");
 
@@ -169,8 +163,6 @@ public static class RefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "code_fix_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.CodeFix,
             invokedRoute: "code_fix_apply");
 
@@ -211,8 +203,6 @@ public static class RefactoringTools
             previewToken,
             c => refactoringService.ApplyRefactoringAsync(previewToken, "format_range_apply", force, c),
             ct,
-            // preview-token-apply-route-provenance: bind this route to its producer family so a
-            // token minted by a different *_preview is refused before any workspace mutation.
             expectedKind: PreviewKind.FormatRange,
             invokedRoute: "format_range_apply");
 

@@ -3,7 +3,7 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Item 10: statically maps productive source symbols to the test methods that reference them,
+/// Statically maps productive source symbols to the test methods that reference them,
 /// without running tests. Complements the runtime <c>test_coverage</c> tool with a fast,
 /// reference-based "is this symbol tested at all" indicator.
 /// </summary>
@@ -11,10 +11,7 @@ public interface ITestReferenceMapService
 {
     /// <param name="workspaceId">Session identifier from <c>workspace_load</c>.</param>
     /// <param name="projectName">
-    /// dr-9-5-bug-pagination-001: optional project-scope filter. Pre-fix, the parameter was
-    /// accepted but only influenced which TEST projects got scanned, so projectName pointing
-    /// at a productive project (the more natural shape — "is MY project tested?") produced an
-    /// unfiltered result set. Post-fix:
+    /// Optional project-scope filter:
     /// <list type="bullet">
     ///   <item>productive project → <see cref="CoveredSymbols"/> and <see cref="UncoveredSymbols"/> are filtered to symbols declared in that project.</item>
     ///   <item>test project → test-scan scope shrinks to that test project.</item>
@@ -22,7 +19,7 @@ public interface ITestReferenceMapService
     /// </list>
     /// </param>
     /// <param name="offset">
-    /// dr-9-5-bug-pagination-001: 0-based start index applied to the combined covered+uncovered list.
+    /// 0-based start index applied to the combined covered+uncovered list.
     /// Clamps to [0, total].
     /// </param>
     /// <param name="limit">
@@ -52,7 +49,7 @@ public interface ITestReferenceMapService
 /// <param name="CoveragePercent">Ratio <c>covered/(covered+uncovered)</c> × 100, rounded to one decimal. Always computed against the full (pre-pagination) counts so the verdict doesn't change with page size.</param>
 /// <param name="InspectedTestProjects">Test projects actually scanned during the sweep.</param>
 /// <param name="Notes">Structural caveats the caller should surface (e.g., reflection-heavy code, DI-driven tests).</param>
-/// <param name="MockDriftWarnings">Item 9 (v1.18) — NSubstitute mock drift findings. Bounded to <c>maxMockDriftWarnings</c>; see <see cref="HasMoreMockDrift"/> and <see cref="TotalMockDriftCount"/> for the full count.</param>
+/// <param name="MockDriftWarnings">NSubstitute mock drift findings. Bounded to <c>maxMockDriftWarnings</c>; see <see cref="HasMoreMockDrift"/> and <see cref="TotalMockDriftCount"/> for the full count.</param>
 /// <param name="Offset">Echoes the effective (clamped) offset so callers can paginate without re-computing.</param>
 /// <param name="Limit">Echoes the effective (clamped) limit.</param>
 /// <param name="TotalCoveredCount">Full covered-symbol count before pagination.</param>

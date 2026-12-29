@@ -68,7 +68,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         _exceptionReporter = exceptionReporter;
         _options = options ?? new ValidationServiceOptions();
         _workspace.WorkspaceClosed += EvictWorkspace;
-        // Item #7: reload typically coincides with a `dotnet restore`, which is exactly when
+        // Reload typically coincides with a `dotnet restore`, which is exactly when
         // the vulnerability scan needs to run again — drop cached results on reload.
         _workspace.WorkspaceReloaded += EvictWorkspace;
     }
@@ -113,7 +113,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
             try
             {
-                // BUG-N7: Use evaluated MSBuild items so PackageReference from Directory.Build.props
+                // Use evaluated MSBuild items so PackageReference from Directory.Build.props
                 // / targets / imports matches `evaluate_msbuild_items` and the real restore graph.
                 var (packageReferenceItems, isCpmEnabled, isOverrideEnabled, centralVersions) =
                     await EvaluateProjectPackagePolicyAsync(workspaceId, project, ct).ConfigureAwait(false);

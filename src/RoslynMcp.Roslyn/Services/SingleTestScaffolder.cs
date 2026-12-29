@@ -1473,7 +1473,7 @@ internal static class TestScaffoldRenderer
     }
 
     /// <summary>
-    /// BUG-N10: static classes, or instance classes whose only public API is static members (utility types
+    /// Static classes, or instance classes whose only public API is static members (utility types
     /// — e.g. <c>TenantConstants</c> with only <c>public const</c> fields, or <c>SnapshotContentHasher</c>
     /// with only static methods/properties), should not scaffold <c>new T()</c> + instance assertions.
     /// Considers methods, properties, fields (including consts), and events so types whose only surface

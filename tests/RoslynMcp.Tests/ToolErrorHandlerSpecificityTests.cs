@@ -32,7 +32,7 @@ public sealed class ToolErrorHandlerSpecificityTests
     [TestMethod]
     public void DerivedBindingException_PreservesRequiredParameterRecovery()
     {
-        using var json = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(new DerivedNullException(), "test_run"));
+        using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(new DerivedNullException(), "test_run"));
         var envelope = json.RootElement;
         Assert.AreEqual("InvalidArgument", envelope.GetProperty("category").GetString());
         StringAssert.Contains(envelope.GetProperty("message").GetString(), "missing or null");
@@ -53,7 +53,7 @@ public sealed class ToolErrorHandlerSpecificityTests
         ];
         foreach (var (error, category) in cases)
         {
-            using var json = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(error, "test_run"));
+            using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(error, "test_run"));
             Assert.AreEqual(category, json.RootElement.GetProperty("category").GetString());
             Assert.IsFalse(json.RootElement.GetRawText().Contains("private", StringComparison.Ordinal));
         }
@@ -63,7 +63,7 @@ public sealed class ToolErrorHandlerSpecificityTests
     public void WorkspaceMiss_ReportsWorkspaceNotFoundCategoryAndExceptionType()
     {
         using var json = JsonDocument.Parse(
-            ToolErrorHandler.ClassifyAndFormat(new WorkspaceNotFoundException("opaque", "private detail"), "compile_check"));
+            ToolExecutionTestHarness.ClassifyAndFormat(new WorkspaceNotFoundException("opaque", "private detail"), "compile_check"));
         var envelope = json.RootElement;
 
         Assert.AreEqual("WorkspaceNotFound", envelope.GetProperty("category").GetString());
@@ -86,7 +86,7 @@ public sealed class ToolErrorHandlerSpecificityTests
         ];
         foreach (var miss in misses)
         {
-            using var json = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(miss, "test_run"));
+            using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(miss, "test_run"));
             Assert.IsFalse(json.RootElement.TryGetProperty("reason", out _),
                 $"{miss.GetType().Name} must not carry the workspace reason: {json.RootElement.GetRawText()}");
         }
@@ -95,7 +95,7 @@ public sealed class ToolErrorHandlerSpecificityTests
     [TestMethod]
     public void PlainTimeout_HasGenericKnobFreeEnvelope()
     {
-        using var json = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(
+        using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(
             new TimeoutException("private path and caller filter"), "test_run"));
         var envelope = json.RootElement;
         Assert.AreEqual("Timeout", envelope.GetProperty("category").GetString());
@@ -109,15 +109,15 @@ public sealed class ToolErrorHandlerSpecificityTests
     [TestMethod]
     public void RequestTimeout_RendersOnlySafeTimerFields()
     {
-        var timeout = new OperationTimeoutException(OperationTimeoutTimer.Request,
+        var timeout = new OperationTimeoutException(
             TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2),
             new OperationCanceledException("private path and caller filter"));
-        using var json = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(timeout, "test_run"));
+        using var json = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(timeout, "test_run"));
         var envelope = json.RootElement;
         Assert.AreEqual("Timeout", envelope.GetProperty("category").GetString());
         Assert.AreEqual("TimeoutException", envelope.GetProperty("exceptionType").GetString());
         var message = envelope.GetProperty("message").GetString()!;
-        StringAssert.Contains(message, "ROSLYNMCP_REQUEST_TIMEOUT_SECONDS");
+        StringAssert.Contains(message, OperationTimeoutException.RequestEnvironmentKnob);
         Assert.IsFalse(message.Contains("ROSLYNMCP_BUILD_TIMEOUT_SECONDS", StringComparison.Ordinal));
         Assert.IsFalse(message.Contains("ROSLYNMCP_TEST_TIMEOUT_SECONDS", StringComparison.Ordinal));
         Assert.IsFalse(message.Contains("private", StringComparison.Ordinal));

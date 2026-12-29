@@ -93,7 +93,7 @@ public sealed class EditService : IEditService
 
         // Capture pre-apply snapshot so revert_last_apply can roll back this edit. We
         // pass BOTH the solution (for the legacy path) AND an explicit file snapshot
-        // (for the authoritative file-based restore path — see FLAG-9A in UndoService).
+        // (for the authoritative file-based restore path — see UndoService).
         // Syntax check runs before capture so a rejected edit does not leave a no-op undo entry.
         // When path validation pinned a physical target, snapshot that SAME path used by the
         // write; storing the client path would let revert re-walk a subsequently swapped link.
@@ -339,7 +339,7 @@ public sealed class EditService : IEditService
     }
 
     /// <summary>
-    /// Item 5: preview a multi-file edit batch without writing to disk. Simulates every file's
+    /// Preview a multi-file edit batch without writing to disk. Simulates every file's
     /// edits against a single Roslyn <c>Solution</c> snapshot, stores the mutated snapshot in
     /// <see cref="Contracts.IPreviewStore"/>, and returns per-file unified diffs plus a
     /// multi-file preview token. Callers redeem via <c>preview_multi_file_edit_apply</c>.
@@ -758,7 +758,7 @@ public sealed class EditService : IEditService
         if (!sourceText.ContentEquals(newSourceText))
             onWorkspaceApplied();
 
-        // BUG-N1: Mirror RefactoringService — MSBuildWorkspace may not flush text edits to disk.
+        // Mirror RefactoringService — MSBuildWorkspace may not flush text edits to disk.
         var persisted = await PersistDocumentTextToDiskAsync(workspaceId, document.Id, ct, canonicalWritePath).ConfigureAwait(false);
         if (!persisted)
         {

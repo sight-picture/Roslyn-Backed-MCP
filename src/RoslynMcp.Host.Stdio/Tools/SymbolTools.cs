@@ -39,7 +39,9 @@ public static class SymbolTools
         [Description("Default false (agent-first). When false, a query matching more than one symbol returns the full paginated candidate list to the calling agent. When true AND the client supports form elicitation, a >1-candidate result instead asks for a request-scoped operator choice and returns only the chosen symbol (with chosenViaElicitation:true); unsupported clients still receive the candidate list.")] bool allowElicitation = false,
         CancellationToken ct = default)
     {
-        ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit), maxLimit: 50);
+        if (limit < 1 || limit > 50)
+            throw new PublicArgumentException("Limit must be between 1 and 50.", nameof(limit));
+        ParameterValidation.ValidatePagination(offset, limit, nameof(offset), nameof(limit));
 
         if (offset > int.MaxValue - limit)
             throw new PublicArgumentException("offset + limit must not exceed Int32.MaxValue.", nameof(offset));
@@ -275,7 +277,7 @@ public static class SymbolTools
         [Description("Optional: fully qualified metadata name, e.g. Namespace.TypeName")] string? metadataName = null,
         [Description("Maximum number of references to return (default: 100)")] int limit = 100,
         [Description("Number of references to skip before returning results (default: 0)")] int offset = 0,
-        [Description("When true, drops per-ref preview text to keep the response small for high-fan-out symbols. File path + line + column + classification still populated. Default false preserves the v1.18.2 shape.")] bool summary = false,
+        [Description("When true, drops per-ref preview text to keep the response small for high-fan-out symbols. File path + line + column + classification still populated. Default false includes preview text.")] bool summary = false,
         [Description("Optional: case-sensitive Project.Name filter to scope the result; comma-separated for multiple projects (e.g. 'Foo.Core,Foo.Tests'). Null/empty preserves the unfiltered solution-wide walk.")] string? projectFilter = null,
         [Description("Default false (agent-first). When false, a metadataName resolving to more than one candidate returns the structured candidate list to the calling agent. When true AND the client supports form elicitation, a multi-candidate resolve instead asks for a request-scoped operator choice; unsupported clients still receive the candidate list.")] bool allowElicitation = false,
         [Description("When ambiguous=true, skip this many candidates before returning the page (default 0). Use nextCandidateOffset from a prior page when hasMore is true.")] int candidateOffset = 0,
@@ -349,7 +351,7 @@ public static class SymbolTools
             // reference, so SymbolFinder.FindImplementationsAsync drops cross-project implementers
             // that bind a different corlib symbol identity — the query can read as "no implementers"
             // (count 0) while a source-anchored query at a usage site returns the full set. Mirror
-            // the find_overrides corlib-virtual hint (gh #754): when the resolved symbol is a corlib
+            // the find_overrides corlib-virtual hint: when the resolved symbol is a corlib
             // implementation root, return an explanatory hint instead of a bare (possibly-empty) set.
             // find-implementations-corlib-guard-blocks-source-anchor: the guard applies ONLY to
             // non-source locators (metadataName / symbolHandle). A source-anchored locator binds the
@@ -447,7 +449,7 @@ public static class SymbolTools
         {
             var locator = SymbolLocatorFactory.Create(filePath, line, column, symbolHandle, metadataName);
 
-            // find-overrides-payload-overflow-on-corlib-virtual (gh #754): resolve and promote
+            // find-overrides-payload-overflow-on-corlib-virtual: resolve and promote
             // the symbol up-front so that callers anchored on a corlib virtual (or on an
             // override site whose root is a corlib virtual) get an explanatory hint instead of
             // a silently-empty response. The service-side guard in ReferenceService.FindOverridesAsync
@@ -642,7 +644,7 @@ public static class SymbolTools
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Array of locator objects (max 50). Example shape: symbols: [ { metadataName: \"SampleLib.IAnimal\" }, { filePath: \"C:/src/x.cs\", line: 10, column: 5 } ]")] BulkSymbolLocator[] symbols,
         [Description("Include the definition location in each result (default: false)")] bool includeDefinition = false,
-        [Description("When true, drops per-ref preview text to keep each symbol's references small for high-fan-out batches. File path + line + column + classification still populated. Default false preserves the v1.18.2 shape.")] bool summary = false,
+        [Description("When true, drops per-ref preview text to keep each symbol's references small for high-fan-out batches. File path + line + column + classification still populated. Default false includes preview text.")] bool summary = false,
         [Description("Maximum number of reference locations to keep per symbol (default: 100). Applied BEFORE the outer envelope is assembled so the cap actually bounds aggregate output. Each result's `truncated` flag indicates whether its list was trimmed; `referenceCount` still reflects the full pre-cap total so callers can page follow-up queries via find_references.")] int maxItemsPerSymbol = 100,
         CancellationToken ct = default)
     {
@@ -743,10 +745,9 @@ public static class SymbolTools
         {
             var locator = SymbolLocatorFactory.Create(filePath, line, column, symbolHandle, metadataName);
             var (results, resolvedKind) = await mutationAnalysisService.FindPropertyWritesWithMetadataAsync(workspaceId, locator, c);
-            // FLAG-3C: when the resolve target turns out to be a field or other non-property
+            // When the resolve target turns out to be a field or other non-property
             // symbol, return a structured disambiguation hint instead of a silent empty array.
-            // find-property-writes-metadataname-hint-mismatches-input-shape (gh #758): the hint
-            // wording must reflect the locator mode the caller actually supplied — pre-fix the
+            // The hint wording must reflect the locator mode the caller actually supplied — pre-fix the
             // strings hardcoded "Position" / "column" even when the caller passed only
             // metadataName or symbolHandle, pointing the agent at a non-existent source position
             // to debug. Mirrors the locator-aware branching in

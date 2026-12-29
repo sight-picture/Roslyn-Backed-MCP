@@ -59,7 +59,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var projector = await InterfaceMemberProjector.CreateAsync(sourceDocument, nullableProjection, sourceDocument.Project, ct).ConfigureAwait(false);
         var projection = projector.Project(candidateMembers);
         var typeParameters = projection.TypeParameters;
-        // Item #3 — severity-high-fail-produces-code-that-does-not-compi.
+        // Fail closed when severity-high diagnostics prove the extracted code will not compile.
         // Text-grepping the synthesized interface for namespace names dropped usings whose last
         // segment did not match the rendered short name (NetworkDocumentation audit §9.1). The
         // projection records every type each projected member refers to, so the interface file's
@@ -89,7 +89,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
                 typeParameters.MetadataName(interfaceName), ct).ConfigureAwait(false);
         }
 
-        // BUG-003: Match the interface accessibility to the source type so an internal class
+        // Match the interface accessibility to the source type so an internal class
         // does not produce a public interface that escapes its assembly boundary.
         var interfaceDecl = projection.Declare(interfaceName, GetAccessibilityToken(typeSymbol.DeclaredAccessibility));
 
@@ -108,7 +108,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var warnings = new List<string>();
         if (!alreadyImplements)
         {
-            // Add interface document. Item #1 — pass folders so MSBuildWorkspace's
+            // Add interface document. Pass folders so MSBuildWorkspace's
             // TryApplyChanges resolves the disk path consistently with our explicit write.
             var sourceDir = Path.GetDirectoryName(sourceDocument.FilePath!)!;
             var interfaceFilePath = Path.Combine(sourceDir, $"{interfaceName}.cs");
@@ -124,7 +124,7 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
 
             // Pin every reference the new interface would capture (the implemented sibling's and any unrelated
             // same-named type's) to what it bound to before, then spell the base list against the generated symbol.
-            // BUG-004: Do NOT call NormalizeWhitespace() here — that re-flows the entire file and
+            // Do NOT call NormalizeWhitespace() here — that re-flows the entire file and
             // produces unrelated formatting churn. The base list is a targeted node replacement,
             // spelled after the generated symbol exists so it binds to it.
             var repin = await SiblingInterfaceRepin.RepinAsync(

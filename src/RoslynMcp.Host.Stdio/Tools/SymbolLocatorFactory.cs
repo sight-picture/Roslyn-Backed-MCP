@@ -30,8 +30,7 @@ internal static class SymbolLocatorFactory
     /// <remarks>
     /// Priority order: <paramref name="symbolHandle"/> (most stable) &gt;
     /// <paramref name="metadataName"/> &gt; <paramref name="filePath"/>/<paramref name="line"/>/<paramref name="column"/>.
-    /// All locator-accepting tools advertise <paramref name="metadataName"/> uniformly as of the
-    /// top-10 remediation pass (item #10 / `find-references-metadataname-parameter-rejected`); the
+    /// All locator-accepting tools advertise <paramref name="metadataName"/> uniformly; the
     /// previous <c>supportsMetadataName</c> error-tailoring switch is gone because every caller
     /// now supports the parameter.
     /// </remarks>

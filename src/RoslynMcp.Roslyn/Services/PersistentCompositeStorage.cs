@@ -6,7 +6,7 @@ using RoslynMcp.Roslyn.Helpers;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Item 6 (v1.18): on-disk store for <see cref="CompositePreviewStore.Entry"/> records. Lets a
+/// On-disk store for <see cref="CompositePreviewStore.Entry"/> records. Lets a
 /// preview created in one <c>roslynmcp</c> process be redeemed by another (multi-agent
 /// orchestration). Activated when <see cref="PreviewStoreOptions.PersistDirectory"/> is set
 /// (typically via <c>ROSLYNMCP_PREVIEW_PERSIST_DIR</c>).

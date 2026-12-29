@@ -64,7 +64,7 @@ public interface IWorkspaceManager : IWorkspaceReloader
 
     /// <summary>
     /// Returns whether the specified workspace has observed on-disk changes since its
-    /// last load or reload. Used by <see cref="Services.WorkspaceExecutionGate"/> to gate
+    /// last load or reload. Used by <c>RoslynMcp.Roslyn.Services.WorkspaceExecutionGate</c> to gate
     /// tool calls against stale workspace state (see <c>ROSLYNMCP_ON_STALE</c>).
     /// </summary>
     /// <param name="workspaceId">The workspace session identifier.</param>

@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests.Skills;
 
@@ -48,7 +48,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_TwoPromoteOneNeedsMore_EmitsPromoteReady()
+    public async Task Aggregator_TwoPromoteOneNeedsMore_EmitsPromoteReady()
     {
         // 3 sibling repos: 2 vote `promote`, 1 votes `needs-more-evidence` for tool X.
         // Quorum requires ≥2 `promote` and 0 blockers — verdict should be `promote: ready`.
@@ -56,7 +56,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
         SeedScorecard("repo-b", new[] { ("tool", "scaffold_test_apply", "scaffolding", "experimental", "promote") });
         SeedScorecard("repo-c", new[] { ("tool", "scaffold_test_apply", "scaffolding", "experimental", "needs-more-evidence") });
 
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -75,7 +75,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_OnePromoteOneKeepExperimental_EmitsPromoteBlocked()
+    public async Task Aggregator_OnePromoteOneKeepExperimental_EmitsPromoteBlocked()
     {
         // 3 siblings: 1 `promote`, 1 `keep-experimental`, 1 missing scorecard entirely.
         // The single keep-experimental blocks the quorum regardless of promote count.
@@ -84,7 +84,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
         // repo-c has no scorecard file on disk.
         Directory.CreateDirectory(Path.Combine(_siblingParent, "repo-c"));
 
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -104,7 +104,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_FourSiblingsOneScorecard_EmitsNeedsMoreEvidence()
+    public async Task Aggregator_FourSiblingsOneScorecard_EmitsNeedsMoreEvidence()
     {
         // 4 sibling repos, only 1 has a scorecard with a `promote` vote for tool X.
         // <2 promote votes and no blockers → `needs-more-evidence` (insufficient sample size).
@@ -113,7 +113,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
         Directory.CreateDirectory(Path.Combine(_siblingParent, "repo-c"));
         Directory.CreateDirectory(Path.Combine(_siblingParent, "repo-d"));
 
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -132,47 +132,45 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregate_PrefersCanonicalRepoRootScorecard_OverStaleAiDocsCopy()
+    public async Task Aggregator_DoesNotConsumeDeprecatedAiDocsPath_ByDefault()
     {
-        // Regression guard for the $ScorecardSearchPaths ordering (PR #937): the canonical
-        // repo-root `audit-reports/_latest-promotion-scorecard.json` MUST be probed BEFORE the
-        // deprecated `ai_docs/audit-reports/...` fallback, so a stale ai_docs copy never shadows
-        // the live scorecard. One sibling repo carries BOTH files with distinguishable tool names:
-        //   * canonical (audit-reports/)        -> tool `canonical_tool`, recommendation `promote`
-        //   * stale fallback (ai_docs/audit-reports/) -> tool `stale_ai_docs_tool`, recommendation `promote`
-        // "First match wins per repo" means the aggregator must consume ONLY the canonical entry.
-        SeedCanonicalScorecard("repo-a", new[] { ("tool", "canonical_tool", "analysis", "experimental", "promote") });
-        SeedScorecard("repo-a", new[] { ("tool", "stale_ai_docs_tool", "analysis", "experimental", "promote") });
+        SeedDeprecatedScorecard("repo-a", new[] { ("tool", "stale_ai_docs_tool", "analysis", "experimental", "promote") });
 
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
         var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.AreEqual(0, entries.Length,
+            $"Default search paths must not read ai_docs/audit-reports. JSON: {result.StdOut}");
 
-        // Exactly one entry — the canonical one. If the order regressed and the stale ai_docs copy
-        // were probed first, this entry would be `stale_ai_docs_tool` instead, failing the asserts.
-        Assert.AreEqual(1, entries.Length,
-            $"Expected exactly 1 aggregated entry from the single sibling's winning scorecard, got {entries.Length}. JSON: {result.StdOut}");
-        var names = entries.Select(e => e.GetProperty("name").GetString()).ToArray();
-        CollectionAssert.Contains(names, "canonical_tool",
-            $"Aggregator must consume the canonical repo-root scorecard (tool `canonical_tool`). Names: [{string.Join(", ", names)}]. JSON: {result.StdOut}");
-        CollectionAssert.DoesNotContain(names, "stale_ai_docs_tool",
-            $"Aggregator must NOT consume the stale ai_docs/audit-reports fallback (tool `stale_ai_docs_tool`) when the canonical copy exists — the $ScorecardSearchPaths order regressed. Names: [{string.Join(", ", names)}]. JSON: {result.StdOut}");
-
-        // The sibling counts as having a scorecard (the canonical one), not missing.
-        var withScorecard = doc.RootElement.GetProperty("siblingReposWithScorecard").EnumerateArray()
+        var missing = doc.RootElement.GetProperty("siblingReposMissingScorecard").EnumerateArray()
             .Select(e => e.GetString() ?? string.Empty)
             .ToArray();
-        CollectionAssert.Contains(withScorecard, "repo-a");
+        CollectionAssert.Contains(missing, "repo-a");
     }
 
     [TestMethod]
-    public void Aggregator_EmptySiblingSet_EmitsNoScorecardsAvailable()
+    public async Task Aggregator_ScorecardSearchPaths_CanProbeDeprecatedAiDocsPath()
+    {
+        SeedDeprecatedScorecard("repo-a", new[] { ("tool", "legacy_ai_docs_tool", "analysis", "experimental", "promote") });
+
+        var result = await RunAggregatorWithSearchPathsAsync(
+            "ai_docs/audit-reports/_latest-promotion-scorecard.json");
+        Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
+
+        using var doc = JsonDocument.Parse(result.StdOut);
+        var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.AreEqual(1, entries.Length, $"JSON: {result.StdOut}");
+        Assert.AreEqual("legacy_ai_docs_tool", entries[0].GetProperty("name").GetString());
+    }
+
+    [TestMethod]
+    public async Task Aggregator_EmptySiblingSet_EmitsNoScorecardsAvailable()
     {
         // Empty parent — no sibling repos at all. Aggregator should emit a clean
         // "no scorecards available" verdict with zero entries and no crash.
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed on empty parent: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -187,7 +185,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void BacklogProposal_BlockedAndNeedsMoreEvidenceEntriesProduceStableRows()
+    public async Task BacklogProposal_BlockedAndNeedsMoreEvidenceEntriesProduceStableRows()
     {
         var aggregatedPath = Path.Combine(_siblingParent, "_aggregated-promotion-scorecard.json");
         var aggregatedJson = """
@@ -260,7 +258,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
             """;
         File.WriteAllText(aggregatedPath, aggregatedJson);
 
-        var result = RunBacklogProposalScript(aggregatedPath);
+        var result = await RunBacklogProposalScriptAsync(aggregatedPath);
         Assert.AreEqual(0, result.ExitCode, $"Proposal script failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -284,7 +282,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_IncludeSelf_SelfFolderInSiblingParent_CountedExactlyOnce()
+    public async Task Aggregator_IncludeSelf_SelfFolderInSiblingParent_CountedExactlyOnce()
     {
         // Regression guard for the -IncludeSelf double-count bug:
         // When -IncludeSelf is passed the script explicitly adds the real repo root at line ~145.
@@ -328,7 +326,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
             Path.Combine(decoyAuditDir, "_latest-promotion-scorecard.json"),
             System.Text.Json.JsonSerializer.Serialize(decoyScorecard, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
-        var result = RunAggregatorWithIncludeSelf();
+        var result = await RunAggregatorWithIncludeSelfAsync();
         Assert.AreEqual(0, result.ExitCode,
             $"Aggregator failed with -IncludeSelf: stdout={result.StdOut} stderr={result.StdErr}");
 
@@ -347,7 +345,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_NonAsciiBlockerText_RoundTripsAsUtf8Stdout()
+    public async Task Aggregator_NonAsciiBlockerText_RoundTripsAsUtf8Stdout()
     {
         // Regression guard for the Windows OEM-codepage stdout trap: pwsh encodes stdout with
         // [Console]::OutputEncoding (cp437 on a default Windows runner), where U+2192 and U+00E9
@@ -377,7 +375,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
             Path.Combine(auditDir, "_latest-promotion-scorecard.json"),
             JsonSerializer.Serialize(scorecard, new JsonSerializerOptions { WriteIndented = true }));
 
-        var result = RunAggregator();
+        var result = await RunAggregatorAsync();
         Assert.AreEqual(0, result.ExitCode, $"Aggregator failed: stdout={result.StdOut} stderr={result.StdErr}");
 
         using var doc = JsonDocument.Parse(result.StdOut);
@@ -388,7 +386,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
     }
 
     [TestMethod]
-    public void Aggregator_StaleServerVersionAndGeneratedAt_ReportsScorecardStaleness()
+    public async Task Aggregator_StaleServerVersionAndGeneratedAt_ReportsScorecardStaleness()
     {
         // The scorecard is the release-gating input, but the aggregator historically read
         // `serverVersion`/`generatedAt` without ever comparing them — a sibling frozen at an old
@@ -402,7 +400,7 @@ public sealed class AggregatePromotionScorecardsScriptTests
             serverVersion: "1.38.1",
             generatedAt: staleGeneratedAt);
 
-        var result = RunAggregatorWithStalenessBaseline("2.3.8", maxScorecardAgeDays: 45);
+        var result = await RunAggregatorWithStalenessBaselineAsync("2.3.8", maxScorecardAgeDays: 45);
 
         // Warn-only by contract: staleness must NOT change the exit code, or every consumer that
         // pipes the aggregator's stdout breaks the moment one sibling drifts.
@@ -459,22 +457,17 @@ public sealed class AggregatePromotionScorecardsScriptTests
 
     /// <summary>
     /// Seeds a synthetic sibling repo at <c>_siblingParent/&lt;repoName&gt;</c> with a scorecard
-    /// JSON at the DEPRECATED <c>ai_docs/audit-reports/</c> fallback path (the location #937
-    /// demoted from canonical). Tuple shape: <c>(kind, name, category, currentTier, recommendation)</c>.
+    /// JSON at the canonical <c>audit-reports/</c> path. Tuple shape:
+    /// <c>(kind, name, category, currentTier, recommendation)</c>.
     /// </summary>
     private void SeedScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
+        => WriteScorecard(repoName, "audit-reports", entries);
+
+    private void SeedDeprecatedScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
         => WriteScorecard(repoName, Path.Combine("ai_docs", "audit-reports"), entries);
 
     /// <summary>
-    /// Seeds a synthetic sibling repo with a scorecard at the CANONICAL repo-root
-    /// <c>audit-reports/</c> path (#937 — written by /mcp-server-surface-test). Used to prove the
-    /// aggregator prefers this over a stale <c>ai_docs/audit-reports/</c> copy.
-    /// </summary>
-    private void SeedCanonicalScorecard(string repoName, IEnumerable<(string kind, string name, string category, string currentTier, string recommendation)> entries)
-        => WriteScorecard(repoName, "audit-reports", entries);
-
-    /// <summary>
-    /// Seeds a synthetic sibling repo with a CANONICAL repo-root scorecard carrying explicit
+    /// Seeds a synthetic sibling repo with a scorecard carrying explicit
     /// staleness metadata (<c>serverVersion</c> / <c>generatedAt</c>). The default
     /// <see cref="WriteScorecard"/> emits a fresh <c>generatedAt</c> and no <c>serverVersion</c>
     /// at all, which is exactly the non-stale shape the other tests rely on.
@@ -529,91 +522,77 @@ public sealed class AggregatePromotionScorecardsScriptTests
         File.WriteAllText(Path.Combine(auditDir, "_latest-promotion-scorecard.json"), json);
     }
 
-    private PwshResult RunAggregator()
-        => RunPwshScript(
+    private Task<PwshScriptResult> RunAggregatorAsync()
+        => RunPwshScriptAsync(
             ResolveScriptPath(),
             "aggregate-promotion-scorecards.ps1",
             "-SiblingRepoParent", _siblingParent);
 
+    private Task<PwshScriptResult> RunAggregatorWithSearchPathsAsync(params string[] searchPaths)
+    {
+        var arguments = new List<string> { "-SiblingRepoParent", _siblingParent, "-ScorecardSearchPaths" };
+        arguments.AddRange(searchPaths);
+        return RunPwshScriptAsync(
+            ResolveScriptPath(),
+            "aggregate-promotion-scorecards.ps1 -ScorecardSearchPaths",
+            arguments.ToArray());
+    }
+
     /// <summary>
-    /// Variant of <see cref="RunAggregator"/> that passes <c>-IncludeSelf</c> to the script.
+    /// Variant of <see cref="RunAggregatorAsync"/> that passes <c>-IncludeSelf</c> to the script.
     /// Used by <see cref="Aggregator_IncludeSelf_SelfFolderInSiblingParent_CountedExactlyOnce"/>
     /// to exercise the self-exclusion-from-sibling-discovery invariant.
     /// </summary>
-    private PwshResult RunAggregatorWithIncludeSelf()
-        => RunPwshScript(
+    private Task<PwshScriptResult> RunAggregatorWithIncludeSelfAsync()
+        => RunPwshScriptAsync(
             ResolveScriptPath(),
             "aggregate-promotion-scorecards.ps1 -IncludeSelf",
             "-SiblingRepoParent", _siblingParent, "-IncludeSelf");
 
     /// <summary>
-    /// Variant of <see cref="RunAggregator"/> that pins the staleness baseline explicitly, so the
+    /// Variant of <see cref="RunAggregatorAsync"/> that pins the staleness baseline explicitly, so the
     /// assertion does not couple to this checkout's live <c>Directory.Build.props</c> version.
     /// </summary>
-    private PwshResult RunAggregatorWithStalenessBaseline(string currentServerVersion, int maxScorecardAgeDays)
-        => RunPwshScript(
+    private Task<PwshScriptResult> RunAggregatorWithStalenessBaselineAsync(string currentServerVersion, int maxScorecardAgeDays)
+        => RunPwshScriptAsync(
             ResolveScriptPath(),
             "aggregate-promotion-scorecards.ps1 -CurrentServerVersion -MaxScorecardAgeDays",
             "-SiblingRepoParent", _siblingParent,
             "-CurrentServerVersion", currentServerVersion,
             "-MaxScorecardAgeDays", maxScorecardAgeDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    private static PwshResult RunBacklogProposalScript(string aggregatedPath)
+    private static Task<PwshScriptResult> RunBacklogProposalScriptAsync(string aggregatedPath)
     {
         var scriptPath = ResolveBacklogProposalScriptPath();
         Assert.IsTrue(
             File.Exists(scriptPath),
             $"propose-promotion-scorecard-backlog-rows.ps1 was not found at the documented path '{scriptPath}'.");
 
-        return RunPwshScript(
+        return RunPwshScriptAsync(
             scriptPath,
             "propose-promotion-scorecard-backlog-rows.ps1",
             "-AggregatedScorecardPath", aggregatedPath);
     }
 
-    private static PwshResult RunPwshScript(
+    private static Task<PwshScriptResult> RunPwshScriptAsync(
         string scriptPath,
         string operationName,
         params string[] scriptArguments)
     {
-        var pwshExecutable = OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh";
-        var psi = new ProcessStartInfo
+        var arguments = new List<string>
         {
-            FileName = pwshExecutable,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            // The scripts emit UTF-8; decode explicitly so non-ASCII scorecard text never depends on
-            // the host's default (OEM) codepage.
-            StandardOutputEncoding = new System.Text.UTF8Encoding(false),
-            StandardErrorEncoding = new System.Text.UTF8Encoding(false),
-            UseShellExecute = false,
-            CreateNoWindow = true
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            scriptPath
         };
+        arguments.AddRange(scriptArguments);
 
-        psi.ArgumentList.Add("-NoProfile");
-        psi.ArgumentList.Add("-NonInteractive");
-        psi.ArgumentList.Add("-File");
-        psi.ArgumentList.Add(scriptPath);
-        foreach (var argument in scriptArguments)
-        {
-            psi.ArgumentList.Add(argument);
-        }
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Failed to start '{pwshExecutable}'.");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-        var stderrTask = proc.StandardError.ReadToEndAsync();
-        if (!proc.WaitForExit(milliseconds: 60_000))
-        {
-            proc.Kill(entireProcessTree: true);
-            throw new TimeoutException($"pwsh {operationName} invocation timed out after 60s.");
-        }
-
-        return new PwshResult(
-            proc.ExitCode,
-            stdoutTask.GetAwaiter().GetResult(),
-            stderrTask.GetAwaiter().GetResult());
+        // PwshScriptRunner decodes child output as UTF-8 so non-ASCII scorecard text never
+        // depends on the host's default (OEM) codepage.
+        return PwshScriptRunner.RunAsync(
+            arguments,
+            timeout: TimeSpan.FromSeconds(60),
+            description: $"pwsh {operationName}");
     }
-
-    private sealed record PwshResult(int ExitCode, string StdOut, string StdErr);
 }

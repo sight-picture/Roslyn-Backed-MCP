@@ -1308,7 +1308,7 @@ public sealed class TestRunFailureEnvelopeTests
     public void ClassifyAndFormat_PublicInvalidOperationException_MessageSurvivesVerbatim()
     {
         var ex = new PublicInvalidOperationException("Actionable, server-authored refusal text.");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "test_run");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "test_run");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidOperation", doc.RootElement.GetProperty("category").GetString());
@@ -1321,7 +1321,7 @@ public sealed class TestRunFailureEnvelopeTests
         // Guards the OTHER half of the contract: PublicInvalidOperationException is an opt-in
         // marker, not a behavior change for every InvalidOperationException in the codebase.
         var ex = new InvalidOperationException("some internal detail that must not leak");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "test_run");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "test_run");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidOperation", doc.RootElement.GetProperty("category").GetString());

@@ -60,7 +60,7 @@ public sealed class DiagnosticServicePerfTests : TestBase
 
         if (_workspaceId is not null && _copiedSolutionRoot is not null)
         {
-            Assert.IsFalse(WorkspaceManager.HasSession(_workspaceId),
+            Assert.IsFalse(WorkspaceManager.ContainsWorkspace(_workspaceId),
                 "Class cleanup must close its private workspace session.");
             Assert.IsFalse(Directory.Exists(_copiedSolutionRoot),
                 "Class cleanup must remove its copied solution root.");
@@ -114,7 +114,7 @@ public sealed class DiagnosticServicePerfTests : TestBase
         {
             workspaceId = (await WorkspaceManager.LoadAsync(path, CancellationToken.None)).WorkspaceId;
             await CleanupFixtureAsync(WorkspaceManager, workspaceId, root, _ => { });
-            Assert.IsFalse(WorkspaceManager.HasSession(workspaceId),
+            Assert.IsFalse(WorkspaceManager.ContainsWorkspace(workspaceId),
                 "The class fixture must release its own session before deleting its copied files.");
         }
         catch (Exception exception)
@@ -167,7 +167,7 @@ public sealed class DiagnosticServicePerfTests : TestBase
         {
             workspaceId = (await WorkspaceManager.LoadAsync(path, CancellationToken.None)).WorkspaceId;
             await CleanupFixtureAsync(WorkspaceManager, workspaceId, root, DeleteDirectoryIfExists);
-            Assert.IsFalse(WorkspaceManager.HasSession(workspaceId));
+            Assert.IsFalse(WorkspaceManager.ContainsWorkspace(workspaceId));
             Assert.IsFalse(Directory.Exists(root));
         }
         catch (Exception exception)
@@ -195,7 +195,7 @@ public sealed class DiagnosticServicePerfTests : TestBase
             var thrown = await Assert.ThrowsExactlyAsync<AggregateException>(async () =>
                 await CleanupFixtureAsync(WorkspaceManager, workspaceId, root, _ => throw deleteFailure));
             Assert.AreSame(deleteFailure, thrown.InnerExceptions.Single());
-            Assert.IsFalse(WorkspaceManager.HasSession(workspaceId));
+            Assert.IsFalse(WorkspaceManager.ContainsWorkspace(workspaceId));
         }
         catch (Exception exception)
         {

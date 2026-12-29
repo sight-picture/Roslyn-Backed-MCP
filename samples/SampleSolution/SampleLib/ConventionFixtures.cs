@@ -9,7 +9,6 @@ namespace SampleLib.ConventionFixtures;
 public abstract class AbstractValidator<T> { }
 public abstract class Hub { }
 public abstract class PageModel { }
-public abstract class Migration { }
 public abstract class ModelSnapshot { }
 public sealed class HttpContext { }
 public sealed class HealthReport { }

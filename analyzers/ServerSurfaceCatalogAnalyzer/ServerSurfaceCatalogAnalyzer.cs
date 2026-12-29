@@ -1,13 +1,7 @@
 // Copyright (c) darylmcd. Licensed under the MIT License.
 //
-// ServerSurfaceCatalogAnalyzer — build-time parity check for the hand-maintained
-// Host.Stdio surface catalog (`ServerSurfaceCatalog.Tools` / `.Resources` / `.Prompts`)
-// against the [McpServerTool] / [McpServerResource] / [McpServerPrompt] attribute
-// decorations on methods in the same compilation.
-//
-// Surface catalog drift was
-// only caught at test-run by SurfaceCatalogTests, which produced a slow
-// build-green→test-red signal for a problem the compiler could flag directly.
+// ServerSurfaceCatalogAnalyzer — RMCP001/RMCP002 name-parity between
+// ServerSurfaceCatalog lists and [McpServerTool]/[McpServerResource]/[McpServerPrompt].
 
 using System;
 using System.Collections.Concurrent;

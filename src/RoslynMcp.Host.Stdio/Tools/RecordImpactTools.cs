@@ -9,8 +9,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// Tools that audit record-shape changes (positional field addition, etc.). Distinct from
 /// <see cref="ImpactSweepTools"/> (which handles general symbol-impact sweeps) because record-shape
 /// breakage has its own structural categories — pattern matches, deconstructions, <c>with</c>
-/// expressions — that need separate buckets in the response. WS1 phase 1.6 — the single shim
-/// body delegates to <see cref="ToolDispatch.ReadByWorkspaceIdAsync{TDto}"/>.
+/// expressions — that need separate buckets in the response.
 /// </summary>
 [McpServerToolType]
 public static class RecordImpactTools

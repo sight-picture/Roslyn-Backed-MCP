@@ -53,7 +53,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => service.ApplyAsync(
             sentinel, sentinel, sentinel, false, null, null, force: false, CancellationToken.None));
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", envelope.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(envelope.RootElement.GetProperty("message").GetString()!,
@@ -71,7 +71,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => service.ApplyAsync(
             other.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None));
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
         var json = envelope.RootElement.GetRawText();
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", envelope.RootElement.GetProperty("exceptionType").GetString());
@@ -389,7 +389,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
                 CancellationToken.None));
 
         StringAssert.Contains(exception.Message, "exit code 1");
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(envelope.RootElement.GetRawText().Contains("PRIVATE-RESTORE-DETAIL", StringComparison.Ordinal));
         Assert.IsFalse(envelope.RootElement.GetRawText().Contains(secret, StringComparison.Ordinal));
@@ -639,7 +639,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
             force: false, CancellationToken.None));
 
         Assert.IsInstanceOfType<IPublicMessageException>(exception);
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
         var json = envelope.RootElement.GetRawText();
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         Assert.IsFalse(json.Contains(workspace.WorkspaceId, StringComparison.Ordinal), json);
@@ -764,7 +764,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => service.ApplyAsync(
             workspace.WorkspaceId, token, "keep", false, null, null, force: false, CancellationToken.None));
 
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(exception, "workspace_fork_apply"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
         Assert.AreEqual("InvalidOperation", envelope.RootElement.GetProperty("category").GetString());
         var message = envelope.RootElement.GetProperty("message").GetString()!;
         Assert.IsFalse(message.Contains(token, StringComparison.Ordinal), message);

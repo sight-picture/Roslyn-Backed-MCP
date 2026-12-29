@@ -37,7 +37,7 @@ public sealed class FileOperationService : IFileOperationService
             throw new PublicInvalidOperationException("A file already exists at the requested destination. Choose a new filePath or edit the existing file.");
         }
 
-        // FLAG-10B: Some MCP clients pass literal "\\n" / "\\r" / "\\t" sequences in the content
+        // Some MCP clients pass literal "\\n" / "\\r" / "\\t" sequences in the content
         // parameter (JSON-escape passed as-is rather than decoded to actual control characters).
         // The server transparently decodes these standard escape sequences so create_file_preview
         // always emits the multi-line file the caller intended. If the content already contains
@@ -69,7 +69,7 @@ public sealed class FileOperationService : IFileOperationService
     }
 
     /// <summary>
-    /// FLAG-10B: Decode standard escape sequences (<c>\n</c>, <c>\r</c>, <c>\t</c>, <c>\\</c>) when
+    /// Decode standard escape sequences (<c>\n</c>, <c>\r</c>, <c>\t</c>, <c>\\</c>) when
     /// the content has none of the actual control characters they represent. This handles MCP
     /// clients that pass JSON-quoted strings containing literal backslash-n sequences (the JSON
     /// parser may have already passed them through unchanged) without losing intentional literal
@@ -276,7 +276,7 @@ public sealed class FileOperationService : IFileOperationService
         }
     }
 
-    // Item #1 — the folders-resolution helper moved to ProjectMetadataParser.ComputeDocumentFolders
+    // The folders-resolution helper moved to ProjectMetadataParser.ComputeDocumentFolders
     // so TypeMoveService, TypeExtractionService, InterfaceExtractionService, and
     // CrossProjectRefactoringService can share it (they all previously omitted folders and
     // produced the NetworkDocumentation §9.2 "rogue project-root file" shape on apply).

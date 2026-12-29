@@ -4,10 +4,10 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Item 5 (v1.18, <c>roslyn-mcp-post-edit-validation-bundle</c>): chains the four primitives an
-/// agent typically calls after an edit (compile_check + project_diagnostics +
-/// test_related_files + optional test_run) into a single composite call. Reduces 4 round-trips
-/// to 1 and lets the response surface the overall pass/fail status under one name.
+/// Chains the four primitives an agent typically calls after an edit
+/// (compile_check + project_diagnostics + test_related_files + optional test_run)
+/// into a single composite call. Reduces 4 round-trips to 1 and surfaces overall
+/// pass/fail under one name.
 /// </summary>
 public interface IWorkspaceValidationService
 {
@@ -86,11 +86,9 @@ public sealed record WorkspaceValidationPlan(
 /// </param>
 /// <param name="ChangedFilePaths">Resolved caller-supplied or tracker-derived paths used for related-test discovery, retained on phase timeout. Compilation and diagnostic collection cover the whole workspace.</param>
 /// <param name="UnknownFilePaths">
-/// dr-9-8-bug-validate-fabricated-accepts-fabricated-silen — caller-supplied paths that did NOT
-/// resolve to any workspace document. Pre-fix these were silently dropped inside
-/// <c>FindRelatedTestsForFilesAsync</c> and the response gave no indication that part of the
-/// requested scope was ignored. Non-null; empty list when all paths resolved or when the change
-/// tracker supplied the path set (in which case they are guaranteed to exist).
+/// Caller-supplied paths that did not resolve to any workspace document.
+/// Non-null; empty list when all paths resolved or when the change tracker
+/// supplied the path set (those paths exist by construction).
 /// </param>
 /// <param name="CompileResult">Result of the compile-check stage.</param>
 /// <param name="ErrorDiagnostics">

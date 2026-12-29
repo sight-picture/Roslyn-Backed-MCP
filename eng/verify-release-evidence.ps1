@@ -11,8 +11,9 @@
       C1  An unsharded, no-coverage verify-release run (Network tests included) is green on the
           bump's exact base commit. The run comes from .github/workflows/verify-release-base.yml
           on protected main, started by its schedule or an explicit dispatch.
-      C2  The release diff (base..release) is only the seven version files and the deletion of
-          consumed changelog.d fragments. Version files may change only their version fields;
+      C2  The release diff (base..release) is only the seven version files, the deletion of
+          consumed changelog.d fragments, and an optional SECURITY.md supported-line retarget
+          when major.minor changes. Version files may change only their version fields;
           CHANGELOG.md may only gain lines. A rename or copy is refused whatever its paths.
       C4  The release pull request's required `validate` check ran the full code route on the
           exact reviewed head, and the landed squash commit has that head's tree.
@@ -71,6 +72,7 @@ $script:VersionFiles = @(
     '.claude-plugin/server.json'
 )
 $script:ChangelogPath = 'CHANGELOG.md'
+$script:SecurityPath = 'SECURITY.md'
 $script:EvidenceSchema = 'roslyn-mcp-release-evidence/1'
 
 function Invoke-Git {
@@ -277,7 +279,7 @@ function Assert-ReleaseOnlyDiff {
         if ($i + 1 -ge $fields.Count) { throw 'git diff --name-status returned a truncated record.' }
         $path = $fields[$i + 1]
         $i += 2
-        if ($status -ceq 'M' -and ($path -cin $script:VersionFiles -or $path -ceq $script:ChangelogPath)) {
+        if ($status -ceq 'M' -and ($path -cin $script:VersionFiles -or $path -ceq $script:ChangelogPath -or $path -ceq $script:SecurityPath)) {
             [void]$modified.Add($path)
         }
         elseif ($status -ceq 'D' -and $path -cmatch '\Achangelog\.d/[^/]+\.md\z' -and $path -cne 'changelog.d/README.md') {
@@ -303,6 +305,24 @@ function Assert-ReleaseOnlyDiff {
         $actual = Get-FileAtCommit -Commit $Release -Path $path
         if (-not [string]::Equals($expected, $actual, [System.StringComparison]::Ordinal)) {
             throw "Release diff edits $path beyond its version fields ($baseVersion -> $releaseVersion)."
+        }
+    }
+
+    if ($modified.Contains($script:SecurityPath)) {
+        $baseParts = @($baseVersion -split '\.')
+        $releaseParts = @($releaseVersion -split '\.')
+        if ($baseParts.Count -lt 2 -or $releaseParts.Count -lt 2) {
+            throw "Release diff cannot retarget SECURITY.md: versions '$baseVersion' -> '$releaseVersion' are not major.minor.patch."
+        }
+        $baseLine = "$($baseParts[0]).$($baseParts[1]).x"
+        $releaseLine = "$($releaseParts[0]).$($releaseParts[1]).x"
+        $expectedSecurity = [regex]::Replace(
+            (Get-FileAtCommit -Commit $Base -Path $script:SecurityPath),
+            [regex]::Escape($baseLine),
+            $releaseLine)
+        $actualSecurity = Get-FileAtCommit -Commit $Release -Path $script:SecurityPath
+        if (-not [string]::Equals($expectedSecurity, $actualSecurity, [System.StringComparison]::Ordinal)) {
+            throw "Release diff edits SECURITY.md beyond its supported-versions line ($baseLine -> $releaseLine)."
         }
     }
 

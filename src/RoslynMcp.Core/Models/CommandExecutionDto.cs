@@ -4,7 +4,7 @@ namespace RoslynMcp.Core.Models;
 /// Captures the execution details and output of an external command.
 /// </summary>
 /// <param name="EarlyKillReason">
-/// Item 4: populated when the runner terminated the process early because an
+/// Populated when the runner terminated the process early because an
 /// <c>EarlyKillPattern</c> matched stdout or stderr (typically an MSBuild MSB3027/MSB3021
 /// file-lock line). <see langword="null"/> on normal termination.
 /// </param>

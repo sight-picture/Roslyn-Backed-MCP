@@ -4,29 +4,13 @@ namespace RoslynMcp.Roslyn.Helpers;
 
 /// <summary>
 /// Shared BOM/encoding detection for every path that rewrites a file on disk and must keep the
-/// file's original encoding byte-faithful (<c>mutation-write-paths-drop-original-encoding</c>).
+/// file's original encoding byte-faithful.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Extracted from <c>AtomicFileWriter</c> (<c>extract-atomicfilewriter-encoding-helper</c>).
-/// Encoding sniffing is independent of atomic-write plumbing. At extraction, five consumers —
-/// <c>EditorConfigService</c>,
-/// <c>ProjectMutationService</c>, <c>EditService</c>, <c>UndoService</c>, and
-/// <c>CompositeApplyOrchestrator</c> — depended on <c>AtomicFileWriter</c> purely as a sniffer.
-/// That inverted dependency also made <see cref="CsprojSemanticEquality"/> (scoped by its own doc
-/// header to csproj-XML semantic comparison) the de-facto BOM detector for <c>.editorconfig</c>
-/// and every mutation-write path. Detection now lives here; <c>CsprojSemanticEquality</c> is a
-/// consumer like everyone else. <c>EditorConfigService</c> now renders bytes with a
-/// <see cref="StreamWriter"/> using the detected encoding, then publishes them through
-/// its owned file transaction.
-/// </para>
-/// <para>
-/// Detection is BOM-based only, delegated to <see cref="StreamReader"/>'s own byte-order-mark
-/// detection rather than a hand-rolled preamble table (a manual table has to get the
-/// UTF-32LE/UTF-16LE BOM-prefix overlap right; the BCL already does). A BOM-less UTF-16 or
-/// codepage file is indistinguishable from UTF-8 here and is rewritten as UTF-8-no-BOM, matching
-/// the pre-extraction behavior.
-/// </para>
+/// Detection is BOM-based only, delegated to <see cref="StreamReader"/>. A BOM-less UTF-16 or
+/// codepage file is indistinguishable from UTF-8 here and is rewritten as UTF-8-no-BOM. The
+/// rewrite default is <see cref="Utf8NoBom"/>, not <see cref="Encoding.UTF8"/>, because the
+/// latter emits a BOM.
 /// </remarks>
 internal static class SourceFileEncoding
 {

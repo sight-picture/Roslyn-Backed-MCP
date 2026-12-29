@@ -2,6 +2,7 @@ using System.Text.Json;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -19,7 +20,7 @@ public sealed class ValidationToolsCompactTestRunTests
     [TestMethod]
     public async Task RunTests_DefaultCompactOmitted_PreservesExistingVerboseShape()
     {
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var runner = new StubTestRunnerService(CleanRunResult());
 
         var json = await ValidationTools.RunTests(
@@ -44,7 +45,7 @@ public sealed class ValidationToolsCompactTestRunTests
     [TestMethod]
     public async Task RunTests_CompactTrue_CleanRun_OmitsExecutionDetailAndPagination()
     {
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var runner = new StubTestRunnerService(CleanRunResult());
 
         var json = await ValidationTools.RunTests(
@@ -79,7 +80,7 @@ public sealed class ValidationToolsCompactTestRunTests
     [TestMethod]
     public async Task RunTests_CompactTrue_RunWithFailures_KeepsPaginationFields()
     {
-        var gate = new PassThroughGate();
+        var gate = new WritePassthroughWorkspaceExecutionGate();
         var runner = new StubTestRunnerService(FailingRunResult());
 
         var json = await ValidationTools.RunTests(
@@ -144,20 +145,5 @@ public sealed class ValidationToolsCompactTestRunTests
             string? filter,
             CancellationToken ct)
             => Task.FromResult(result);
-    }
-
-    private sealed class PassThroughGate : IWorkspaceExecutionGate
-    {
-        public Task<T> RunReadAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => action(ct);
-
-        public Task<T> RunWriteAsync<T>(string workspaceId, Func<CancellationToken, Task<T>> action, CancellationToken ct, bool applyStalenessPolicy = true)
-            => action(ct);
-
-        public Task<T> RunLoadGateAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
-            => throw new NotSupportedException("test_run must not route through RunLoadGateAsync.");
-
-        public void RemoveGate(string workspaceId)
-            => throw new NotSupportedException("test_run must not call RemoveGate.");
     }
 }

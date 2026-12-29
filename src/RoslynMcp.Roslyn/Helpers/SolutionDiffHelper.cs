@@ -11,7 +11,7 @@ namespace RoslynMcp.Roslyn.Helpers;
 internal static class SolutionDiffHelper
 {
     /// <summary>
-    /// Item #4 — sentinel FilePath used on a synthetic FileChangeDto to name the files omitted by
+    /// Sentinel FilePath used on a synthetic FileChangeDto to name the files omitted by
     /// the per-solution 64 KB cap. PreviewStore tags a preview as truncated when this sentinel or a
     /// <see cref="FileChangeDto.IsTruncated"/> entry is present, and the apply path then refuses
     /// to proceed without an explicit <c>force</c> flag.
@@ -19,7 +19,7 @@ internal static class SolutionDiffHelper
     public const string TruncatedSentinelFilePath = "<truncated>";
 
     /// <summary>
-    /// FLAG-6A: Maximum total characters across all generated FileChangeDtos. When exceeded,
+    /// Maximum total characters across all generated FileChangeDtos. When exceeded,
     /// the remaining file diffs are omitted and a summary file change is appended naming them.
     /// Protects MCP clients from runaway preview output budgets.
     /// </summary>
@@ -179,7 +179,7 @@ internal static class SolutionDiffHelper
             }
             changes.Add(new FileChangeDto(
                 TruncatedSentinelFilePath,
-                $"# FLAG-6A: solution diff exceeded {omissionBudget} characters total. " +
+                $"# truncated: solution diff exceeded {omissionBudget} characters total. " +
                 $"{changes.Count} file diff(s) returned, {truncatedFiles.Count} omitted. " +
                 $"Omitted file(s): {fileList}. " +
                 "Re-run with narrower scope or read the listed files directly with the Read tool."));

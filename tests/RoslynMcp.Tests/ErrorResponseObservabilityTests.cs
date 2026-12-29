@@ -138,12 +138,12 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
     {
         // msbuild-unavailable-error-field: an installation directory with no sdk folder attaches the cause.
         var failure = new InvalidOperationException("No instances of MSBuild could be detected.");
-        var released = JsonNode.Parse(ToolErrorHandler.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
+        var released = JsonNode.Parse(ToolExecutionTestHarness.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
         var runtimeOnlyRoot = Path.Combine(TestTempRoot.Current, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(runtimeOnlyRoot);
         MsBuildUnavailableDiagnostic.AttachIfNoUsableSdk(failure, runtimeOnlyRoot);
 
-        var envelope = JsonNode.Parse(ToolErrorHandler.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
+        var envelope = JsonNode.Parse(ToolExecutionTestHarness.ClassifyAndFormat(failure, "workspace_load"))!.AsObject();
 
         var json = envelope.ToJsonString();
         Assert.AreEqual("InvalidOperation", (string?)envelope["category"], json);
@@ -184,7 +184,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
     public void InvalidArgument_KnownParam_EmitsSchemaHintNamingThatParameter()
     {
         var ex = new ArgumentException("Missing 'path'.", paramName: "path");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "workspace_load");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "workspace_load");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
@@ -202,14 +202,14 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
     [TestMethod]
     public void InvalidArgument_SchemaHintsRetainAbbreviationsAndConstraints()
     {
-        var taskJson = ToolErrorHandler.ClassifyAndFormat(
+        var taskJson = ToolExecutionTestHarness.ClassifyAndFormat(
             new ArgumentException("Task is required.", paramName: "task"), "recommend_workflow");
         using var taskDocument = JsonDocument.Parse(taskJson);
         var taskHint = taskDocument.RootElement.GetProperty("schemaHint").GetString();
         StringAssert.Contains(taskHint, "e.g. 'find callers'");
         StringAssert.Contains(taskHint, "'rename this symbol'");
 
-        var timeoutJson = ToolErrorHandler.ClassifyAndFormat(
+        var timeoutJson = ToolExecutionTestHarness.ClassifyAndFormat(
             new ArgumentException("Invalid timeout.", paramName: "timeoutSeconds"), "evaluate_csharp");
         using var timeoutDocument = JsonDocument.Parse(timeoutJson);
         var timeoutHint = timeoutDocument.RootElement.GetProperty("schemaHint").GetString();
@@ -227,7 +227,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
             "File '" + privatePath + "' is not part of the loaded workspace.",
         })
         {
-            var json = ToolErrorHandler.ClassifyAndFormat(
+            var json = ToolExecutionTestHarness.ClassifyAndFormat(
                 new KeyNotFoundException(message), "get_source_text");
             using var document = JsonDocument.Parse(json);
             Assert.AreEqual("NotFound", document.RootElement.GetProperty("category").GetString());
@@ -236,7 +236,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
             Assert.IsFalse(json.Contains(privatePath, StringComparison.Ordinal));
         }
 
-        var symbolJson = ToolErrorHandler.ClassifyAndFormat(
+        var symbolJson = ToolExecutionTestHarness.ClassifyAndFormat(
             new KeyNotFoundException("Type not found: CallerSecret"), "find_references");
         using var symbolDocument = JsonDocument.Parse(symbolJson);
         Assert.IsFalse(symbolDocument.RootElement.GetProperty("message").GetString()!
@@ -250,7 +250,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
         // parameter). The envelope falls back to a tool-level signature so the caller
         // can still see what shape the tool accepts.
         var ex = new System.Text.Json.JsonException("Unexpected token at line 1.");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "find_references");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "find_references");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
@@ -270,7 +270,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
     [TestMethod]
     public void InvalidArgument_SchemaHint_FormatsNullableValueTypesWithSingleQuestionMark()
     {
-        var knownParamJson = ToolErrorHandler.ClassifyAndFormat(
+        var knownParamJson = ToolExecutionTestHarness.ClassifyAndFormat(
             new ArgumentException("Bad prewarm.", paramName: "prewarm"),
             "workspace_load");
 
@@ -280,7 +280,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(knownParamHint.Contains("bool??", StringComparison.Ordinal),
             $"Nullable bool parameter must not render a doubled marker. Got: {knownParamHint}");
 
-        var toolLevelJson = ToolErrorHandler.ClassifyAndFormat(
+        var toolLevelJson = ToolExecutionTestHarness.ClassifyAndFormat(
             new JsonException("Unexpected token at line 1."),
             "go_to_definition");
 
@@ -296,7 +296,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
     {
         foreach (var toolName in new[] { "workspace_load", "workspace_reload", "workspace_close" })
         {
-            var json = ToolErrorHandler.ClassifyAndFormat(
+            var json = ToolExecutionTestHarness.ClassifyAndFormat(
                 new JsonException("Unexpected token at line 1."),
                 toolName);
 
@@ -315,7 +315,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
         // envelope's downstream JSON parsers in observability tools rely on the field
         // being absent rather than null when no hint is available.
         var ex = new ArgumentException("Bad input.", paramName: "whatever");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "this_tool_does_not_exist_anywhere");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "this_tool_does_not_exist_anywhere");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
@@ -330,7 +330,7 @@ public sealed class ErrorResponseObservabilityTests : IsolatedWorkspaceTestBase
         // categories (NotFound, Timeout, InternalError, …) would conflate parameter-shape
         // guidance with state/runtime issues.
         var ex = new KeyNotFoundException("Workspace 'abc' is not loaded.");
-        var json = ToolErrorHandler.ClassifyAndFormat(ex, "workspace_status");
+        var json = ToolExecutionTestHarness.ClassifyAndFormat(ex, "workspace_status");
 
         using var doc = JsonDocument.Parse(json);
         Assert.AreEqual("NotFound", doc.RootElement.GetProperty("category").GetString());

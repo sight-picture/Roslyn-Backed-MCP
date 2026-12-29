@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Host.Stdio.Tools;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -37,7 +38,7 @@ public sealed class SemanticGrepServiceTests : SharedWorkspaceTestBase
                 shape == "scope" ? "PRIVATE_scope" : "identifiers", null,
                 shape == "limit" ? 0 : 10, CancellationToken.None));
         Assert.AreEqual(parameter, ex.ParamName);
-        using var payload = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "semantic_grep"));
+        using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "semantic_grep"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", payload.RootElement.GetProperty("exceptionType").GetString());
         Assert.AreEqual(ex.PublicMessage, payload.RootElement.GetProperty("message").GetString());
@@ -216,7 +217,7 @@ public sealed class SemanticGrepServiceTests : SharedWorkspaceTestBase
         StringAssert.Contains(parserError.Message, pattern, "The original parser detail must remain private for diagnostics.");
 
         // Public envelope via the real classifier path.
-        var envelopeJson = ToolErrorHandler.ClassifyAndFormat(thrown, "semantic_grep");
+        var envelopeJson = ToolExecutionTestHarness.ClassifyAndFormat(thrown, "semantic_grep");
         using var envelope = JsonDocument.Parse(envelopeJson);
         var root = envelope.RootElement;
 
@@ -242,7 +243,7 @@ public sealed class SemanticGrepServiceTests : SharedWorkspaceTestBase
         // substring — a different tool's 'pattern' parameter (e.g. RestructureService's
         // non-empty check) must NOT pick up regex guidance.
         var other = new ArgumentException("pattern must be non-empty.", "pattern");
-        var envelopeJson = ToolErrorHandler.ClassifyAndFormat(other, "restructure_preview");
+        var envelopeJson = ToolExecutionTestHarness.ClassifyAndFormat(other, "restructure_preview");
         using var envelope = JsonDocument.Parse(envelopeJson);
         var message = envelope.RootElement.GetProperty("message").GetString()!;
 

@@ -56,16 +56,7 @@ internal static class ParameterValidation
     }
 
     /// <summary>Validates pagination parameters.</summary>
-    /// <param name="maxLimit">
-    /// Optional tool-specific page-size cap. When omitted, the shared pagination maximum (1000) applies.
-    /// Documented tighter caps (for example <c>symbol_search</c> max 50) pass their own bound.
-    /// </param>
-    public static void ValidatePagination(
-        int offset,
-        int limit,
-        string offsetParameterName,
-        string limitParameterName,
-        int maxLimit = MaxLimit)
+    public static void ValidatePagination(int offset, int limit, string offsetParameterName, string limitParameterName)
     {
         if (offset < 0)
             throw new PublicArgumentException($"Invalid {offsetParameterName} '{offset}'. Offset must be greater than or equal to 0.", offsetParameterName);
@@ -73,8 +64,8 @@ internal static class ParameterValidation
         if (limit <= 0)
             throw new PublicArgumentException($"Invalid {limitParameterName} '{limit}'. Limit must be greater than 0.", limitParameterName);
 
-        if (limit > maxLimit)
-            throw new PublicArgumentException($"Invalid {limitParameterName} '{limit}'. Limit must not exceed {maxLimit}.", limitParameterName);
+        if (limit > MaxLimit)
+            throw new PublicArgumentException($"Invalid {limitParameterName} '{limit}'. Limit must not exceed {MaxLimit}.", limitParameterName);
     }
 
     /// <summary>

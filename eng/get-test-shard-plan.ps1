@@ -11,8 +11,6 @@ deterministic longest-processing-time-first greedy balancing.
 
 The JSON result contains every shard plus the selected shard's exact
 ClassName filter. Discovery or integrity failures terminate with a nonzero exit.
-When AdapterResultsPath names a structured TRX file from the installed adapter,
-the metadata catalog must exactly match the adapter-discovered class catalog.
 
 .PARAMETER ShardBuildSeconds
 Optional Release build durations in shard-index order for an ubuntu-latest
@@ -25,8 +23,6 @@ param(
     [int]$TestShardCount = 1,
 
     [int]$TestShardIndex = 0,
-
-    [string]$AdapterResultsPath,
 
     [string]$DurationProfilePath,
 
@@ -75,18 +71,6 @@ function Test-AttributeType {
     }
 
     return $false
-}
-
-function Format-ClassNameSample {
-    param(
-        [Parameter(Mandatory)]
-        [AllowEmptyCollection()]
-        [string[]]$ClassNames
-    )
-
-    $sample = @($ClassNames | Sort-Object | Select-Object -First 10)
-    $suffix = if ($ClassNames.Count -gt $sample.Count) { ', ...' } else { '' }
-    return ($sample -join ', ') + $suffix
 }
 
 if ($TestShardCount -lt 1 -or $TestShardCount -gt 16) {
@@ -276,57 +260,6 @@ if ($testClasses.Count -eq 0) {
 }
 if ($TestShardCount -gt $testClasses.Count) {
     throw "TestShardCount ($TestShardCount) exceeds the discovered test-class count ($($testClasses.Count))."
-}
-
-$adapterClassCount = 0
-$adapterParityVerified = $false
-if (-not [string]::IsNullOrWhiteSpace($AdapterResultsPath)) {
-    $canonicalAdapterResultsPath = [System.IO.Path]::GetFullPath($AdapterResultsPath)
-    if (-not (Test-Path -LiteralPath $canonicalAdapterResultsPath -PathType Leaf)) {
-        throw "Adapter TRX results not found: $canonicalAdapterResultsPath"
-    }
-
-    [xml]$adapterResults = Get-Content -Raw -LiteralPath $canonicalAdapterResultsPath
-    $adapterClassNames = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::Ordinal)
-    $testMethodNodes = @($adapterResults.SelectNodes(
-        "//*[local-name()='UnitTest']/*[local-name()='TestMethod']"))
-    foreach ($testMethodNode in $testMethodNodes) {
-        $className = $testMethodNode.GetAttribute('className')
-        if ([string]::IsNullOrWhiteSpace($className)) {
-            throw "Adapter TRX '$canonicalAdapterResultsPath' contains a test definition without a className."
-        }
-        if ($className -notmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') {
-            throw "Adapter-discovered class '$className' cannot be represented safely in an exact ClassName filter."
-        }
-        [void]$adapterClassNames.Add($className)
-    }
-    if ($adapterClassNames.Count -eq 0) {
-        throw "Adapter TRX '$canonicalAdapterResultsPath' contains no runnable test-class definitions."
-    }
-
-    $plannerClassNames = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::Ordinal)
-    foreach ($testClass in $testClasses) {
-        [void]$plannerClassNames.Add($testClass.ClassName)
-    }
-
-    $omittedByPlanner = @(
-        $adapterClassNames |
-            Where-Object { -not $plannerClassNames.Contains($_) }
-    )
-    $unselectablePlannerClasses = @(
-        $plannerClassNames |
-            Where-Object { -not $adapterClassNames.Contains($_) }
-    )
-    if ($omittedByPlanner.Count -gt 0 -or $unselectablePlannerClasses.Count -gt 0) {
-        $omittedSample = Format-ClassNameSample -ClassNames $omittedByPlanner
-        $unselectableSample = Format-ClassNameSample -ClassNames $unselectablePlannerClasses
-        throw "Adapter parity failed. Adapter classes omitted by planner: [$omittedSample]. Planner classes absent from adapter results: [$unselectableSample]."
-    }
-
-    $adapterClassCount = $adapterClassNames.Count
-    $adapterParityVerified = $true
 }
 
 $weightingMode = 'static-cases'
@@ -526,8 +459,6 @@ $plan = [pscustomobject]@{
     SelectedShardIndex = $TestShardIndex
     TotalClassCount = $testClasses.Count
     TotalStaticCaseWeight = $expectedWeight
-    AdapterParityVerified = $adapterParityVerified
-    AdapterClassCount = $adapterClassCount
     WeightingMode = $weightingMode
     ProfiledClassCount = $profiledClassCount
     FallbackClassCount = $fallbackClassCount

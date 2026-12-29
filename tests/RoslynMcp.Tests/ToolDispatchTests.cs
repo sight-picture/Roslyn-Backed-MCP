@@ -5,6 +5,7 @@ using RoslynMcp.Host.Stdio.Catalog;
 using RoslynMcp.Host.Stdio.Diagnostics;
 using RoslynMcp.Host.Stdio.Tools;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -612,7 +613,7 @@ public sealed class ToolDispatchTests
         StringAssert.Contains(ex.PublicMessage, "workspace_load");
         Assert.AreEqual("ws-present", ToolDispatch.RequireResolvedWorkspaceId("ws-present"));
         Assert.AreEqual(" ", ToolDispatch.RequireResolvedWorkspaceId(" "));
-        using var envelope = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "compile_check"));
+        using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "compile_check"));
         Assert.AreEqual("InvalidArgument", envelope.RootElement.GetProperty("category").GetString());
         Assert.AreEqual("ArgumentException", envelope.RootElement.GetProperty("exceptionType").GetString());
         StringAssert.Contains(envelope.RootElement.GetProperty("message").GetString(), "workspace_load");

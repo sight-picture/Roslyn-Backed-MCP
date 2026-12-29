@@ -12,13 +12,7 @@ namespace RoslynMcp.Tests;
 /// workspace's <c>isStale</c> flag AND record a <c>staleReason</c> of
 /// <see cref="StaleReasons.ExternalEdit"/> so <c>workspace_status</c> can distinguish a
 /// self-applied edit (<see cref="StaleReasons.Apply"/>) from a drift-by-external-tool.
-///
-/// Additionally verifies that
-/// <see cref="RoslynMcp.Roslyn.Services.WorkspaceManager.EnsureFreshForWritePreview(string)"/>
-/// refuses with an error envelope pointing at <c>workspace_reload</c> when the staleness
-/// is attributed to an external edit — the intended gate for write-preview tools
-/// (<c>change_signature_preview</c>, <c>move_type_to_file_preview</c>, etc.) so they
-/// don't silently clobber the external change at <c>*_apply</c> time.
+/// Staleness policy for tools is <c>WorkspaceExecutionGate</c> + <c>ROSLYNMCP_ON_STALE</c>.
 ///
 /// Uses an isolated sample-solution copy so real-file writes don't leak into the shared
 /// fixture cache used by other tests.
@@ -435,99 +429,9 @@ public sealed class ExternalEditStalenessTests : IsolatedWorkspaceTestBase
     }
 
     /// <summary>
-    /// External-edit staleness must gate write-preview tools: calling
-    /// <see cref="RoslynMcp.Roslyn.Services.WorkspaceManager.EnsureFreshForWritePreview"/> on
-    /// a workspace flagged with <c>staleReason="external-edit"</c> must throw a specific
-    /// error message that includes the word "stale" and points at <c>workspace_reload</c>
-    /// so the existing <c>ToolErrorHandler</c> surfaces the reload hint. This is the
-    /// contract <c>change_signature_preview</c> and every other write-preview tool inherits
-    /// once wired through this method.
-    /// </summary>
-    [TestMethod]
-    public async Task EnsureFreshForWritePreview_RefusesWithReloadHint_WhenExternalEdit()
-    {
-        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
-
-        // Baseline: no staleness, no throw.
-        WorkspaceManager.EnsureFreshForWritePreview(workspace.WorkspaceId);
-
-        var trackedFile = workspace.GetPath("SampleLib", "Dog.cs");
-        var original = await File.ReadAllTextAsync(trackedFile, CancellationToken.None);
-        var mutated = original + $"\n// external-edit probe {Guid.NewGuid():N}\n";
-        await File.WriteAllTextAsync(trackedFile, mutated, CancellationToken.None);
-
-        try
-        {
-            await WaitForStaleAsync(workspace.WorkspaceId, trackedFile, CancellationToken.None);
-            Assert.AreEqual(StaleReasons.ExternalEdit,
-                WorkspaceManager.GetStaleReason(workspace.WorkspaceId),
-                "Precondition: watcher attributed the write as external-edit.");
-
-            var ex = Assert.ThrowsExactly<InvalidOperationException>(
-                () => WorkspaceManager.EnsureFreshForWritePreview(workspace.WorkspaceId),
-                "Write-preview gate must throw when staleReason is external-edit.");
-
-            StringAssert.Contains(ex.Message, "stale",
-                "Error message must contain 'stale' so ToolErrorHandler appends the reload hint.");
-            StringAssert.Contains(ex.Message, "workspace_reload",
-                "Error message must point the caller at workspace_reload as the remedy.");
-            StringAssert.Contains(ex.Message, StaleReasons.ExternalEdit,
-                "Error message must name the reason so downstream tools can classify the failure.");
-        }
-        finally
-        {
-            await File.WriteAllTextAsync(trackedFile, original, CancellationToken.None);
-        }
-    }
-
-    /// <summary>
-    /// A self-attributed apply (<see cref="StaleReasons.Apply"/>) does NOT trigger the
-    /// write-preview refusal. The gate is specifically for external edits — server-initiated
-    /// apply writes are expected to settle via auto-reload on the next read. This test
-    /// verifies <see cref="IFileWatcherService.MarkStale(string, string)"/> honors the
-    /// attribution and that <c>EnsureFreshForWritePreview</c> is a no-op for the
-    /// self-apply case.
-    /// </summary>
-    [TestMethod]
-    public async Task EnsureFreshForWritePreview_DoesNotRefuse_WhenSelfAttributedApply()
-    {
-        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
-
-        FileWatcher.MarkStale(workspace.WorkspaceId, StaleReasons.Apply);
-
-        var status = WorkspaceManager.GetStatus(workspace.WorkspaceId);
-        Assert.IsTrue(status.IsStale, "Explicit MarkStale must flip isStale=true.");
-        Assert.AreEqual(StaleReasons.Apply, status.StaleReason,
-            "Explicit MarkStale must record the 'apply' attribution.");
-
-        // Should NOT throw — the server owns this staleness window.
-        WorkspaceManager.EnsureFreshForWritePreview(workspace.WorkspaceId);
-    }
-
-    /// <summary>
-    /// <see cref="StaleReasons.Restore"/> (undo / revert paths) behaves like
-    /// <see cref="StaleReasons.Apply"/>: the server owns the write, so write-preview tools
-    /// should not refuse. Documents the third valid reason value.
-    /// </summary>
-    [TestMethod]
-    public async Task EnsureFreshForWritePreview_DoesNotRefuse_WhenSelfAttributedRestore()
-    {
-        await using var workspace = await CreateIsolatedWorkspaceAsync(CancellationToken.None);
-
-        FileWatcher.MarkStale(workspace.WorkspaceId, StaleReasons.Restore);
-
-        Assert.AreEqual(StaleReasons.Restore,
-            WorkspaceManager.GetStaleReason(workspace.WorkspaceId));
-
-        // Should NOT throw.
-        WorkspaceManager.EnsureFreshForWritePreview(workspace.WorkspaceId);
-    }
-
-    /// <summary>
     /// After <c>workspace_reload</c> clears the stale flag, the reason must reset to
-    /// <see langword="null"/> and the write-preview gate must stop refusing. This is the
-    /// "caller accepted the external edit and reloaded" recovery path the error message
-    /// points to.
+    /// <see langword="null"/>. This is the "caller accepted the external edit and reloaded"
+    /// recovery path.
     /// </summary>
     [TestMethod]
     public async Task WorkspaceReload_ClearsStaleReason()
@@ -550,9 +454,6 @@ public sealed class ExternalEditStalenessTests : IsolatedWorkspaceTestBase
             var status = WorkspaceManager.GetStatus(workspace.WorkspaceId);
             Assert.IsFalse(status.IsStale, "Reload must clear the stale flag.");
             Assert.IsNull(status.StaleReason, "Reload must clear the reason alongside the flag.");
-
-            // Gate should now permit the write-preview.
-            WorkspaceManager.EnsureFreshForWritePreview(workspace.WorkspaceId);
         }
         finally
         {

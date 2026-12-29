@@ -60,7 +60,7 @@ public sealed class SurfaceCatalogTests
         {
             var ex = Assert.Throws<ArgumentException>(() => ServerSurfaceCatalog.CreateVersionDiff(item.From!, item.To!));
             Assert.AreEqual(item.Parameter, ex.ParamName);
-            using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "resource"));
+            using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "resource"));
             Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
             Assert.AreEqual(item.Type, doc.RootElement.GetProperty("exceptionType").GetString());
             if (item.Type == nameof(ArgumentException))
@@ -82,7 +82,7 @@ public sealed class SurfaceCatalogTests
     {
         var ex = Assert.Throws<ArgumentException>(() => ServerSurfaceCatalog.CreateVersionDiff("bad-source", target!));
         Assert.AreEqual("toVersion", ex.ParamName);
-        using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "resource"));
+        using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "resource"));
         Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
         Assert.AreEqual(exceptionType, doc.RootElement.GetProperty("exceptionType").GetString());
         if (target is null)
@@ -130,7 +130,7 @@ public sealed class SurfaceCatalogTests
                     var parameter = offsetBad ? "offset" : "limit";
                     Assert.AreEqual(parameter, ex.ParamName);
                     Assert.IsInstanceOfType<IPublicMessageException>(ex);
-                    using var doc = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "resource"));
+                    using var doc = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "resource"));
                     Assert.AreEqual("InvalidArgument", doc.RootElement.GetProperty("category").GetString());
                     Assert.AreEqual($"Parameter '{parameter}' must be an integer.", doc.RootElement.GetProperty("message").GetString());
                     Assert.AreEqual(nameof(ArgumentException), doc.RootElement.GetProperty("exceptionType").GetString());
@@ -147,7 +147,7 @@ public sealed class SurfaceCatalogTests
                     ? ServerResources.GetServerCatalogToolsPage(offset, limit)
                     : ServerResources.GetServerCatalogPromptsPage(offset, limit));
                 Assert.AreEqual(parameter, ex.ParamName);
-                using var error = JsonDocument.Parse(ToolErrorHandler.ClassifyAndFormat(ex, "resource"));
+                using var error = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "resource"));
                 Assert.AreEqual("InvalidArgument", error.RootElement.GetProperty("category").GetString());
                 StringAssert.Contains(error.RootElement.GetProperty("message").GetString()!, parameter);
             }
@@ -329,7 +329,11 @@ public sealed class SurfaceCatalogTests
             "The four 5.0.0 alias removals are the only removed tools since 2.3.1.");
         Assert.AreEqual(4, diff.Summary.Removed);
         Assert.AreEqual(0, diff.Summary.Promoted);
-        Assert.AreEqual(13, diff.Summary.Changed);
+        Assert.AreEqual(14, diff.Summary.Changed);
+        var changedRefactorLoop = diff.Prompts.Changed.Single(entry => entry.Name == "refactor_loop");
+        CollectionAssert.AreEqual(
+            new[] { "summary" },
+            changedRefactorLoop.ChangedFields.Select(field => field.Field).ToArray());
     }
 
     [TestMethod]
@@ -342,7 +346,7 @@ public sealed class SurfaceCatalogTests
         Assert.AreEqual("2.3.1", fromVersion.GetString());
         Assert.IsTrue(document.RootElement.TryGetProperty("summary", out var summary));
         Assert.AreEqual(5, summary.GetProperty("added").GetInt32());
-        Assert.AreEqual(13, summary.GetProperty("changed").GetInt32());
+        Assert.AreEqual(14, summary.GetProperty("changed").GetInt32());
         Assert.IsTrue(document.RootElement.TryGetProperty("tools", out var tools));
         Assert.IsTrue(tools.TryGetProperty("changed", out var changed));
         CollectionAssert.AreEquivalent(

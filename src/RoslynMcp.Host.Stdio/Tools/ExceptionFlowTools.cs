@@ -9,9 +9,7 @@ namespace RoslynMcp.Host.Stdio.Tools;
 /// Surfaces <see cref="IExceptionFlowService"/> as the <c>trace_exception_flow</c> MCP tool —
 /// enumerates catch sites whose declared exception type is assignable from an input type so
 /// error-handling refactors can discover handling sites (<c>find_references</c> returns
-/// usage sites, not handling sites). WS1 phase 1.5 — body delegates to
-/// <see cref="ToolDispatch.ReadByWorkspaceIdAsync"/> instead of carrying the dispatch
-/// boilerplate inline.
+/// usage sites, not handling sites).
 /// </summary>
 [McpServerToolType]
 public static class ExceptionFlowTools

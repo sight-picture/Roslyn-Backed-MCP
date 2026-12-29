@@ -71,11 +71,9 @@
   </ItemGroup>
 
   <!--
-    ServerSurfaceCatalogAnalyzer emits build-time RMCP001/RMCP002 diagnostics when
-    [McpServerTool] / [McpServerResource] / [McpServerPrompt] decorated methods drift
-    from the hand-maintained ServerSurfaceCatalog.Tools / .Resources / .Prompts lists.
-    OutputItemType="Analyzer" + ReferenceOutputAssembly="false" is the canonical way
-    to treat an external csproj as an analyzer without shipping its runtime binary.
+    ServerSurfaceCatalogAnalyzer emits RMCP001/RMCP002 (catalog drift) and RMCP010
+    (stdout writes). OutputItemType="Analyzer" + ReferenceOutputAssembly="false"
+    treats the analyzer csproj as an analyzer without shipping its runtime binary.
   -->
   <ItemGroup>
     <ProjectReference Include="..\..\analyzers\ServerSurfaceCatalogAnalyzer\ServerSurfaceCatalogAnalyzer.csproj"

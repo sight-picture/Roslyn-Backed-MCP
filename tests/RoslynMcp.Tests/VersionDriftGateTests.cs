@@ -41,6 +41,8 @@ public sealed class VersionDriftGateTests
             File.WriteAllText(Path.Combine(fixture, ".claude-plugin", "server.json"),
                 "{\"version\":\"9.8.7\",\"packages\":[{\"version\":\"9.8.7\"}]}");
             File.WriteAllText(Path.Combine(fixture, "CHANGELOG.md"), "## [9.8.7] - 2026-08-21");
+            File.WriteAllText(Path.Combine(fixture, "SECURITY.md"),
+                "| Version | Supported |\n|---------|-----------|\n| 9.8.x   | Yes       |\n| < 9.8   | No        |\n");
 
             var result = RunVerifier(fixture);
 
@@ -49,6 +51,44 @@ public sealed class VersionDriftGateTests
             {
                 StringAssert.Contains(result.StdErr + result.StdOut, ".claude-plugin/mcp.json package pin");
             }
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixture);
+        }
+    }
+
+    [TestMethod]
+    public void VerifyVersionDrift_RejectsStaleSecuritySupportedLine()
+    {
+        var sourceRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var fixture = Path.Combine(Path.GetTempPath(), $"roslynmcp-version-drift-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(fixture, "eng"));
+        Directory.CreateDirectory(Path.Combine(fixture, ".claude-plugin"));
+        try
+        {
+            File.Copy(
+                Path.Combine(sourceRoot, "eng", "verify-version-drift.ps1"),
+                Path.Combine(fixture, "eng", "verify-version-drift.ps1"));
+            File.WriteAllText(Path.Combine(fixture, "Directory.Build.props"),
+                "<Project><PropertyGroup><Version>9.8.7</Version></PropertyGroup></Project>");
+            File.WriteAllText(Path.Combine(fixture, "manifest.json"), "{\"version\":\"9.8.7\"}");
+            File.WriteAllText(Path.Combine(fixture, ".claude-plugin", "plugin.json"),
+                "{\"version\":\"9.8.7\"}");
+            File.WriteAllText(Path.Combine(fixture, ".claude-plugin", "marketplace.json"),
+                "{\"plugins\":[{\"version\":\"9.8.7\"}]}");
+            File.WriteAllText(Path.Combine(fixture, ".claude-plugin", "mcp.json"),
+                "{\"roslyn\":{\"command\":\"dnx\",\"args\":[\"Darylmcd.RoslynMcp@9.8.7\",\"--source\",\"https://api.nuget.org/v3/index.json\"]}}");
+            File.WriteAllText(Path.Combine(fixture, ".claude-plugin", "server.json"),
+                "{\"version\":\"9.8.7\",\"packages\":[{\"version\":\"9.8.7\"}]}");
+            File.WriteAllText(Path.Combine(fixture, "CHANGELOG.md"), "## [9.8.7] - 2026-08-21");
+            File.WriteAllText(Path.Combine(fixture, "SECURITY.md"),
+                "| Version | Supported |\n|---------|-----------|\n| 9.7.x   | Yes       |\n| < 9.7   | No        |\n");
+
+            var result = RunVerifier(fixture);
+
+            Assert.AreEqual(1, result.ExitCode, result.StdErr + result.StdOut);
+            StringAssert.Contains(result.StdErr + result.StdOut, "SECURITY.md supported row");
         }
         finally
         {

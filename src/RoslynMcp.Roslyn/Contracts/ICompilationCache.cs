@@ -48,12 +48,9 @@ public interface ICompilationCache
     /// <see cref="Compilation.GetDiagnostics(CancellationToken)"/> does not include.
     /// </summary>
     /// <remarks>
-    /// The returned <see cref="CompilationSnapshot.Compilation"/> is NOT owned by the project's
-    /// <see cref="Solution"/>: its generated syntax trees are fresh instances. Symbols taken from it
-    /// resolve zero references through <c>SymbolFinder</c> against the solution, so it must feed
-    /// diagnostic reporting only. Every symbol consumer uses <see cref="GetCompilationAsync"/>.
-    /// Implementations that do not execute generators explicitly retain source compatibility
-    /// through this default projection.
+    /// Diagnostic-only: the snapshot compilation is not solution-owned (fresh generated trees).
+    /// Symbol consumers must use <see cref="GetCompilationAsync"/>. Implementations that do not
+    /// execute generators retain source compatibility through this default projection.
     /// </remarks>
     async Task<CompilationSnapshot?> GetCompilationSnapshotAsync(
         string workspaceId,

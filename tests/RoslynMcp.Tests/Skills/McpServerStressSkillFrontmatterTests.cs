@@ -50,7 +50,7 @@ public sealed class McpServerStressSkillFrontmatterTests
     {
         var skillPath = ResolveSkillPath();
         var contents = File.ReadAllText(skillPath);
-        var frontmatter = ExtractFrontmatter(contents, skillPath);
+        var frontmatter = SkillFrontmatterParser.Extract(contents, skillPath);
 
         AssertFrontmatterField(frontmatter, "name", expectedValue: SkillName, skillPath);
         AssertFrontmatterField(frontmatter, "description", expectedValue: null, skillPath);
@@ -166,33 +166,6 @@ public sealed class McpServerStressSkillFrontmatterTests
     {
         var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
         return Path.Combine(repoRoot, ".claude", "skills", SkillName, "SKILL.md");
-    }
-
-    private static Dictionary<string, string> ExtractFrontmatter(string contents, string skillPath)
-    {
-        // Frontmatter shape: a leading `---\n` ... `\n---\n` block. The contents are a small set of
-        // `key: "value"` or `key: value` lines — we do not need a YAML parser.
-        var match = Regex.Match(contents, @"^---\s*\r?\n(?<body>.*?)\r?\n---\s*\r?\n", RegexOptions.Singleline);
-        Assert.IsTrue(match.Success,
-            $"mcp-server-stress SKILL.md at {skillPath} is missing a `---`-delimited frontmatter block at the file head.");
-
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var raw in match.Groups["body"].Value.Split('\n'))
-        {
-            var line = raw.TrimEnd('\r');
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var colon = line.IndexOf(':');
-            if (colon < 0) continue;
-            var key = line[..colon].Trim();
-            var value = line[(colon + 1)..].Trim();
-            // Strip surrounding double quotes if present.
-            if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            {
-                value = value[1..^1];
-            }
-            dict[key] = value;
-        }
-        return dict;
     }
 
     private static void AssertFrontmatterField(

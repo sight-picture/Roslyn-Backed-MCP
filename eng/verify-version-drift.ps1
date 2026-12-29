@@ -1,7 +1,8 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Validates that all seven version-string locations in the repo agree.
+  Validates that all seven version-string locations in the repo agree, and that
+  SECURITY.md's supported-versions Yes row matches that version's major.minor line.
 
 .DESCRIPTION
   Reads the canonical version from Directory.Build.props <Version> and asserts
@@ -9,12 +10,13 @@
   .claude-plugin/mcp.json (the exact dnx package pin),
   (plugins[].version), the top CHANGELOG.md [X.Y.Z] header, and
   .claude-plugin/server.json (both top-level `version` and `packages[0].version`)
-  all carry the same value.
+  all carry the same value. Also asserts SECURITY.md's Supported Versions Yes
+  row is `{major}.{minor}.x` for that canonical version.
 
   Called by verify-release.ps1 as a merge-gate check. Can also be run standalone.
 
   Exit codes:
-    0  All seven files agree.
+    0  All seven files agree and SECURITY.md matches the major.minor line.
     1  At least one file disagrees or is missing.
 #>
 [CmdletBinding()]
@@ -110,6 +112,31 @@ if (-not $pkgEntry) {
     $errors += ".claude-plugin/server.json packages[0].version: expected '$canonical', got '$($pkgEntry.version)'"
 }
 
+# 8. SECURITY.md — Supported Versions Yes row is {major}.{minor}.x
+$securityPath = Join-Path $repoRoot 'SECURITY.md'
+$canonicalParts = @($canonical -split '\.')
+$expectedSupportedLine = if ($canonicalParts.Count -ge 2) {
+    "$($canonicalParts[0]).$($canonicalParts[1]).x"
+} else {
+    $null
+}
+if (-not (Test-Path -LiteralPath $securityPath)) {
+    $errors += "SECURITY.md: file missing"
+} elseif (-not $expectedSupportedLine) {
+    $errors += "SECURITY.md: canonical version '$canonical' is not major.minor.patch"
+} else {
+    $yesRow = Get-Content -LiteralPath $securityPath |
+        Where-Object { $_ -match '^\|\s*(\d+\.\d+\.x)\s*\|\s*Yes\s*\|' } |
+        Select-Object -First 1
+    if ($yesRow -match '^\|\s*(\d+\.\d+\.x)\s*\|\s*Yes\s*\|') {
+        if ($Matches[1] -ne $expectedSupportedLine) {
+            $errors += "SECURITY.md supported row: expected '$expectedSupportedLine', got '$($Matches[1])'"
+        }
+    } else {
+        $errors += "SECURITY.md: no '| X.Y.x | Yes |' supported-versions row found"
+    }
+}
+
 if ($errors.Count -gt 0) {
     Write-Host ''
     Write-Host 'VERSION DRIFT DETECTED:' -ForegroundColor Red
@@ -117,9 +144,9 @@ if ($errors.Count -gt 0) {
         Write-Host "  - $e" -ForegroundColor Red
     }
     Write-Host ''
-    Write-Host "All seven files must carry version '$canonical'. See docs/release-policy.md § Where To Bump The Version String." -ForegroundColor Yellow
+    Write-Host "All seven files must carry version '$canonical', and SECURITY.md must list '$expectedSupportedLine'. See docs/release-policy.md § Where To Bump The Version String." -ForegroundColor Yellow
     exit 1
 }
 
-Write-Host "All 7 version files agree on $canonical" -ForegroundColor Green
+Write-Host "All 7 version files agree on $canonical; SECURITY.md supported line is $expectedSupportedLine" -ForegroundColor Green
 exit 0
