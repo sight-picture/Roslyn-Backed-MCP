@@ -178,6 +178,45 @@ public sealed class WorkspaceLoadFinalizerTests
     }
 
     [TestMethod]
+    public async Task Load_ProjectNamedWithParentheses_KeepsEmbedInteropTypes()
+    {
+        var root = Path.Combine(TestTempRoot.Current, "embed-name-" + Guid.NewGuid().ToString("N"));
+        foreach (var (name, items) in new[]
+        {
+            ("Lib", ""),
+            ("App (old)", "<ProjectReference Include=\"../Lib/Lib.csproj\" EmbedInteropTypes=\"true\" Condition=\"'$(TargetFramework)' == 'net10.0'\" />"),
+        })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+            File.WriteAllText(Path.Combine(directory, name + ".csproj"),
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+                + $"<ItemGroup>{items}</ItemGroup></Project>");
+        }
+        var solutionPath = Path.Combine(root, "App.slnx");
+        File.WriteAllText(solutionPath, """
+            <Solution>
+              <Project Path="Lib/Lib.csproj" />
+              <Project Path="App (old)/App (old).csproj" />
+            </Solution>
+            """);
+
+        var manager = CreateManager(cacheStore: null);
+        try
+        {
+            var loaded = await manager.LoadAsync(solutionPath, Bounded(180));
+
+            var references = manager.GetCurrentSolution(loaded.WorkspaceId).Projects
+                .SelectMany(project => project.ProjectReferences);
+            Assert.IsTrue(references.Single().EmbedInteropTypes);
+        }
+        finally
+        {
+            manager.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void SharedEvaluation_InvalidProjectMidScope_DisposesTheCollection()
     {
         var root = Path.Combine(TestTempRoot.Current, "h6-bad-project-" + Guid.NewGuid().ToString("N"));

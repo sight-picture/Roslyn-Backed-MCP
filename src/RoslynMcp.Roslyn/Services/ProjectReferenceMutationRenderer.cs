@@ -88,13 +88,19 @@ internal static class ProjectReferenceMutationRenderer
                 || (intent.EmbedInteropTypes && InheritsEmbed(node)
                     && MetadataMatches(node, intent with { EmbedInteropTypes = false })))).ToArray();
 
+        // An existing embedding reference with no such item comes from a literal false that a later import overrides.
+        XElement[] ExistingNodes(ReferenceIntent intent) => BoundNodes(intent) is var bound && (bound.Length > 0 || !intent.EmbedInteropTypes)
+            ? bound
+            : references.Where(node => Targets(node, intent.Target)
+                && MetadataMatches(node, intent with { EmbedInteropTypes = false })).ToArray();
+
         // An inherited value is neither compared across compilation contexts nor written into the item.
         void BindReference(XElement node, ReferenceIntent current, ReferenceIntent? intent)
         {
-            if (current.EmbedInteropTypes && InheritsEmbed(node) && intent is not null)
+            if (current.EmbedInteropTypes && !DeclaresEmbed(node) && intent is not null)
             {
                 if (!intent.EmbedInteropTypes)
-                    throw new PublicInvalidOperationException("An EmbedInteropTypes value inherited from an import or item definition cannot be changed in the project item.");
+                    throw new PublicInvalidOperationException("An EmbedInteropTypes value set by an import or item definition cannot be changed in the project item.");
                 intent = intent with { EmbedInteropTypes = false };
             }
             if (referenceIntents.TryGetValue(node, out var previous) && !Equivalent(previous, intent))
@@ -127,7 +133,7 @@ internal static class ProjectReferenceMutationRenderer
                 if (!affectedReferenceTargets.Contains(intent.Target)
                     || !retainedReferences.Any(retained => Equivalent(intent, retained)))
                     continue;
-                foreach (var node in BoundNodes(intent))
+                foreach (var node in ExistingNodes(intent))
                     BindReference(node, intent, intent);
             }
             var retainedPaths = newProject.Documents.Select(item => item.FilePath).OfType<string>()
@@ -147,7 +153,7 @@ internal static class ProjectReferenceMutationRenderer
             foreach (var reference in context.GetRemovedProjectReferences())
             {
                 var removed = Describe(reference, original);
-                var nodes = BoundNodes(removed);
+                var nodes = ExistingNodes(removed);
                 if (nodes.Length == 0)
                     throw new PublicInvalidOperationException("The removed project reference cannot be mapped to a concrete project-file item.");
                 var candidates = added.Where(candidate => FileSystemPath.Comparer.Equals(candidate.Intent.Target, removed.Target)).ToArray();
@@ -284,6 +290,9 @@ internal static class ProjectReferenceMutationRenderer
         ?? string.Empty;
 
     private static bool InheritsEmbed(XElement element) => ReadMetadata(element, "EmbedInteropTypes").Length == 0;
+
+    private static bool DeclaresEmbed(XElement element) =>
+        bool.TryParse(ReadMetadata(element, "EmbedInteropTypes"), out var embed) && embed;
 
     private static bool IsConditional(XElement element) => element.AncestorsAndSelf()
         .Any(ancestor => ancestor.Attribute("Condition") is not null);

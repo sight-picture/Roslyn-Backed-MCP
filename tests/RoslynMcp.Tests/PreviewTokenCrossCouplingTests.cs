@@ -349,10 +349,12 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Imported_Conditional_Embed_Maps_To_Each_Target_Head(bool literalEmbedSibling)
+    [DataRow("imported")]
+    [DataRow("literal-sibling")]
+    [DataRow("overridden-literal")]
+    public async Task Imported_Conditional_Embed_Maps_To_Each_Target_Head(string shape)
     {
+        var literalEmbedSibling = shape == "literal-sibling";
         await using var workspace = CreateIsolatedWorkspaceCopy();
         foreach (var name in new[] { "Contracts", "OtherContracts" })
         {
@@ -381,6 +383,10 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
             sibling.Add(new XElement("EmbedInteropTypes", "true"));
             sibling.SetAttributeValue("Condition", "'$(TargetFramework)' == 'net8.0'");
             items.Add(sibling);
+        }
+        if (shape == "overridden-literal")
+        {
+            contracts.Add(new XElement("EmbedInteropTypes", "false"));
         }
         xml.Root!.Add(items, new XElement("Import", new XAttribute("Project", "Embed.props")));
         xml.Save(projectPath);
@@ -439,7 +445,8 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         Assert.IsTrue(result.Success, result.Error);
         var edge = ContractEdges(XDocument.Load(projectPath)).Single();
         Assert.AreEqual("DesiredAlias", (string?)edge.Element("Aliases"));
-        Assert.IsNull(edge.Element("EmbedInteropTypes"), "An inherited value must not be written into the item.");
+        Assert.AreEqual(shape == "overridden-literal" ? "false" : null, (string?)edge.Element("EmbedInteropTypes"),
+            "A value set by an import must not be written into the item.");
         await workspace.ReloadAsync();
         CollectionAssert.AreEqual(Expected("DesiredAlias"), Actual());
     }

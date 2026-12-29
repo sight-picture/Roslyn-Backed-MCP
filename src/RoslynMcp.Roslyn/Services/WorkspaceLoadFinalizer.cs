@@ -138,7 +138,8 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         try
         {
             var suffix = CrossProjectRefactoringService.TargetFrameworkSuffix(project);
-            var metadata = suffix.Length > 2
+            // Only a multi-targeted head differs from its file name; a file name can itself end in parentheses.
+            var metadata = suffix.Length > 2 && project.Name != Path.GetFileNameWithoutExtension(project.FilePath)
                 ? MsBuildMetadataHelper.EvaluateProjectMetadataForTargetFramework(
                     project.FilePath!, workspace.Properties, suffix[1..^1], evaluation)
                 : MsBuildMetadataHelper.EvaluateProjectMetadata(project.FilePath!, workspace.Properties, evaluation);
