@@ -15,12 +15,12 @@ public static class UndoTools
     /// Reversion restores every file the apply changed to its pre-apply bytes and deletes every
     /// file the apply created (a file snapshot with no original text is deleted, see
     /// <c>UndoService</c>). Confirm with <c>workspace_changes</c> or <c>git status</c> that no
-    /// created file remains. A second call after a successful revert reports "No operation to revert".
+    /// created file remains.
     /// </remarks>
     [McpServerTool(Name = "revert_last_apply", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("undo", "stable", false, true,
         "Revert the most recent Roslyn solution-level apply operation for a workspace."),
-     Description("SINGLE-SLOT LIFO: reverts only the latest apply; earlier ones need revert_apply_by_sequence. Deletes files the apply created. Refuses, restoring nothing, if a file changed since.")]
+     Description("SINGLE-SLOT LIFO: reverts the latest apply only; a second call reports 'No operation to revert'. Earlier: revert_apply_by_sequence. Deletes files the apply created. Refuses if a file changed since.")]
     public static Task<string> RevertLastApply(
         IWorkspaceExecutionGate gate,
         IUndoService undoService,
