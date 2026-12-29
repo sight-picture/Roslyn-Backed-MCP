@@ -206,6 +206,9 @@ is the gated work and `queueWaitMs` the time spent waiting for the global and pe
 `timeout` outcome means the total budget (queue wait included) elapsed; the process record for the same
 call reports `cancelled` because the runner only sees its token fire.
 
+`LogCommandExecuted` (3001) carries only `exitCode`. Use `CommandGateCompleted` with the same
+`correlationId` for the verb, target kind and duration.
+
 ```sh
 jq 'select(.eventName == "CommandGateCompleted" or .eventName == "WorkspaceLoadCompleted") | {event: .eventName, correlationId, fields}' roslyn-mcp-1234.jsonl
 ```

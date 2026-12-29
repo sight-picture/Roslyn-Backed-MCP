@@ -19,7 +19,8 @@ namespace RoslynMcp.Tests;
 /// <summary>
 /// Pins the dependency-boundary records: one process record per command (owned by the runner), one gate
 /// record per gated command (queue wait, timeout/cancel), and one record per <c>workspace_load</c>. Every
-/// record carries only the allowlisted fields and joins the tool record by correlation id.
+/// one of those records carries only the allowlisted fields and joins the tool record by correlation id;
+/// the gated command's <c>LogCommandExecuted</c> record carries only the exit code.
 /// </summary>
 [TestClass]
 public sealed class DependencyBoundaryLoggingTests
@@ -27,6 +28,7 @@ public sealed class DependencyBoundaryLoggingTests
     private const string Sentinel = "SECRET-SENTINEL-private-filter";
     private static readonly string[] ProcessFields = ["targetKind", "verb", "outcome", "exitCode", "durationMs"];
     private static readonly string[] GateFields = ["targetKind", "verb", "outcome", "queueWaitMs", "durationMs", "exitCode"];
+    private static readonly string[] ExecutedFields = ["exitCode"];
     private static readonly string[] LoadFields = ["outcome", "reused", "projectCount", "durationMs"];
 
     private sealed class LogHarness : IDisposable
@@ -50,11 +52,13 @@ public sealed class DependencyBoundaryLoggingTests
 
         public ILoggerFactory Factory { get; }
 
+        public string[] AllLines() => File.Exists(_provider.FilePath) ? File.ReadAllLines(_provider.FilePath) : [];
+
         public List<JsonElement> Records(string eventName)
         {
             var result = new List<JsonElement>();
             // The provider creates its file on the first record; no file means no records.
-            foreach (var line in File.Exists(_provider.FilePath) ? File.ReadAllLines(_provider.FilePath) : [])
+            foreach (var line in AllLines())
             {
                 using var document = JsonDocument.Parse(line);
                 var root = document.RootElement.Clone();
@@ -142,27 +146,33 @@ public sealed class DependencyBoundaryLoggingTests
     }
 
     [TestMethod]
-    public async Task ProcessRecord_CarriesOnlyAllowlistedFields_NoArgumentsFiltersOrPaths()
+    public async Task CommandRecords_CarryOnlyAllowlistedFields_NoArgumentsFiltersOrPaths()
     {
         using var logs = new LogHarness();
+        using var manager = CreateManager(logs);
         var runner = new DotnetCommandRunner(logs.Factory.CreateLogger<DotnetCommandRunner>());
+        using var executor = new GatedCommandExecutor(manager, runner, logs.Factory.CreateLogger<GatedCommandExecutor>());
         var privateRoot = Path.Combine(TestTempRoot.Current, "admission-root-" + Sentinel);
         Directory.CreateDirectory(privateRoot);
 
-        // Shape of the admission-augmented command the runner really sees: caller filter text plus an
-        // appended execution property that names an absolute root.
-        _ = await runner.RunAsync(
-            privateRoot, Path.Combine(privateRoot, "Private.slnx"),
+        _ = await executor.ExecuteAsync(
+            "ws-private", Path.Combine(privateRoot, "Private.slnx"),
             ["nosuchverb", "--filter", Sentinel, $"-p:ExecutionRoot={privateRoot}"],
-            null, "dotnet", CancellationToken.None);
+            TimeSpan.FromMinutes(1), CancellationToken.None);
 
         var record = logs.Records("CommandProcessCompleted").Single();
         CollectionAssert.AreEquivalent(ProcessFields, record.GetProperty("fields").EnumerateObject().Select(static p => p.Name).ToArray());
-        var line = record.GetRawText();
-        Assert.IsFalse(line.Contains(Sentinel, StringComparison.Ordinal), line);
-        Assert.IsFalse(line.Contains("ExecutionRoot", StringComparison.Ordinal), line);
-        Assert.IsFalse(line.Contains("admission-root-", StringComparison.Ordinal), line);
         Assert.AreEqual("solution", record.GetProperty("fields").GetProperty("targetKind").GetString());
+        foreach (var line in logs.AllLines())
+        {
+            Assert.IsFalse(line.Contains(Sentinel, StringComparison.Ordinal), line);
+            Assert.IsFalse(line.Contains("ExecutionRoot", StringComparison.Ordinal), line);
+            Assert.IsFalse(line.Contains("admission-root-", StringComparison.Ordinal), line);
+        }
+
+        var executed = logs.Records("LogCommandExecuted").Single();
+        Assert.AreEqual(3001, executed.GetProperty("eventId").GetInt32());
+        CollectionAssert.AreEquivalent(ExecutedFields, executed.GetProperty("fields").EnumerateObject().Select(static p => p.Name).ToArray());
     }
 
     [TestMethod]

@@ -53,3 +53,4 @@ Numbering runs 0001 to 0055 with 47 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0053](0053-out-of-root-inputs-skipped-with-warning.md) | A read input outside the configured roots is skipped with a warning in an existing field; generated write destinations are refused | Accepted 2026-12-15 |
 | [0054](0054-modelcontextprotocol-2-5-servicing.md) | ModelContextProtocol 2.4.1 to 2.5.0 servicing, 11.x dependency floors, malformed-input error code, ADR 0007 pair amendment | Accepted 2026-12-23 |
 | [0055](0055-central-package-reads-follow-configured-roots.md) | Central package reads and consumer searches follow the configured roots; a refused central version removal says why | Accepted 2026-12-25 |
+| [0056](0056-executed-command-log-payload.md) | The `LogCommandExecuted` (3001) log record carries only the exit code, not the argument list or target path | Accepted 2026-12-28 |
