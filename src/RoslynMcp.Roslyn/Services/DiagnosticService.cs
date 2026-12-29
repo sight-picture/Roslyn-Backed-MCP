@@ -17,6 +17,7 @@ public sealed class DiagnosticService : IDiagnosticService
     private readonly DiagnosticQueryService _queryService;
     private readonly DiagnosticDocumentLookup _documentLookup;
     private readonly SupportedFixEnumerationService _supportedFixEnumeration;
+    private readonly IUnexpectedExceptionReporter? _exceptionReporter;
 
     public DiagnosticService(
         IWorkspaceManager workspace,
@@ -26,6 +27,7 @@ public sealed class DiagnosticService : IDiagnosticService
         IUnexpectedExceptionReporter? exceptionReporter = null)
     {
         _workspace = workspace;
+        _exceptionReporter = exceptionReporter;
         var effectiveLogger = logger ?? NullLogger<DiagnosticService>.Instance;
         _queryService = new DiagnosticQueryService(workspace, compilationCache, exceptionReporter);
         _documentLookup = new DiagnosticDocumentLookup(compilationCache);
@@ -76,14 +78,11 @@ public sealed class DiagnosticService : IDiagnosticService
             version,
             out var cachedDiagnostics);
 
+        var target = new DiagnosticLookupTarget(diagnosticId, filePath, line, column);
         var lookup = await _documentLookup.FindAsync(
             workspaceId,
             solution,
-            new DiagnosticLookupTarget(
-                diagnosticId,
-                filePath,
-                line,
-                column),
+            target,
             cachedDiagnostics,
             ct).ConfigureAwait(false);
         if (lookup.FullScanDiagnostics is not null)
@@ -94,10 +93,15 @@ public sealed class DiagnosticService : IDiagnosticService
                 lookup.FullScanDiagnostics);
         }
 
-        return lookup.Diagnostic is null
+        var match = lookup.Diagnostic is null
+            ? null
+            : await _documentLookup
+                .ApplySuppressorsAsync(workspaceId, solution, target, lookup.Diagnostic, _exceptionReporter, ct)
+                .ConfigureAwait(false);
+        return match is null
             ? null
             : await BuildDetailsDtoAsync(
-                lookup.Diagnostic,
+                match,
                 solution,
                 filePath,
                 ct).ConfigureAwait(false);

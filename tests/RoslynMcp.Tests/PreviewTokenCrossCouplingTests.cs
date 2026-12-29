@@ -313,14 +313,14 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         await using var workspace = await CreateReferenceWorkspaceAsync(true, originalAliases);
         var original = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
         var desiredAliases = shape == "alias-order-desired" ? "Alpha,Beta" : "DesiredAlias";
-        var desired = Reference(original, "Contracts", desiredAliases, false);
+        var desired = Reference(original, "Contracts", desiredAliases, shape == "alias-order-desired");
         var token = StoreReferencePreview(workspace, ChangeReference(original, "Contracts", desired));
         var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
         var xml = XDocument.Load(projectPath);
         var edge = xml.Descendants("ProjectReference").Single(element =>
             ((string?)element.Attribute("Include"))?.Replace('\\', '/').EndsWith("/Contracts.csproj", StringComparison.Ordinal) == true);
         edge.SetElementValue("Aliases", shape == "implicit-global" ? "global" : "Beta,Alpha");
-        edge.SetElementValue("EmbedInteropTypes", "false");
+        edge.SetElementValue("EmbedInteropTypes", shape == "alias-order-desired" ? "true" : "false");
         xml.Save(projectPath);
         await workspace.ReloadAsync();
         var current = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
@@ -346,6 +346,109 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         }
         await AssertReferenceStateAsync(workspace, "Contracts", desired);
         await AssertReferenceStateAsync(workspace, "OtherContracts", Reference(original, "OtherContracts", "OriginalOther", false));
+    }
+
+    [TestMethod]
+    [DataRow("imported")]
+    [DataRow("literal-sibling")]
+    [DataRow("overridden-literal")]
+    public async Task Imported_Conditional_Embed_Maps_To_Each_Target_Head(string shape)
+    {
+        var literalEmbedSibling = shape == "literal-sibling";
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        foreach (var name in new[] { "Contracts", "OtherContracts" })
+        {
+            AddProjectToCopiedSolution(workspace.RootPath, name, "net10.0");
+        }
+        foreach (var name in new[] { "SampleLib", "Contracts", "OtherContracts" })
+        {
+            var path = workspace.GetPath(name, name + ".csproj");
+            var project = XDocument.Load(path);
+            // The copied Directory.Build.props sets TargetFramework, which would win over TargetFrameworks.
+            project.Descendants("TargetFramework").Remove();
+            project.Root!.Element("PropertyGroup")!.Add(
+                new XElement("TargetFramework"), new XElement("TargetFrameworks", "net8.0;net10.0"));
+            project.Save(path);
+        }
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var xml = XDocument.Load(projectPath);
+        var contracts = new XElement("ProjectReference", new XAttribute("Include", "../Contracts/Contracts.csproj"));
+        var items = new XElement("ItemGroup", contracts,
+            new XElement("ProjectReference", new XAttribute("Include", "../OtherContracts/OtherContracts.csproj")));
+        if (literalEmbedSibling)
+        {
+            // net8.0 gets its own item with a literal value; the net10.0 item inherits from the import.
+            contracts.SetAttributeValue("Condition", "'$(TargetFramework)' == 'net10.0'");
+            var sibling = new XElement(contracts);
+            sibling.Add(new XElement("EmbedInteropTypes", "true"));
+            sibling.SetAttributeValue("Condition", "'$(TargetFramework)' == 'net8.0'");
+            items.Add(sibling);
+        }
+        if (shape == "overridden-literal")
+        {
+            contracts.Add(new XElement("EmbedInteropTypes", "false"));
+        }
+        xml.Root!.Add(items, new XElement("Import", new XAttribute("Project", "Embed.props")));
+        xml.Save(projectPath);
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "Embed.props"), """
+            <Project>
+              <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+                <ProjectReference Update="../Contracts/Contracts.csproj" EmbedInteropTypes="true" />
+              </ItemGroup>
+            </Project>
+            """);
+        await RestoreWorkspaceAsync(workspace);
+        await workspace.LoadAsync(CancellationToken.None);
+        string[] Expected(string alias) =>
+        [
+            $"SampleLib(net10.0)>Contracts(net10.0)|{alias}|True",
+            "SampleLib(net10.0)>OtherContracts(net10.0)||False",
+            $"SampleLib(net8.0)>Contracts(net8.0)|{alias}|{literalEmbedSibling}",
+            "SampleLib(net8.0)>OtherContracts(net8.0)||False",
+        ];
+        string[] Actual()
+        {
+            var solution = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+            return solution.Projects.Where(project => project.Name.StartsWith("SampleLib(", StringComparison.Ordinal))
+                .SelectMany(project => project.ProjectReferences.Select(reference =>
+                    $"{project.Name}>{solution.GetProject(reference.ProjectId)!.Name}|{string.Join(',', reference.Aliases)}|{reference.EmbedInteropTypes}"))
+                .Order(StringComparer.Ordinal).ToArray();
+        }
+        CollectionAssert.AreEqual(Expected(""), Actual());
+
+        var modified = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        foreach (var head in modified.Projects.Where(project => project.Name.StartsWith("SampleLib(", StringComparison.Ordinal)).ToArray())
+        {
+            modified = modified.WithProjectReferences(head.Id, head.ProjectReferences.Select(reference =>
+                modified.GetProject(reference.ProjectId)!.Name.StartsWith("Contracts(", StringComparison.Ordinal)
+                    ? new ProjectReference(reference.ProjectId, ["DesiredAlias"], reference.EmbedInteropTypes)
+                    : reference));
+        }
+        static XElement[] ContractEdges(XDocument document) => document.Descendants("ProjectReference")
+            .Where(element => ((string?)element.Attribute("Include"))!.EndsWith("/Contracts.csproj", StringComparison.Ordinal))
+            .ToArray();
+        if (literalEmbedSibling)
+        {
+            // MSBuildWorkspace cannot write per-framework sibling items itself, so this row stops at the rendered file.
+            var mutation = (await RoslynMcp.Roslyn.Services.ProjectReferenceMutationRenderer.PlanAsync(
+                WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), modified, CancellationToken.None)).Single();
+            var rendered = ContractEdges(XDocument.Load(new MemoryStream(mutation.Modified)));
+            CollectionAssert.AreEqual(new[] { "DesiredAlias", "DesiredAlias" },
+                rendered.Select(element => (string?)element.Element("Aliases")).ToArray());
+            CollectionAssert.AreEqual(new[] { "true" },
+                rendered.Elements("EmbedInteropTypes").Select(element => element.Value).ToArray());
+            return;
+        }
+        var result = await RefactoringService.ApplyRefactoringAsync(
+            StoreReferencePreview(workspace, modified), "test_apply", CancellationToken.None);
+
+        Assert.IsTrue(result.Success, result.Error);
+        var edge = ContractEdges(XDocument.Load(projectPath)).Single();
+        Assert.AreEqual("DesiredAlias", (string?)edge.Element("Aliases"));
+        Assert.AreEqual(shape == "overridden-literal" ? "false" : null, (string?)edge.Element("EmbedInteropTypes"),
+            "A value set by an import must not be written into the item.");
+        await workspace.ReloadAsync();
+        CollectionAssert.AreEqual(Expected("DesiredAlias"), Actual());
     }
 
     [TestMethod]

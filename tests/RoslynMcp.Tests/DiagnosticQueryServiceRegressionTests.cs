@@ -783,6 +783,109 @@ public sealed class DiagnosticQueryServiceRegressionTests
         return workspace.CurrentSolution.GetProject(project.Id)!;
     }
 
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task CompileCheck_HonorsRegisteredDiagnosticSuppressorsAsync(
+        bool emitValidation,
+        bool unreadableSiblingReference)
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = CreateSuppressedFieldProject(workspace);
+        if (unreadableSiblingReference)
+        {
+            project = project.AddAnalyzerReference(
+                new AlwaysThrowingAnalyzerReference(new InvalidOperationException(ProbeFailureSecret)));
+        }
+
+        var manager = new VersionedWorkspaceManager("suppressor-compile", project.Solution, 1);
+        var service = new CompileCheckService(manager, NullLogger<CompileCheckService>.Instance);
+
+        var result = await service.CheckAsync(manager.WorkspaceId,
+            new CompileCheckOptions(EmitValidation: emitValidation), CancellationToken.None);
+
+        Assert.AreEqual("CS0168", result.Diagnostics.Single().Id);
+        Assert.AreEqual(1, result.ErrorCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DiagnosticSurfaces_HonorRegisteredSuppressorsPerProjectAsync(bool linkedUnsuppressedProject)
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = CreateSuppressedFieldProject(workspace);
+        var solution = project.Solution;
+        var path = project.Documents.Single().FilePath!;
+        if (linkedUnsuppressedProject)
+        {
+            var siblingId = ProjectId.CreateNewId();
+            solution = solution
+                .AddProject(ProjectInfo.Create(siblingId, VersionStamp.Create(), "Sibling", "Sibling",
+                    LanguageNames.CSharp, compilationOptions: project.CompilationOptions,
+                    metadataReferences: project.MetadataReferences))
+                .AddDocument(DocumentId.CreateNewId(siblingId), "Probe.cs",
+                    SourceText.From(SuppressedFieldSource), filePath: path);
+        }
+
+        var manager = new VersionedWorkspaceManager("suppressor-details", solution, 1);
+        using var cache = new CompilationCache(manager);
+        var service = new DiagnosticService(manager, cache,
+            new CodeFixProviderRegistry(NullLogger<CodeFixProviderRegistry>.Instance));
+        var column = SuppressedFieldSource.IndexOf("unused", StringComparison.Ordinal) + 1;
+
+        // Details before and after the listing: the second lookup reads the cached full scan.
+        var cold = await service.GetDiagnosticDetailsAsync(manager.WorkspaceId, "CS0169", path, 1, column,
+            CancellationToken.None);
+        var listed = await service.GetDiagnosticsAsync(manager.WorkspaceId, null, null, null, null,
+            CancellationToken.None);
+        var cached = await service.GetDiagnosticDetailsAsync(manager.WorkspaceId, "CS0169", path, 1, column,
+            CancellationToken.None);
+
+        Assert.AreEqual(linkedUnsuppressedProject ? 1 : 0,
+            listed.CompilerDiagnostics.Count(item => item.Id == "CS0169"));
+        Assert.AreEqual(linkedUnsuppressedProject, cold is not null);
+        Assert.AreEqual(linkedUnsuppressedProject, cached is not null);
+
+        // code_fix_preview shares the raw lookup and must keep returning a preview, not a not-found refusal.
+        var refactoring = new RefactoringService(manager, new PreviewStore(), cache,
+            NullLogger<RefactoringService>.Instance);
+        var preview = await refactoring.PreviewCodeFixAsync(manager.WorkspaceId, "CS0169", path, 1, column,
+            null, CancellationToken.None);
+        Assert.IsNotNull(preview.GuidanceMessage);
+    }
+
+    private const string SuppressedFieldSource =
+        "internal sealed class Probe { private int unused; void M() { int local; } }";
+
+    private static Project CreateSuppressedFieldProject(AdhocWorkspace workspace)
+    {
+        var project = CreateDiagnosticProjectWithReference(workspace,
+            new InMemoryAnalyzerReference(new UnusedFieldSuppressor()),
+            escalateWarningToError: false, ConfigurableDiagnosticId);
+        return project
+            .WithCompilationOptions(project.CompilationOptions!.WithGeneralDiagnosticOption(ReportDiagnostic.Error))
+            .Documents.Single().WithText(SourceText.From(SuppressedFieldSource)).Project;
+    }
+
+    [DiagnosticAnalyzer(LanguageNames.CSharp)]
+    private sealed class UnusedFieldSuppressor : DiagnosticSuppressor
+    {
+        private static readonly SuppressionDescriptor Rule =
+            new("RMCPSPR001", "CS0169", "Field is set by reflection");
+
+        public override ImmutableArray<SuppressionDescriptor> SupportedSuppressions => [Rule];
+
+        public override void ReportSuppressions(SuppressionAnalysisContext context)
+        {
+            foreach (var diagnostic in context.ReportedDiagnostics)
+            {
+                context.ReportSuppression(Suppression.Create(Rule, diagnostic));
+            }
+        }
+    }
+
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     internal sealed class FixAllSentinelAnalyzer(bool requiresAdditionalFile, string variableName) : DiagnosticAnalyzer
     {
