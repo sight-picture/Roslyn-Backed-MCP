@@ -11,68 +11,116 @@ namespace RoslynMcp.Tests;
 public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
 {
 
-    /// <summary>
-    /// change-signature-primary-constructor-parameters: primary-constructor parameters live on the
-    /// type declaration's parameter list, which the rewriters never visit. Pre-fix every op on a
-    /// primary-constructor target threw the misleading "produced no changes" error; the service now
-    /// refuses up-front with a specific, host-visible message. Covers rename and reorder on a positional
-    /// record and a class primary constructor.
-    /// </summary>
     [TestMethod]
-    [DataRow("record", "rename")]
-    [DataRow("record", "reorder")]
     [DataRow("class", "rename")]
+    [DataRow("struct", "rename")]
+    [DataRow("record", "rename")]
     [DataRow("class", "reorder")]
-    public async Task ChangeSignaturePreview_PrimaryConstructor_RefusesWithSpecificMessage(
-        string typeKind, string op)
+    [DataRow("struct", "reorder")]
+    [DataRow("record", "reorder")]
+    public async Task ChangeSignaturePreview_PrimaryConstructor_RenameAndReorder_RewritesBoundSites(string kind, string op)
+    {
+        var declaration = $"public {kind} Target(int first, int second) {{ public int Value => first * 10 + second; }}";
+        var source = "namespace SampleLib;\n" + declaration + "\n"
+            + "public static class SignatureProof { public static string Run() { Target a = new(1, 2); "
+            + "var b = new Target(second: 4, first: 3); return $\"{a.Value},{b.Value}\"; } }";
+        var request = op == "rename"
+            ? new ChangeSignatureRequest("rename", Name: "first", NewName: "renamed")
+            : new ChangeSignatureRequest("reorder", NewOrder: "second,first");
+
+        var rewritten = await AssertSignatureProofAsync(source, request, 2,
+            declaration.IndexOf("Target", StringComparison.Ordinal) + 1, expected: null, expectedCalls: null);
+
+        var expected = op == "rename"
+            ? new[] { "Target(int renamed, int second)", "renamed * 10 + second", "new(1, 2)", "new Target(second: 4, renamed: 3)" }
+            : ["Target(int second, int first)", "new(first: 1, second: 2)", "new Target(second: 4, first: 3)"];
+        foreach (var fragment in expected)
+            StringAssert.Contains(rewritten, fragment);
+    }
+
+    [TestMethod]
+    [DataRow("public record Target(int first);", "rename", "property 'first' is renamed to 'renamed'")]
+    [DataRow("public record Target(int first) { public int renamed => 9; public int first { get; } = first; }", "rename",
+        "declared member 'first' remains")]
+    [DataRow("public record Target(int first) { public int first { get; } = first; }", "rename", "property 'renamed' is added")]
+    [DataRow("public record Target(int first, int second);", "reorder", "Deconstruct signature change")]
+    public async Task ChangeSignaturePreview_PositionalRecord_RenameAndReorder_ReportPublicShape(
+        string declaration, string op, string expectedWarning)
     {
         await using var workspace = CreateSingleProjectWorkspace();
-
-        var fixturePath = workspace.GetPath("SampleLib", "ChangeSignaturePrimaryCtorFixture.cs");
-        var content = string.Join("\n", new[]
-        {
-            "namespace SampleLib;",
-            "",
-            $"public {typeKind} PrimaryCtorFixture(int first, string second)",
-            typeKind == "record" ? ";" : "{",
-            typeKind == "record" ? "" : "}",
-            "",
-        });
-        await File.WriteAllTextAsync(fixturePath, content);
-
+        var path = workspace.GetPath("SampleLib", "RecordShape.cs");
+        await File.WriteAllTextAsync(path, "namespace SampleLib;\n" + declaration + "\n");
         await workspace.LoadAsync(CancellationToken.None);
+        var request = op == "rename"
+            ? new ChangeSignatureRequest("rename", Name: "first", NewName: "renamed")
+            : new ChangeSignatureRequest("reorder", NewOrder: "second,first");
 
-        // Line 3: `public <kind> PrimaryCtorFixture(int first, string second)`.
-        var declaration = content.Split('\n')[2];
-        var column = declaration.IndexOf("PrimaryCtorFixture", StringComparison.Ordinal) + 1;
-        var locator = SymbolLocator.BySource(fixturePath, line: 3, column: column);
-        var request = new ChangeSignatureRequest(
-            Op: op,
-            Name: op == "rename" ? "first" : null,
-            NewName: op == "rename" ? "renamed" : null,
-            DefaultValue: null,
-            NewOrder: op == "reorder" ? "second, first" : null);
+        var preview = await ChangeSignature.PreviewChangeSignatureAsync(workspace.WorkspaceId,
+            SymbolLocator.BySource(path, 2, declaration.IndexOf("Target", StringComparison.Ordinal) + 1),
+            request, CancellationToken.None);
 
-        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(async () =>
-            await ChangeSignature.PreviewChangeSignatureAsync(
-                workspace.WorkspaceId, locator, request, CancellationToken.None));
+        StringAssert.Contains(string.Join("\n", preview.Warnings ?? []), expectedWarning);
+    }
 
-        StringAssert.Contains(ex.Message, "primary-constructor parameters",
-            $"refusal must name the unsupported shape; got: {ex.Message}");
-        StringAssert.Contains(ex.Message, "PrimaryCtorFixture",
-            $"refusal must name the type; got: {ex.Message}");
-        Assert.AreEqual(typeKind == "record", ex.Message.Contains("synthesized public properties", StringComparison.Ordinal),
-            $"only records carry the synthesized-property note; got: {ex.Message}");
-        Assert.IsFalse(ex.Message.Contains("produced no changes", StringComparison.OrdinalIgnoreCase),
-            $"refusal must replace the misleading 'produced no changes' error; got: {ex.Message}");
+    [TestMethod]
+    [DataRow("public class Target(int a) { private int z = 100; public int V => a + z; }", "",
+        "Target(", "change what existing code binds to")]
+    [DataRow("public record Target(int a) { public int z => 9; }", "_ = new Target(1).a;",
+        "Target(", "change what existing code binds to")]
+    [DataRow("public record Target(int a) { public int z => 9; }", "",
+        "Target(", "remove the record's positional property 'a'")]
+    [DataRow("public record Target(int a);", "dynamic d = new Target(1); _ = d.a;",
+        "Target(", "dynamic access to 'a'")]
+    [DataRow("public record Target(int a);\npublic record Derived(int z) : Target(1);", "",
+        "Target(", "derived record's positional property 'Derived.z'")]
+    [DataRow("public class Target(int a, int z) { public int V => a + z; }", "",
+        "Target(", "compiler diagnostic CS0100")]
+    [DataRow("public static class Target { public static int Add(int a, int z) => a + z; }", "",
+        "Add(", "compiler diagnostic CS0100")]
+    public async Task ChangeSignaturePreview_RenameThatChangesMeaning_IsRefused(
+        string declaration, string use, string target, string expectedMessage)
+    {
+        var source = "namespace SampleLib;\n" + declaration + "\n"
+            + "public static class SignatureProof { public static string Run() { " + use + " return \"\"; } }";
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => AssertSignatureProofAsync(
+            source, new ChangeSignatureRequest("rename", Name: "a", NewName: "z"), 2,
+            declaration.IndexOf(target, StringComparison.Ordinal) + 1, expected: null, expectedCalls: null));
+
+        StringAssert.Contains(error.Message, expectedMessage);
+    }
+
+    // The rename engine resolves this shape itself, so the candidate is written by hand.
+    [TestMethod]
+    public async Task RenameVerification_ReferenceLostAndAnotherGained_IsRefused()
+    {
+        const string Original = "namespace SampleLib;\npublic class Target(int a) { private static int z = 5; "
+            + "private int first = z; public int V => a; }\n";
+        await using var workspace = CreateSingleProjectWorkspace();
+        var path = workspace.GetPath("SampleLib", "SwappedReference.cs");
+        await File.WriteAllTextAsync(path, Original);
+        await workspace.LoadAsync(CancellationToken.None);
+        var solution = Services.WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var document = solution.Projects.SelectMany(p => p.Documents).Single(d => d.FilePath == path);
+        var model = (await document.GetSemanticModelAsync())!;
+        var parameter = (await document.GetSyntaxRootAsync())!.DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ParameterSyntax>().Single();
+        var candidate = solution.WithDocumentText(document.Id, Microsoft.CodeAnalysis.Text.SourceText.From(
+            Original.Replace("int a)", "int z)", StringComparison.Ordinal)
+                .Replace("=> a;", "=> Target.z;", StringComparison.Ordinal)));
+
+        var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            ChangeSignatureRenameVerification.VerifyAsync(solution, candidate,
+                Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetDeclaredSymbol(model, parameter)!, "z", CancellationToken.None));
+
+        StringAssert.Contains(error.Message, "change what existing code binds to");
     }
 
     /// <summary>
-    /// A class whose constructor is an ordinary declaration (no primary constructor) must still
-    /// reach the normal pipeline: the primary-constructor refusal is scoped to parameter-list ctors.
+    /// An ordinary constructor declaration (no primary constructor) goes through the same pipeline.
     /// </summary>
     [TestMethod]
-    public async Task ChangeSignaturePreview_OrdinaryConstructor_IsNotRefusedAsPrimary()
+    public async Task ChangeSignaturePreview_OrdinaryConstructor_RewritesCallsite()
     {
         await using var workspace = CreateSingleProjectWorkspace();
 
@@ -128,6 +176,7 @@ public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
     [DataRow(false, "reorder", "int a, int b, int c = 0", "[M(1, 2)]", "[M(a: 1, b: 2, c: (int)(0))]")]
     [DataRow(false, "reorder", "int a, int b, int c = 0", "[M(1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
     [DataRow(false, "remove", "int x = 0, int a = 0, int b = 0, int c = 0", "[M(9, 1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
+    [DataRow(true, "reorder", "int a, int b, int c = 0", "[M(1, 2)]", "[M(a: 1, b: 2, c: (int)(0))]")]
     [DataRow(true, "remove", "int x = 0, int a = 0, int b = 0, int c = 0", "[M(9, 1, 2, P = 3)]", "[M(a: 1, b: 2, c: (int)(0), P = 3)]")]
     public async Task ChangeSignaturePreview_AttributeApplication_IsRewritten(
         bool primary, string op, string parameters, string use, string expectedUse)

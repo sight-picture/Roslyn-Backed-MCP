@@ -3,8 +3,8 @@ using RoslynMcp.Core.Models;
 namespace RoslynMcp.Core.Services;
 
 /// <summary>
-/// Preview method parameter add/remove/rename/reorder, and add/remove class, struct or record primary-constructor parameters, with bound callsites updated atomically. Primary-constructor rename/reorder remain unsupported.
-/// Record add/remove is refused when the edit would break or redirect a use of a member the record synthesizes.
+/// Preview parameter add/remove/rename/reorder on methods, constructors and class, struct or record primary constructors, with bound callsites updated atomically.
+/// A record edit is refused when it would break or redirect a use of a member the record synthesizes; a rename is also refused when it would change what existing code binds to.
 /// Struct last-parameter removal uses an explicit marker constructor; adding to an explicit zero constructor retains it as the initialization owner.
 /// </summary>
 public interface IChangeSignatureService

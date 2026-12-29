@@ -106,13 +106,4 @@ public sealed class ChangeSignatureRefusalPublicationTests : ChangeSignatureTest
         Assert.IsFalse(error.PublicMessage.Contains(Sentinel, StringComparison.Ordinal), error.PublicMessage);
         Assert.IsFalse(error.PublicMessage.Contains(path, StringComparison.Ordinal), error.PublicMessage);
     }
-
-    [TestMethod]
-    public void PrimaryConstructorRefusal_IsPublicInvalidOperationException_ByDeclaredReturnType()
-    {
-        var method = typeof(ChangeSignatureService).GetMethod(
-            "PrimaryConstructorRefusal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        Assert.IsNotNull(method);
-        Assert.AreEqual(typeof(PublicInvalidOperationException), method.ReturnType);
-    }
 }
