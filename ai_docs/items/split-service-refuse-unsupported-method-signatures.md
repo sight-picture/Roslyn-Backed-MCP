@@ -1,6 +1,6 @@
 # split-service-refuse-unsupported-method-signatures — Refuse split_service_with_di_preview for method shapes the stub cannot forward
 
-**row:** `split-service-refuse-unsupported-method-signatures` · **pri:** `Medium` · **size:** `M` · **deps:** `split-service-refuse-cross-partition-references`
+**row:** `split-service-refuse-unsupported-method-signatures` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
@@ -20,3 +20,7 @@
 ## Context
 
 - Split child of `split-service-with-di-refuse-unsupported-method-shapes` (plan 20261001T034545Z; one regression shape each). Siblings share `SymbolRefactorService.cs` and `tests/RoslynMcp.Tests/CompositeSplitServiceDiPreviewTests.cs`, so they are chained by `deps`. Each ships independently: a refusal or a correct forward, never a half-supported shape.
+
+## Notes
+
+2026-12-29, after PR 2500/2501 (ownership split): re-derive before planning. The facade keeps its constructor and creates its partitions; coupled groups are refused; a compile and binding gate refuses shapes whose output would not compile. Anchors and the deferred-composition notes above predate this. Remaining here: specific reasons or correct forwarding for the refused shapes (signatures, ref/out/in), namespace-scoped using preservation including the class-split route, and record/this/struct-copy support (identity).
