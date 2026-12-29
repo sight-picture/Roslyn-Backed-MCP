@@ -15,29 +15,17 @@ public interface ISymbolRefactorService
         CancellationToken ct);
 
     /// <summary>
-    /// Composite preset (<c>composite-split-service-di-registration</c>): splits a service type
-    /// into N partition implementations plus a forwarding facade and emits DI-registration
-    /// deltas against the host registration file in one composite preview token.
+    /// Splits a service type into N partition classes plus a forwarding facade in one composite
+    /// preview token. The facade keeps the source constructor's signature and creates the partitions
+    /// itself, so existing callers and DI registrations are unchanged.
     /// </summary>
     /// <param name="workspaceId">The workspace session identifier returned by workspace_load.</param>
     /// <param name="sourceFilePath">Absolute path to the source file containing the type to split.</param>
     /// <param name="sourceType">Name of the concrete type to split (e.g., <c>Foo</c>).</param>
     /// <param name="partitions">
     /// Partition specs: each <see cref="SplitServicePartition"/> lists the new type name and the
-    /// member names from <paramref name="sourceType"/> that should move into that partition.
-    /// Members not listed in any partition remain on the forwarding facade as thin pass-through
-    /// members (currently this means all facade members forward to a partition — members must
-    /// be covered by exactly one partition).
-    /// </param>
-    /// <param name="hostRegistrationFile">
-    /// Absolute path to the file containing the existing <c>services.Add*</c> registration for
-    /// <paramref name="sourceType"/>. The source file is always processed too; when null, every
-    /// workspace document is. Partition registrations are inserted before each matched statement,
-    /// which stays unchanged. A detected registration that is not rewritten, or none at all, yields a
-    /// warning rather than a failure — the preview still includes the partition file creations and
-    /// facade rewrite. <c>TryAdd*</c> calls are warned only in the generic form on a receiver named
-    /// <c>services</c>; the <c>typeof</c> form and other receivers are not detected. A file other than the
-    /// source that is neither valid UTF-8 nor marked by a byte-order mark is warned about, not rewritten.
+    /// methods of <paramref name="sourceType"/> that move into it. Members not listed in any
+    /// partition stay on the facade.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     Task<RefactoringPreviewDto> PreviewSplitServiceWithDiAsync(
@@ -45,7 +33,6 @@ public interface ISymbolRefactorService
         string sourceFilePath,
         string sourceType,
         IReadOnlyList<SplitServicePartition> partitions,
-        string? hostRegistrationFile,
         CancellationToken ct);
 
     /// <summary>
@@ -108,13 +95,9 @@ public sealed record SymbolRefactorOperation(
 /// <summary>
 /// Describes a single partition for <see cref="ISymbolRefactorService.PreviewSplitServiceWithDiAsync"/>.
 /// </summary>
-/// <param name="TypeName">
-/// The name of the new type (implementation class) that will host the listed members. The
-/// preset derives the partition's interface name as <c>I</c> + <paramref name="TypeName"/>.
-/// </param>
+/// <param name="TypeName">The name of the new class that receives the listed methods.</param>
 /// <param name="MemberNames">
-/// The member names (methods / properties) from the source type that should move into this
-/// partition. Each listed member must exist on the source type.
+/// Names of the source type's methods that move into this partition; each must exist on the source type.
 /// </param>
 public sealed record SplitServicePartition(
     string TypeName,

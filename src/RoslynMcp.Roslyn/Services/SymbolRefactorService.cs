@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -31,7 +29,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
     private readonly IWorkspaceManager _workspace;
     private readonly ICompositePreviewStore _compositePreviewStore;
-    private readonly IDiRegistrationService _diRegistrationService;
     private readonly SanctionedPathValidator _validatePath;
 
     // symbol-refactor-preview-auto-applies-without-explicit-apply-call: in-memory
@@ -46,13 +43,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         EditService editService,
         RestructureService restructureService,
         ICompositePreviewStore compositePreviewStore,
-        IDiRegistrationService diRegistrationService,
         SanctionedPathValidator validatePath)
     {
         _validatePath = validatePath;
         _workspace = workspace;
         _compositePreviewStore = compositePreviewStore;
-        _diRegistrationService = diRegistrationService;
         _refactoringServiceConcrete = refactoringService;
         _editServiceConcrete = editService;
         _restructureServiceConcrete = restructureService;
@@ -187,37 +182,27 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     /// <summary>
-    /// <c>composite-split-service-di-registration</c>: splits <paramref name="sourceType"/>
-    /// into N partition implementations plus a forwarding facade and emits DI-registration
-    /// deltas for the host's <c>Add*</c> lines in one composite preview. Lifetime
-    /// (<c>Transient</c>/<c>Scoped</c>/<c>Singleton</c>) is inferred from the existing
-    /// registration; when the registration is missing the preview still emits the partition
-    /// and facade mutations and attaches a warning rather than failing.
+    /// Splits <paramref name="sourceType"/> into partition classes and rewrites it into a forwarding
+    /// facade that keeps its constructor signature and creates the partitions itself, in one
+    /// composite preview. DI registrations are not touched.
     /// </summary>
     public async Task<RefactoringPreviewDto> PreviewSplitServiceWithDiAsync(
         string workspaceId,
         string sourceFilePath,
         string sourceType,
         IReadOnlyList<SplitServicePartition> partitions,
-        string? hostRegistrationFile,
         CancellationToken ct)
     {
         ValidateSplitServiceArgs(sourceFilePath, sourceType, partitions);
 
         var context = await ResolveSplitServiceContextAsync(workspaceId, sourceFilePath, sourceType, partitions, ct).ConfigureAwait(false);
 
-        var warnings = new List<string>();
         var edits = new List<CompositeSolutionMutationPlanner.FileEdit>();
 
         await EmitPartitionFilesAsync(workspaceId, context, partitions, edits, ct).ConfigureAwait(false);
-        var sourceOriginalContent = await EmitFacadeFileAsync(
-            context, sourceFilePath, sourceType, partitions, edits, ct).ConfigureAwait(false);
-        var hasRegistrationRewrite = await EmitDiRegistrationDeltaAsync(
-            workspaceId, context, sourceFilePath, sourceOriginalContent, sourceType, hostRegistrationFile, partitions,
-            edits, warnings, ct).ConfigureAwait(false);
+        await EmitFacadeFileAsync(context, sourceFilePath, sourceType, partitions, edits, ct).ConfigureAwait(false);
 
-        var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade"
-            + (hasRegistrationRewrite ? " and DI-registration rewrite" : "");
+        var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade";
         // Refuses, before a token exists, a diff that cannot show every write.
         var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
         var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description,
@@ -227,7 +212,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             PreviewToken: token,
             Description: description,
             Changes: changes,
-            Warnings: warnings.Count == 0 ? null : warnings);
+            Warnings: null);
     }
 
     private static void ValidateSplitServiceArgs(string sourceFilePath, string sourceType, IReadOnlyList<SplitServicePartition> partitions)
@@ -275,7 +260,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<MethodDeclarationSyntax> MethodDeclarations,
         IReadOnlyList<FieldDeclarationSyntax> FieldDeclarations,
         IReadOnlyDictionary<string, SplitServicePartition> MemberToPartition,
-        IReadOnlyDictionary<string, ConstructorInjection> ConstructorInjections,
+        IReadOnlyList<ConstructorInjection> ConstructorInjections,
         NamespaceHeader Namespace,
         string SourceDirectory,
         SyntaxList<ExternAliasDirectiveSyntax> Externs,
@@ -283,19 +268,17 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         IReadOnlyList<SyntaxTrivia> ImportsTail);
 
     /// <summary>
-    /// One <c>field = parameter</c> copy from the source type's constructor. The generated facade
-    /// and partition constructors reproduce it verbatim: the original <see cref="Parameter"/>
-    /// (type, name, attributes, default) and the original <see cref="Value"/> (so a
-    /// <c>?? throw</c> guard survives). <see cref="ParameterIndex"/> and
-    /// <see cref="StatementIndex"/> keep the original parameter and assignment order, so optional
-    /// parameters stay last and the first failing guard is still the one that throws.
+    /// One <c>field = parameter</c> copy from the source type's constructor, in statement order.
+    /// <see cref="Value"/> is the original right-hand side, so a <c>?? throw</c> guard survives.
+    /// <see cref="CopyName"/> names the local and the partition constructor parameter that carry
+    /// the value into a partition.
     /// </summary>
     private sealed record ConstructorInjection(
-        string FieldName,
-        ParameterSyntax Parameter,
-        int ParameterIndex,
-        int StatementIndex,
-        ExpressionSyntax Value);
+        SyntaxToken Field,
+        TypeSyntax FieldType,
+        ExpressionSyntax Value,
+        StatementSyntax Statement,
+        string CopyName);
 
     private async Task<SplitServiceContext> ResolveSplitServiceContextAsync(
         string workspaceId,
@@ -358,9 +341,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 "constructors or members the facade would duplicate. Merge the parts into one declaration, then split.");
         }
 
-        // The facade replaces every instance constructor with the partition-injecting one. A
-        // primary constructor or a chained `: base(...)` / `: this(...)` initializer cannot be
-        // carried over faithfully, so refuse instead of emitting a facade that fails CS8862/CS7036.
+        // The facade rewrites the one instance constructor's body. A primary constructor or a chained
+        // `: base(...)` / `: this(...)` initializer is not supported.
         if (typeDeclaration.ParameterList is not null)
         {
             throw new PublicInvalidOperationException(
@@ -437,12 +419,11 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             var partitionFilePath = Path.Combine(context.SourceDirectory, $"{partition.TypeName}.cs");
             await RefusePartitionFileCollisionAsync(
                 workspaceId, context, partition.TypeName, partitionFilePath, claimedPartitionFiles, ct).ConfigureAwait(false);
-            var partitionInjections = referencedFields
-                .SelectMany(field => field.Declaration.Variables)
-                .Select(declarator => context.ConstructorInjections.GetValueOrDefault(declarator.Identifier.ValueText))
-                .OfType<ConstructorInjection>()
+            var referencedNames = DeclaredNames(referencedFields);
+            var partitionInjections = context.ConstructorInjections
+                .Where(injection => referencedNames.Contains(injection.Field.ValueText))
                 .ToArray();
-            RefuseInjectionsNamingSourceMembers(context.TypeDeclaration, partition.TypeName, partitionInjections);
+            RefuseFieldTypesNamingNestedTypes(context.TypeDeclaration, partition.TypeName, referencedFields);
 
             var partitionContent = BuildPartitionFile(
                 context, partition.TypeName, referencedFields, partitionInjections, partitionMethods, receivingOptions);
@@ -493,15 +474,12 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     // 2) Rewrite the original file: the source type becomes a forwarding facade whose
-    //    members delegate to partition implementations held in private fields. Every
-    //    partition is injected via the facade's constructor.
+    //    members delegate to partition implementations it creates and holds in private fields.
     //    split-service-with-di-facade-drops-sibling-types: the facade replaces ONLY the source
     //    type's declaration node inside the original compilation unit, so sibling types, the
     //    type's attributes / base list / constraints, and non-method members survive. Only the
     //    synthesized nodes carry Formatter.Annotation, so unrelated formatting is untouched.
-    // Returns the source file's text before the facade rewrite: later steps that edit the same
-    // file stage over the facade text and need it as the diff's "before" side.
-    private static async Task<string> EmitFacadeFileAsync(
+    private static async Task EmitFacadeFileAsync(
         SplitServiceContext context,
         string sourceFilePath,
         string sourceType,
@@ -515,442 +493,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var formattedDocument = await AnnotatedFormatting.FormatAsync(
             context.Document.WithSyntaxRoot(facadeRoot), originalContent, ct).ConfigureAwait(false);
         var facadeContent = (await formattedDocument.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-        StageEdit(edits, sourceFilePath, originalContent, facadeContent);
-        return originalContent;
-    }
-
-    /// <summary>
-    /// Stages the final content of one existing file. A path is staged once: a second edit of the
-    /// same path replaces the first mutation's content (the apply writes mutations in order, so
-    /// two staged edits would silently discard the first) and keeps the first original, the
-    /// diff's before side.
-    /// </summary>
-    private static void StageEdit(
-        List<CompositeSolutionMutationPlanner.FileEdit> edits,
-        string filePath,
-        string originalContent,
-        string updatedContent)
-    {
-        var fullPath = Path.GetFullPath(filePath);
-        var index = edits.FindIndex(e => FileSystemPath.Comparer.Equals(Path.GetFullPath(e.Mutation.FilePath), fullPath));
-        if (index < 0)
-        {
-            edits.Add(new(new(filePath, updatedContent, CompositeFileMutationMode.Edit), originalContent));
-            return;
-        }
-
-        if (edits[index].Mutation.Mode != CompositeFileMutationMode.Edit)
-        {
-            throw InvalidOperationErrors.Internal("A split-service preview staged an edit over a file it creates.");
-        }
-
-        edits[index] = edits[index] with { Mutation = edits[index].Mutation with { UpdatedContent = updatedContent } };
-    }
-
-    // 3) DI registrations. The source file is always processed (over its facade text); with
-    //    hostRegistrationFile the only other target is that file, without it every workspace
-    //    document holding a registration of the source type is. Partition registrations are inserted
-    //    before each rewritable statement, which itself stays unchanged. Every registration that is
-    //    found and not rewritten gets a warning. Documents that are not targets are searched only for
-    //    TryAdd statements (the DI scan reports Add* alone), and only inside the configured roots.
-    // Returns true only when a registration rewrite was actually staged (it annotates the preview
-    // description).
-    private async Task<bool> EmitDiRegistrationDeltaAsync(
-        string workspaceId,
-        SplitServiceContext context,
-        string sourceFilePath,
-        string sourceOriginalContent,
-        string sourceType,
-        string? hostRegistrationFile,
-        IReadOnlyList<SplitServicePartition> partitions,
-        List<CompositeSolutionMutationPlanner.FileEdit> edits,
-        List<string> warnings,
-        CancellationToken ct)
-    {
-        var semanticModel = await context.Document.GetSemanticModelAsync(ct).ConfigureAwait(false)
-            ?? throw InvalidOperationErrors.Internal("The split-service source document has no semantic model.");
-        var sourceSymbol = semanticModel.GetDeclaredSymbol(context.TypeDeclaration, ct)
-            ?? throw InvalidOperationErrors.Internal("The split-service source type has no symbol.");
-        var sourceIdentity = DiRegistrationBinding.TypeIdentity(sourceSymbol.ToDisplayString());
-        var solution = context.Document.Project.Solution;
-
-        // Match the named files by the spelling their workspace documents carry.
-        var sourceFullPath = Path.GetFullPath(context.Document.FilePath ?? sourceFilePath);
-        string? hostFullPath = null;
-        string? hostReadPath = null;
-        if (!string.IsNullOrWhiteSpace(hostRegistrationFile))
-        {
-            hostReadPath = await _validatePath.TryResolveAllowedAsync(workspaceId, hostRegistrationFile, ct).ConfigureAwait(false);
-            if (hostReadPath is null)
-            {
-                warnings.Add("hostRegistrationFile is outside the configured roots and was not read; it has no DI-registration delta in this preview.");
-            }
-            else
-            {
-                hostFullPath = Path.GetFullPath(SymbolResolver.FindDocument(solution, hostRegistrationFile)?.FilePath ?? hostRegistrationFile);
-            }
-        }
-
-        var semanticRegistrations = await CountSemanticRegistrationsAsync(workspaceId, solution, sourceIdentity, ct).ConfigureAwait(false);
-        var documentsByPath = solution.Projects
-            .SelectMany(project => project.Documents)
-            .Where(document => document.FilePath is not null &&
-                string.Equals(Path.GetExtension(document.FilePath), ".cs", StringComparison.OrdinalIgnoreCase))
-            .GroupBy(document => Path.GetFullPath(document.FilePath!), FileSystemPath.Comparer)
-            .ToDictionary(group => group.Key, group => group.ToArray(), FileSystemPath.Comparer);
-
-        // The source file first, then the supplied host, then every other document, then files only
-        // the semantic scan knows (they can only be warned about).
-        var paths = new[] { sourceFullPath }
-            .Concat(hostFullPath is not null ? [hostFullPath] : [])
-            .Concat(documentsByPath.Keys)
-            .Concat(semanticRegistrations.Keys)
-            .Distinct(FileSystemPath.Comparer)
-            .ToArray();
-
-        var staged = false;
-        var anyRegistration = false;
-        var hostHasRegistration = false;
-        var rootRefusedDocument = false;
-        var rewritten = new List<SplitRegistrationMatch>();
-        foreach (var path in paths)
-        {
-            ct.ThrowIfCancellationRequested();
-            var isSource = FileSystemPath.Comparer.Equals(path, sourceFullPath);
-            var isHost = hostFullPath is not null && FileSystemPath.Comparer.Equals(path, hostFullPath);
-            var isTarget = isSource || isHost || (string.IsNullOrWhiteSpace(hostRegistrationFile) && documentsByPath.ContainsKey(path));
-            var lineCounts = semanticRegistrations.GetValueOrDefault(path);
-            var documents = documentsByPath.GetValueOrDefault(path) ?? [];
-            string? originalContent = null;
-            IReadOnlyList<SplitRegistrationMatch> matches = [];
-            if (isTarget && documents.Length > 0)
-            {
-                originalContent = isSource
-                    ? sourceOriginalContent
-                    : (await documents[0].GetTextAsync(ct).ConfigureAwait(false)).ToString();
-                matches = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
-            }
-            else if (isHost)
-            {
-                // A host file the workspace does not load: read it, and bind nothing.
-                var readPath = hostReadPath!;
-                if (File.Exists(readPath))
-                {
-                    originalContent = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
-                    var tree = CSharpSyntaxTree.ParseText(
-                        originalContent, (CSharpParseOptions?)context.Document.Project.ParseOptions, cancellationToken: ct);
-                    matches = DiRegistrationBinding.FindSplitRegistrationMatches(await tree.GetRootAsync(ct).ConfigureAwait(false), null, sourceIdentity, ct);
-                }
-            }
-            else if (documents.Length > 0 && !PathFilter.IsPackageFile(path) &&
-                await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false) is not null)
-            {
-                // The caller chose another host: warn only. TryAdd and ServiceDescriptor emit specific warnings;
-                // remaining non-target Add* calls are merged into effectiveLineCounts so 1-arg typeof also warns.
-                var found = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(documents, sourceIdentity, ct).ConfigureAwait(false);
-                matches = found.Where(match => match.IsTryAdd || match.IsServiceDescriptor).ToArray();
-                var nonTryAddCounts = found
-                    .Where(match => !match.IsTryAdd && !match.IsServiceDescriptor)
-                    .GroupBy(match => match.Line)
-                    .ToDictionary(group => group.Key, group => group.Count());
-                if (nonTryAddCounts.Count > 0)
-                {
-                    var merged = lineCounts is null
-                        ? new Dictionary<int, int>()
-                        : new Dictionary<int, int>(lineCounts);
-                    foreach (var (line, count) in nonTryAddCounts)
-                        merged[line] = Math.Max(merged.GetValueOrDefault(line), count);
-                    lineCounts = merged;
-                }
-            }
-
-            if ((matches.Count == 0 && lineCounts is null) || PathFilter.IsPackageFile(path))
-                continue;
-
-            var allowedPath = isSource ? null : await _validatePath.TryResolveAllowedAsync(workspaceId, path, ct).ConfigureAwait(false);
-            if (!isSource && allowedPath is null)
-            {
-                rootRefusedDocument = true;
-                continue;
-            }
-
-            anyRegistration = true;
-            hostHasRegistration |= isHost;
-
-            // The path spelling the diff and mutation carry: the caller's for the named files.
-            var displayPath = isSource ? sourceFilePath : isHost ? hostRegistrationFile! : path;
-            WarnAboutRegistrationsNotRewritten(sourceType, displayPath, matches, lineCounts, warnings);
-            if (originalContent is null)
-                continue;
-
-            var baseContent = originalContent;
-            var baseMatches = matches;
-            if (isSource)
-            {
-                baseContent = edits.FirstOrDefault(e => FileSystemPath.Comparer.Equals(Path.GetFullPath(e.Mutation.FilePath), Path.GetFullPath(sourceFilePath)))?.Mutation.UpdatedContent
-                    ?? throw InvalidOperationErrors.Internal("The staged facade edit has no content.");
-                var facadeText = SourceText.From(baseContent);
-                baseMatches = await DiRegistrationBinding.FindSplitRegistrationMatchesAsync(
-                    documents.Select(document => document.WithText(facadeText)).ToArray(), sourceIdentity, ct).ConfigureAwait(false);
-                WarnAboutRegistrationsDroppedFromFacade(context, sourceType, displayPath, matches, baseMatches.Count, warnings);
-            }
-
-            var rewritable = baseMatches.Where(match => match.IsRewritable).ToArray();
-            if (rewritable.Length == 0)
-                continue;
-
-            // The source file is rewritten by the facade edit whatever happens here.
-            if (allowedPath is not null && !await IsUnicodeTextFileAsync(allowedPath, ct).ConfigureAwait(false))
-            {
-                warnings.Add(
-                    $"'{sourceType}' registration(s) at '{displayPath}':{string.Join(",", rewritable.Select(match => match.Line))} were not rewritten: " +
-                    "the file is not valid UTF-8 and has no byte-order mark, so writing it could corrupt its text. " +
-                    "Convert it to UTF-8 or wire the partitions manually.");
-                continue;
-            }
-
-            // A qualified name can only spell the loaded configuration's namespace.
-            if (context.Namespace.Text is not null && rewritable.Any(match =>
-                    PartitionQualifier(context.Namespace.Name, match.Model, match.Statement!.SpanStart, ct).Length > 0))
-            {
-                warnings.Add(
-                    $"'{sourceType}' registration(s) at '{displayPath}':{string.Join(",", rewritable.Select(match => match.Line))} were not rewritten: " +
-                    "the partitions' namespace is conditional, so one qualified name cannot serve every configuration. " +
-                    "Wire the partition registrations manually.");
-                continue;
-            }
-
-            rewritten.AddRange(rewritable);
-            var updatedContent = InsertPartitionRegistrations(
-                baseContent, rewritable, context.Namespace.Name, partitions, ct);
-            StageEdit(edits, displayPath, originalContent, updatedContent);
-            staged = true;
-        }
-
-        if (rootRefusedDocument)
-        {
-            warnings.Add($"A workspace file holding a '{sourceType}' registration is outside the configured roots; it has no DI-registration delta in this preview.");
-        }
-
-        if (hostFullPath is not null && !hostHasRegistration)
-        {
-            var omitted = staged ? "it has no DI-registration delta in this preview." : "the preview omits DI-registration deltas.";
-            warnings.Add($"No DI registration for '{sourceType}' was found in '{hostRegistrationFile}'; {omitted}");
-        }
-        else if (string.IsNullOrWhiteSpace(hostRegistrationFile) && !anyRegistration && !rootRefusedDocument)
-        {
-            warnings.Add($"No DI registration for '{sourceType}' was discovered in the workspace; the preview omits DI-registration deltas.");
-        }
-
-        if (rewritten.Select(match => match.Lifetime).Distinct(StringComparer.Ordinal).Count() > 1)
-        {
-            warnings.Add(
-                $"'{sourceType}' is registered with more than one lifetime; each rewritten statement registers the partitions with its own " +
-                "lifetime, so the last registration decides the partition lifetime. Review before applying.");
-        }
-
-        return staged;
-    }
-
-    // True when the bytes decode without loss under their byte-order mark, or as UTF-8 without one.
-    // Anything else is read through a host-dependent code page and cannot be written back faithfully.
-    private static async Task<bool> IsUnicodeTextFileAsync(string path, CancellationToken ct)
-    {
-        var bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-        return SourceFileEncoding.IsLosslessUnicode(bytes);
-    }
-
-    /// <summary>
-    /// The facade replaces the source type's declaration, so a registration statement inside a
-    /// member the facade drops (a method that moved to a partition, a migrated field's initializer)
-    /// is absent from the facade text and is never rewritten. Counts the source-type registrations
-    /// in the original text against the facade's and warns for every excess one: a registration in
-    /// a partitioned method names its partition, any other gets the generic warning.
-    /// </summary>
-    private static void WarnAboutRegistrationsDroppedFromFacade(
-        SplitServiceContext context,
-        string sourceType,
-        string filePath,
-        IReadOnlyList<SplitRegistrationMatch> originalMatches,
-        int facadeMatchCount,
-        List<string> warnings)
-    {
-        var dropped = originalMatches.Count - facadeMatchCount;
-        if (dropped <= 0)
-        {
-            return;
-        }
-
-        var movedTo = new List<string>();
-        foreach (var match in originalMatches)
-        {
-            var anchor = (SyntaxNode?)match.Statement ?? match.Invocation;
-            if (anchor.FirstAncestorOrSelf<MemberDeclarationSyntax>() is MethodDeclarationSyntax { Parent: TypeDeclarationSyntax owner } method &&
-                string.Equals(owner.Identifier.ValueText, sourceType, StringComparison.Ordinal) &&
-                context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition))
-            {
-                movedTo.Add(partition.TypeName);
-            }
-        }
-
-        if (movedTo.Count > 0)
-        {
-            warnings.Add(
-                $"{movedTo.Count} '{sourceType}' DI registration statement(s) in '{filePath}' sit inside member(s) that moved to partition " +
-                $"{string.Join(", ", movedTo.Distinct(StringComparer.Ordinal).Select(name => $"'{name}'"))}; the statement now lives in that partition's file " +
-                "and was not rewritten. Wire the partition registrations manually.");
-        }
-
-        var unplaced = dropped - movedTo.Count;
-        if (unplaced > 0)
-        {
-            warnings.Add(
-                $"{unplaced} '{sourceType}' DI registration statement(s) in '{filePath}' were not carried onto the facade (they sat in a member the facade drops) " +
-                "and were not rewritten. Inspect the file manually.");
-        }
-    }
-
-    /// <summary>
-    /// One warning per statement that cannot be rewritten or is rewritten with something left for the
-    /// caller, and one per semantic registration (by line) that no found statement covers.
-    /// </summary>
-    private static void WarnAboutRegistrationsNotRewritten(
-        string sourceType,
-        string filePath,
-        IReadOnlyList<SplitRegistrationMatch> matches,
-        IReadOnlyDictionary<int, int>? semanticLineCounts,
-        List<string> warnings)
-    {
-        foreach (var match in matches)
-        {
-            var location = $"'{sourceType}' registration at '{filePath}':{match.Line}";
-            if (match.IsTryAdd)
-                warnings.Add($"{location}: TryAdd registrations are not rewritten. Wire the partition registrations manually.");
-            else if (match.IsServiceDescriptor)
-                warnings.Add($"{location}: ServiceDescriptor registrations are not rewritten. Wire the partition registrations manually.");
-            else if (match.IsKeyed)
-                warnings.Add($"{location}: Keyed registrations are not rewritten. Wire the partition registrations manually.");
-            else if (match.IsHostedService)
-                warnings.Add($"{location}: AddHostedService registrations are not rewritten. Wire the partition registrations manually.");
-            else if (match.Statement is null)
-                warnings.Add($"{location}: no textual rewrite matched it. Inspect the file manually.");
-            else if (!match.HasStatementListParent)
-                warnings.Add($"{location} was not rewritten: it is the body of a statement without braces. Add braces or wire the partitions manually.");
-            else if (!match.HasRepeatableReceiver)
-                warnings.Add($"{location} was not rewritten: it uses a non-repeatable receiver expression. Wire the partition registrations manually.");
-            else if (match.HasExtraArguments)
-                warnings.Add($"{location} passes arguments (a factory or instance) and was left unchanged; update it for the facade constructor, which now takes the partitions.");
-        }
-
-        foreach (var (line, count) in (semanticLineCounts ?? ImmutableDictionary<int, int>.Empty).OrderBy(entry => entry.Key))
-        {
-            var found = matches.Count(match => !match.IsTryAdd && match.Line == line);
-            for (var i = found; i < count; i++)
-            {
-                warnings.Add($"'{sourceType}' registration at '{filePath}':{line}: no textual rewrite matched it. Inspect the file manually.");
-            }
-        }
-    }
-
-    /// <summary>
-    /// Semantic registrations of the source type as path -> line -> number of calls. A linked or
-    /// multi-targeted file is scanned once per project, so a line counts the most any one project saw.
-    /// </summary>
-    private async Task<Dictionary<string, Dictionary<int, int>>> CountSemanticRegistrationsAsync(
-        string workspaceId, Solution solution, string sourceIdentity, CancellationToken ct)
-    {
-        var counts = new Dictionary<string, Dictionary<int, int>>(FileSystemPath.Comparer);
-        foreach (var projectName in solution.Projects.Select(project => project.Name).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, projectName, ct).ConfigureAwait(false);
-            var projectCounts = registrations
-                .Where(registration => DiRegistrationBinding.TypeIdentity(registration.ServiceType) == sourceIdentity ||
-                    DiRegistrationBinding.TypeIdentity(registration.ImplementationType) == sourceIdentity)
-                .GroupBy(registration => (Path: Path.GetFullPath(registration.FilePath), registration.Line));
-            foreach (var group in projectCounts)
-            {
-                if (!counts.TryGetValue(group.Key.Path, out var lines))
-                    counts[group.Key.Path] = lines = [];
-                lines[group.Key.Line] = Math.Max(lines.GetValueOrDefault(group.Key.Line), group.Count());
-            }
-        }
-
-        return counts;
-    }
-
-    private static string InsertPartitionRegistrations(
-        string content,
-        IReadOnlyList<SplitRegistrationMatch> matches,
-        string namespaceName,
-        IReadOnlyList<SplitServicePartition> partitions,
-        CancellationToken ct)
-    {
-        var text = SourceText.From(content);
-        var lineBreak = LineBreakFor(text);
-        var insertions = matches
-            .Where(match => match.Statement is not null)
-            .GroupBy(match => match.Statement!.SpanStart)
-            .Select(group =>
-            {
-                var position = group.Key;
-                var indent = ExtractIndent(text, text.Lines.GetLineFromPosition(position).LineNumber + 1);
-                var emitted = new StringBuilder();
-                var seen = new HashSet<(string Receiver, DiRegistrationCallStyle Style, string? StaticTarget, string Lifetime)>();
-                foreach (var match in group)
-                {
-                    if (!seen.Add((match.RootReceiverText, match.CallStyle, match.StaticTargetText, match.Lifetime)))
-                        continue;
-
-                    var qualifier = PartitionQualifier(namespaceName, match.Model, position, ct);
-                    foreach (var partition in partitions)
-                    {
-                        emitted.Append(FormatPartitionRegistration(match, $"{qualifier}{partition.TypeName}"))
-                               .Append(lineBreak)
-                               .Append(indent);
-                    }
-                }
-
-                return new TextChange(new TextSpan(position, 0), emitted.ToString());
-            });
-        return text.WithChanges(insertions).ToString();
-    }
-
-    private static string FormatPartitionRegistration(SplitRegistrationMatch match, string qualifiedPartitionType) =>
-        match.CallStyle switch
-        {
-            DiRegistrationCallStyle.ExplicitStatic =>
-                $"{match.StaticTargetText}.Add{match.Lifetime}<{qualifiedPartitionType}>({match.RootReceiverText});",
-            DiRegistrationCallStyle.BareStatic =>
-                $"Add{match.Lifetime}<{qualifiedPartitionType}>({match.RootReceiverText});",
-            _ =>
-                $"{match.RootReceiverText}.Add{match.Lifetime}<{qualifiedPartitionType}>();",
-        };
-
-    // Partitions are emitted at namespace level in namespaceName, whatever the registration's type
-    // argument spells; qualify them unless that namespace is in scope at the statement.
-    private static string PartitionQualifier(string namespaceName, SemanticModel? model, int position, CancellationToken ct)
-    {
-        if (model is not null)
-        {
-            if (namespaceName.Length == 0)
-                return string.Empty;
-
-            for (var enclosing = model.GetEnclosingSymbol(position, ct)?.ContainingNamespace;
-                 enclosing is { IsGlobalNamespace: false };
-                 enclosing = enclosing.ContainingNamespace)
-            {
-                if (enclosing.ToDisplayString() == namespaceName)
-                    return string.Empty;
-            }
-
-            if (model.GetImportScopes(position, ct).SelectMany(scope => scope.Imports)
-                .Any(import => import.NamespaceOrType is INamespaceSymbol imported && imported.ToDisplayString() == namespaceName))
-            {
-                return string.Empty;
-            }
-        }
-
-        return namespaceName.Length == 0 ? "global::" : $"global::{namespaceName}.";
+        // RefusePartitionFileCollisionAsync keeps every partition off the source path.
+        edits.Add(new(new(sourceFilePath, facadeContent, CompositeFileMutationMode.Edit), originalContent));
     }
 
     /// <summary>
@@ -992,7 +536,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
         if (partitionInjections.Count > 0)
         {
-            partitionMembers.Add(BuildInjectingConstructor(partitionTypeName, partitionInjections));
+            partitionMembers.Add(BuildPartitionConstructor(partitionTypeName, partitionInjections));
         }
 
         partitionMembers.AddRange(methods);
@@ -1015,39 +559,105 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     /// <summary>
-    /// Builds a constructor that reproduces the given source-constructor copies: one parameter per
-    /// distinct source parameter (in source order, so optional parameters stay last) and one
-    /// assignment per field, in source statement order, using the source right-hand side verbatim.
-    /// Targets are always <c>this.</c>-qualified: the constructor may also declare partition
-    /// parameters, and any parameter named like a field would otherwise capture the assignment
-    /// (<c>repo = repo;</c> assigns the parameter to itself and leaves the field null).
+    /// The partition receives each value the facade's constructor copied. <c>internal</c>: a field
+    /// type less accessible than the public partition cannot appear on a public constructor (CS0051).
     /// </summary>
-    private static ConstructorDeclarationSyntax BuildInjectingConstructor(
-        string typeName, IReadOnlyList<ConstructorInjection> injections)
+    private static ConstructorDeclarationSyntax BuildPartitionConstructor(
+        string typeName, IReadOnlyList<ConstructorInjection> injections) =>
+        SyntaxFactory.ConstructorDeclaration(typeName)
+            .AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword))
+            .AddParameterListParameters(injections
+                .Select(injection => SyntaxFactory.Parameter(SyntaxFactory.Identifier(injection.CopyName))
+                    .WithType(injection.FieldType.WithoutTrivia()))
+                .ToArray())
+            .WithBody(SyntaxFactory.Block(injections.Select(injection =>
+                AssignThisMember(injection.Field.WithoutTrivia(), SyntaxFactory.IdentifierName(injection.CopyName)))));
+
+    private static StatementSyntax AssignThisMember(SyntaxToken member, ExpressionSyntax value) =>
+        SyntaxFactory.ExpressionStatement(SyntaxFactory.AssignmentExpression(
+            SyntaxKind.SimpleAssignmentExpression,
+            SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                SyntaxFactory.ThisExpression(),
+                SyntaxFactory.IdentifierName(member)),
+            value));
+
+    // The facade's private partition fields; the initializer is used when there is no source constructor.
+    private static IEnumerable<MemberDeclarationSyntax> BuildPartitionFields(
+        IReadOnlyList<SplitServicePartition> partitions, bool createInInitializer) =>
+        partitions.Select(partition =>
+        {
+            var declarator = SyntaxFactory.VariableDeclarator(FacadePartitionFieldName(partition.TypeName));
+            if (createInInitializer)
+            {
+                declarator = declarator.WithInitializer(SyntaxFactory.EqualsValueClause(
+                    SyntaxFactory.ParseExpression($"new {partition.TypeName}()")));
+            }
+
+            return (MemberDeclarationSyntax)SyntaxFactory.FieldDeclaration(
+                    SyntaxFactory.VariableDeclaration(SyntaxFactory.ParseTypeName(partition.TypeName))
+                        .AddVariables(declarator))
+                .AddModifiers(
+                    SyntaxFactory.Token(SyntaxKind.PrivateKeyword),
+                    SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+        });
+
+    /// <summary>
+    /// The source constructor with its signature, attributes and statement order kept. A value a
+    /// partition needs is evaluated once into a local of the field's type (so a converting or boxing
+    /// copy yields one instance), and the partitions are created after every original guard has run.
+    /// </summary>
+    private static ConstructorDeclarationSyntax BuildFacadeConstructor(
+        SplitServiceContext context,
+        ConstructorDeclarationSyntax original,
+        IReadOnlyList<SplitServicePartition> partitions,
+        IReadOnlyDictionary<string, HashSet<string>> partitionFieldNames,
+        IReadOnlySet<string> retainedFieldNames)
     {
-        var parameters = injections
-            .OrderBy(injection => injection.ParameterIndex)
-            .Select(injection => injection.Parameter)
-            .DistinctBy(parameter => parameter.Identifier.ValueText, StringComparer.Ordinal)
-            .Select(parameter => parameter.WithoutTrivia())
-            .ToArray();
+        var statements = new List<StatementSyntax>();
+        foreach (var injection in context.ConstructorInjections)
+        {
+            var fieldName = injection.Field.ValueText;
+            if (!partitionFieldNames.Values.Any(names => names.Contains(fieldName)))
+            {
+                statements.Add(injection.Statement);
+                continue;
+            }
 
-        var assignments = injections
-            .OrderBy(injection => injection.StatementIndex)
-            .Select(injection => (StatementSyntax)SyntaxFactory.ExpressionStatement(
-                SyntaxFactory.AssignmentExpression(
-                    SyntaxKind.SimpleAssignmentExpression,
-                    SyntaxFactory.MemberAccessExpression(
-                        SyntaxKind.SimpleMemberAccessExpression,
-                        SyntaxFactory.ThisExpression(),
-                        SyntaxFactory.IdentifierName(injection.FieldName)),
-                    injection.Value.WithoutTrivia())));
+            statements.Add(SyntaxFactory.LocalDeclarationStatement(
+                    SyntaxFactory.VariableDeclaration(injection.FieldType.WithoutTrivia())
+                        .AddVariables(SyntaxFactory.VariableDeclarator(injection.CopyName)
+                            .WithInitializer(SyntaxFactory.EqualsValueClause(injection.Value.WithoutTrivia()))))
+                .WithLeadingTrivia(injection.Statement.GetLeadingTrivia()));
+            if (retainedFieldNames.Contains(fieldName))
+            {
+                statements.Add(AssignThisMember(injection.Field.WithoutTrivia(), SyntaxFactory.IdentifierName(injection.CopyName)));
+            }
+        }
 
-        return SyntaxFactory.ConstructorDeclaration(typeName)
-            .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
-            .WithParameterList(SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(parameters)))
-            .WithBody(SyntaxFactory.Block(assignments));
+        foreach (var partition in partitions)
+        {
+            var arguments = context.ConstructorInjections
+                .Where(injection => partitionFieldNames[partition.TypeName].Contains(injection.Field.ValueText))
+                .Select(injection => injection.CopyName);
+            statements.Add(AssignThisMember(
+                SyntaxFactory.Identifier(FacadePartitionFieldName(partition.TypeName)),
+                SyntaxFactory.ParseExpression($"new {partition.TypeName}({string.Join(", ", arguments)})")));
+        }
+
+        var body = (original.Body ?? SyntaxFactory.Block()).WithStatements(SyntaxFactory.List(statements));
+        return original
+            .WithExpressionBody(null)
+            .WithSemicolonToken(default)
+            .WithBody(body)
+            .WithAdditionalAnnotations(Formatter.Annotation);
     }
+
+    private static HashSet<string> DeclaredNames(IEnumerable<FieldDeclarationSyntax> fields) =>
+        fields.SelectMany(field => field.Declaration.Variables)
+            .Select(declarator => declarator.Identifier.ValueText)
+            .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Builds the facade by replacing only the source type's declaration node within the
@@ -1056,8 +666,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     /// events, nested types). Changes to its members:
     /// <list type="bullet">
     /// <item>partitioned methods become forwarding stubs in their original positions;</item>
-    /// <item>instance constructors are replaced by the partition-injecting facade constructor, which
-    /// also injects every retained field the dropped constructors assigned;</item>
+    /// <item>the instance constructor keeps its signature and also creates the partitions;</item>
     /// <item>private instance fields migrated to a partition are dropped when no retained member
     /// still references them (state belongs to the partitions).</item>
     /// </list>
@@ -1101,19 +710,19 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         // the facade when the field stays there (a kept member uses it, or it is non-private/static
         // and so part of the type's surface). Copies of mutable state diverge, and so do copies of
         // an initializer (`= new()` yields one object per owner, splitting locks and collections).
-        // Only a readonly, constructor-injected field is resolved from DI for each owner; that is
-        // one shared value only under a singleton registration (tracked by
-        // split-service-with-di-identity-semantics for transient/scoped lifetimes).
+        // A readonly field with no initializer is safe: the facade's constructor hands every owner
+        // the same value.
         var fieldOwners = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var partitionFieldNames = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var partition in partitions)
         {
             var methods = partitionedMethods
                 .Where(method => memberToPartition[method.Identifier.ValueText].TypeName == partition.TypeName)
                 .ToArray();
-            foreach (var declarator in ResolveFieldsReferencedByMethods(context.FieldDeclarations, methods)
-                .SelectMany(field => field.Declaration.Variables))
+            partitionFieldNames[partition.TypeName] =
+                DeclaredNames(ResolveFieldsReferencedByMethods(context.FieldDeclarations, methods));
+            foreach (var name in partitionFieldNames[partition.TypeName])
             {
-                var name = declarator.Identifier.ValueText;
                 if (!fieldOwners.TryGetValue(name, out var owners))
                 {
                     fieldOwners[name] = owners = new HashSet<string>(StringComparer.Ordinal);
@@ -1149,20 +758,21 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 "Move every member that uses it into the same partition, or make it a readonly field assigned from a constructor parameter.");
         }
 
-        // Fields that stay on the facade and were assigned by the dropped source constructor are
-        // injected through the facade constructor exactly as partitions inject theirs
-        // (BuildInjectingConstructor), or they would stay null at runtime.
-        var retainedFieldNames = context.FieldDeclarations
-            .Where(field => !IsDroppedField(field))
-            .SelectMany(field => field.Declaration.Variables)
-            .Select(declarator => declarator.Identifier.ValueText)
-            .ToHashSet(StringComparer.Ordinal);
-        var retainedInjections = context.ConstructorInjections.Values
-            .Where(injection => retainedFieldNames.Contains(injection.FieldName))
-            .ToArray();
+        var retainedFieldNames = DeclaredNames(context.FieldDeclarations.Where(field => !IsDroppedField(field)));
 
-        var facadeMembers = new List<MemberDeclarationSyntax>();
-        facadeMembers.AddRange(BuildFacadeInjectionMembers(sourceType, partitions, retainedInjections));
+        var hasSourceConstructor = originalDeclaration.Members.OfType<ConstructorDeclarationSyntax>()
+            .Any(ctor => !IsStatic(ctor.Modifiers));
+        var facadeMembers = BuildPartitionFields(partitions, createInInitializer: !hasSourceConstructor).ToList();
+        // A struct with field initializers must declare a constructor (CS8983).
+        if (!hasSourceConstructor &&
+            originalDeclaration.Kind() is SyntaxKind.StructDeclaration or SyntaxKind.RecordStructDeclaration)
+        {
+            facadeMembers.Add(SyntaxFactory.ConstructorDeclaration(sourceType)
+                .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
+                .WithBody(SyntaxFactory.Block())
+                .WithAdditionalAnnotations(Formatter.Annotation));
+        }
+
         foreach (var member in originalDeclaration.Members)
         {
             switch (member)
@@ -1176,7 +786,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                         .WithAdditionalAnnotations(Formatter.Annotation));
                     break;
                 case ConstructorDeclarationSyntax ctor when !IsStatic(ctor.Modifiers):
-                    // Replaced by the partition-injecting facade constructor.
+                    facadeMembers.Add(BuildFacadeConstructor(context, ctor, partitions, partitionFieldNames, retainedFieldNames));
                     break;
                 case FieldDeclarationSyntax field when IsDroppedField(field):
                     break;
@@ -1191,19 +801,23 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     }
 
     /// <summary>
-    /// The facade drops the instance constructor and each partition gets a generated one, so the
+    /// The facade rewrites the instance constructor and hands its values to the partitions, so the
     /// split can only reproduce a single constructor that does nothing but copy parameters into
-    /// instance fields (<c>_x = x;</c> or <c>_x = x ?? throw ...;</c>). Returns those copies keyed
-    /// by field name; throws on constructor overloads (which would collapse into one generated
-    /// constructor) and on any other constructor logic (guard clauses, computed values, property
-    /// assignments, event subscriptions), which the split would otherwise silently lose.
+    /// instance fields (<c>_x = x;</c> or <c>_x = x ?? throw ...;</c>). Returns those copies in
+    /// statement order; throws on constructor overloads and on any other constructor logic (guard
+    /// clauses, computed values, property assignments, event subscriptions).
     /// </summary>
-    private static Dictionary<string, ConstructorInjection> CollectConstructorInjections(
+    private static List<ConstructorInjection> CollectConstructorInjections(
         TypeDeclarationSyntax typeDeclaration,
         string sourceType,
         IReadOnlyList<FieldDeclarationSyntax> instanceFields)
     {
-        var injections = new Dictionary<string, ConstructorInjection>(StringComparer.Ordinal);
+        var injections = new List<ConstructorInjection>();
+        var copiedFields = new HashSet<string>(StringComparer.Ordinal);
+        var takenNames = typeDeclaration.DescendantTokens()
+            .Where(token => token.IsKind(SyntaxKind.IdentifierToken))
+            .Select(token => token.ValueText)
+            .ToHashSet(StringComparer.Ordinal);
         var instanceConstructors = typeDeclaration.Members.OfType<ConstructorDeclarationSyntax>()
             .Where(ctor => !IsStatic(ctor.Modifiers))
             .ToArray();
@@ -1211,7 +825,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         {
             throw new PublicInvalidOperationException(
                 $"'{sourceType}' declares {instanceConstructors.Length} instance constructors; split_service_with_di_preview " +
-                "generates a single facade constructor and cannot preserve an overload set. Reduce it to one constructor, then split.");
+                "rewrites a single constructor and cannot preserve an overload set. Reduce it to one constructor, then split.");
         }
 
         if (instanceConstructors.Length == 0)
@@ -1229,7 +843,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             : (ctor.Body?.Statements ?? default).Select(
                 statement => ((SyntaxNode)statement, (statement as ExpressionStatementSyntax)?.Expression));
 
-        var statementIndex = 0;
         foreach (var (node, expression) in statements)
         {
             var parameterIndex = -1;
@@ -1245,32 +858,50 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                         _ => null,
                     }
                     : null;
-            if (target is null || !declarators.TryGetValue(target, out var declarator) || injections.ContainsKey(target))
+            if (target is null || !declarators.TryGetValue(target, out var declarator) || copiedFields.Contains(target))
             {
                 var location = node.GetLocation().GetLineSpan();
                 throw new PublicInvalidOperationException(
-                    $"A constructor of '{sourceType}' does more than copy parameters into fields (statement {statementIndex + 1} at " +
+                    $"A constructor of '{sourceType}' does more than copy parameters into fields (statement {injections.Count + 1} at " +
                     $"{Path.GetFileName(location.Path)}:{location.StartLinePosition.Line + 1}); " +
-                    "split_service_with_di_preview replaces it with a generated facade constructor and cannot carry that logic. " +
+                    "split_service_with_di_preview carries only parameter-to-field copies into the facade constructor. " +
                     "Reduce the constructor to one assignment per field from a parameter, then split.");
             }
 
-            // The generated constructors assign only what the source constructor assigned; a
-            // copy that overrides an initializer would leave each owner with a different value
-            // depending on construction order, so refuse it.
+            // A partition keeps the field's initializer and also receives the constructor's value,
+            // so a copy over an initializer is not reproduced; refuse it.
             if (declarator.Initializer is not null)
             {
                 throw new PublicInvalidOperationException(
                     $"A constructor of '{sourceType}' assigns field '{target}', which also has an initializer; " +
-                    "the generated constructors cannot reproduce an initializer overridden by the constructor. " +
+                    "the split cannot reproduce an initializer overridden by the constructor. " +
                     "Remove the initializer or the constructor assignment, then split.");
             }
 
-            var value = ((AssignmentExpressionSyntax)expression!).Right;
-            injections[target] = new ConstructorInjection(target, parameters[parameterIndex], parameterIndex, statementIndex++, value);
+            copiedFields.Add(target);
+            injections.Add(new ConstructorInjection(
+                declarator.Identifier,
+                ((VariableDeclarationSyntax)declarator.Parent!).Type,
+                ((AssignmentExpressionSyntax)expression!).Right,
+                node as StatementSyntax ?? SyntaxFactory.ExpressionStatement(expression!.WithoutTrivia()),
+                UnusedCopyName(target, takenNames)));
         }
 
         return injections;
+    }
+
+    // "copied" + field name, suffixed until no identifier in the source type spells it.
+    private static string UnusedCopyName(string fieldName, HashSet<string> takenNames)
+    {
+        var stem = fieldName.TrimStart('_');
+        var name = "copied" + (stem.Length == 0 ? "Value" : char.ToUpperInvariant(stem[0]) + stem[1..]);
+        var candidate = name;
+        for (var suffix = 2; !takenNames.Add(candidate); suffix++)
+        {
+            candidate = name + suffix;
+        }
+
+        return candidate;
     }
 
     /// <summary>
@@ -1355,31 +986,35 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
-    /// A partition constructor carries the source parameters and <c>?? throw</c> values verbatim,
-    /// but the partition does not carry the source type's other members. Refuses when a copied
-    /// parameter type, default value, attribute, or guard names a member of the source type
-    /// (a constant default, a static guard helper, a nested type), which would not compile there.
+    /// A partition declares the migrated fields but not the source type's nested types, so a field
+    /// type that names one would not compile there (CS0246).
     /// </summary>
-    private static void RefuseInjectionsNamingSourceMembers(
+    private static void RefuseFieldTypesNamingNestedTypes(
         TypeDeclarationSyntax sourceDeclaration,
         string partitionTypeName,
-        IReadOnlyList<ConstructorInjection> partitionInjections)
+        IReadOnlyList<FieldDeclarationSyntax> migratedFields)
     {
-        var sourceMemberNames = CollectSourceMemberNames(sourceDeclaration);
+        var nestedTypeNames = sourceDeclaration.Members
+            .Select(member => member switch
+            {
+                BaseTypeDeclarationSyntax nested => nested.Identifier.ValueText,
+                DelegateDeclarationSyntax @delegate => @delegate.Identifier.ValueText,
+                _ => null,
+            })
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
 
-        foreach (var injection in partitionInjections)
+        foreach (var field in migratedFields)
         {
-            var parameterName = injection.Parameter.Identifier.ValueText;
-            var sourceMember = new SyntaxNode[] { injection.Parameter, injection.Value }
-                .SelectMany(node => node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())
+            var nestedType = field.Declaration.Type.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()
                 .Select(name => name.Identifier.ValueText)
-                .FirstOrDefault(name => name != parameterName && sourceMemberNames.Contains(name));
-            if (sourceMember is not null)
+                .FirstOrDefault(nestedTypeNames.Contains);
+            if (nestedType is not null)
             {
                 throw new PublicInvalidOperationException(
-                    $"The constructor copy into '{injection.FieldName}' names " +
-                    $"'{sourceMember}', a member of the source type that partition '{partitionTypeName}' would not contain. " +
-                    "Inline or move that value out of the source type, then split.");
+                    $"The type of field '{field.Declaration.Variables[0].Identifier.ValueText}' names '{nestedType}', a nested type " +
+                    $"of the source type that partition '{partitionTypeName}' would not contain. " +
+                    "Move that type out of the source type, then split.");
             }
         }
     }
@@ -1421,55 +1056,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static bool IsDroppableFacadeField(FieldDeclarationSyntax field) =>
         !field.Modifiers.Any(token => token.Kind() is SyntaxKind.StaticKeyword or SyntaxKind.ConstKeyword
             or SyntaxKind.PublicKeyword or SyntaxKind.ProtectedKeyword or SyntaxKind.InternalKeyword);
-
-    private static IEnumerable<MemberDeclarationSyntax> BuildFacadeInjectionMembers(
-        string sourceType,
-        IReadOnlyList<SplitServicePartition> partitions,
-        IReadOnlyList<ConstructorInjection> retainedInjections)
-    {
-        // Private readonly field per partition, injected via constructor.
-        var fieldMembers = partitions
-            .Select(partition => SyntaxFactory.FieldDeclaration(
-                SyntaxFactory.VariableDeclaration(SyntaxFactory.ParseTypeName(partition.TypeName))
-                    .AddVariables(SyntaxFactory.VariableDeclarator(FacadePartitionFieldName(partition.TypeName))))
-                .AddModifiers(
-                    SyntaxFactory.Token(SyntaxKind.PrivateKeyword),
-                    SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword)))
-            .ToArray();
-
-        // Constructor taking one parameter per partition.
-        var ctorParameters = partitions
-            .Select(partition => SyntaxFactory.Parameter(SyntaxFactory.Identifier(LowerFirst(partition.TypeName)))
-                .WithType(SyntaxFactory.ParseTypeName(partition.TypeName)))
-            .ToArray();
-        var ctorBody = SyntaxFactory.Block(partitions.Select(partition =>
-            SyntaxFactory.ExpressionStatement(
-                SyntaxFactory.AssignmentExpression(
-                    SyntaxKind.SimpleAssignmentExpression,
-                    SyntaxFactory.IdentifierName(FacadePartitionFieldName(partition.TypeName)),
-                    SyntaxFactory.IdentifierName(LowerFirst(partition.TypeName))))));
-        // Retained fields reproduce the source constructor's copies, exactly as partitions do.
-        var retainedInjection = BuildInjectingConstructor(sourceType, retainedInjections);
-        var partitionParameterNames = ctorParameters.Select(parameter => parameter.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
-        var collision = retainedInjection.ParameterList.Parameters
-            .FirstOrDefault(parameter => partitionParameterNames.Contains(parameter.Identifier.ValueText));
-        if (collision is not null)
-        {
-            throw new PublicInvalidOperationException(
-                $"Facade constructor parameter '{collision.Identifier.ValueText}' would be declared twice: a retained field and a " +
-                "partition map to the same name. Rename the partition type or the field, then split.");
-        }
-
-        var constructor = SyntaxFactory.ConstructorDeclaration(sourceType)
-            .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
-            .AddParameterListParameters(ctorParameters)
-            .AddParameterListParameters(retainedInjection.ParameterList.Parameters.ToArray())
-            .WithBody(ctorBody.AddStatements(retainedInjection.Body!.Statements.ToArray()));
-
-        return fieldMembers
-            .Append<MemberDeclarationSyntax>(constructor)
-            .Select(member => member.WithAdditionalAnnotations(Formatter.Annotation));
-    }
 
     private static MethodDeclarationSyntax BuildForwardingMethod(MethodDeclarationSyntax original, string partitionTypeName)
     {

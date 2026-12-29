@@ -69,12 +69,12 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
 
         var store = new CompositePreviewStore();
         var service = new SymbolRefactorService(WorkspaceManager, RefactoringService, EditService,
-            new RestructureService(WorkspaceManager, PreviewStore), store, DiRegistrationService,
+            new RestructureService(WorkspaceManager, PreviewStore), store,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
         using var gate = new WorkspaceExecutionGate(new ExecutionGateOptions(), WorkspaceManager);
         var previewJson = await SymbolRefactorTools.PreviewSplitServiceWithDi(gate, service,
             workspace.WorkspaceId, sourcePath, "Calculator",
-            [new SplitServicePartition("CalculatorPart", ["Add"])], null, CancellationToken.None);
+            [new SplitServicePartition("CalculatorPart", ["Add"])], CancellationToken.None);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(previewJson,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         var token = preview.PreviewToken;
@@ -154,7 +154,7 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
         var source = header + "public class Calculator { public int Add(int value) => value + " +
             (externScoped ? "Lib::Library.Value.One" : "1") + "; }\n" + (externScoped ? "}\n" : "");
         await using var workspace = await LoadCalculatorAsync(source);
-        var (preview, store, gate) = await PreviewCalculatorAsync(workspace, hostRegistrationFile: null);
+        var (preview, store, gate) = await PreviewCalculatorAsync(workspace);
         using (gate)
         {
             var applyJson = await OrchestrationTools.ApplyComposite(gate,
@@ -179,7 +179,7 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
     {
         await using var workspace = await LoadCalculatorAsync(header + "#if FEATURE\nnamespace Contracts.Guarded;\n" +
             "public class Calculator { public int Add(int value) => value + 1; }\n#endif\n");
-        var (preview, store, gate) = await PreviewCalculatorAsync(workspace, hostRegistrationFile: null);
+        var (preview, store, gate) = await PreviewCalculatorAsync(workspace);
         using (gate)
         {
             var applyJson = await OrchestrationTools.ApplyComposite(gate,
@@ -204,33 +204,13 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
 
         var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             service.PreviewSplitServiceWithDiAsync(workspace.WorkspaceId, workspace.GetPath("Contracts", "Calculator.cs"),
-                "Calculator", [new SplitServicePartition("CalculatorPart", ["Add"])], null, CancellationToken.None));
+                "Calculator", [new SplitServicePartition("CalculatorPart", ["Add"])], CancellationToken.None));
 
         StringAssert.Contains(refusal.Message, "namespace");
         Assert.IsFalse(File.Exists(workspace.GetPath("Contracts", "CalculatorPart.cs")));
     }
 
-    [TestMethod]
-    public async Task Partition_OmitsHostRegistrationThatCannotNameAConditionalNamespace()
-    {
-        await using var workspace = await LoadCalculatorAsync(
-            "#if FEATURE\nnamespace Contracts.Chosen;\n#else\nnamespace Contracts.Alternate;\n#endif\n" +
-            "public class Calculator { public int Add(int value) => value + 1; }\n",
-            "namespace Contracts.Host\n{\n    public interface IRegistry { void AddScoped<T>(); }\n" +
-            "    public static class Setup\n    {\n        public static void Run(IRegistry services)\n        {\n" +
-            "#if FEATURE\n            services.AddScoped<Contracts.Chosen.Calculator>();\n" +
-            "#else\n            services.AddScoped<Contracts.Alternate.Calculator>();\n#endif\n        }\n    }\n}\n");
-        var hostPath = workspace.GetPath("Contracts", "Setup.cs");
-
-        var (preview, _, gate) = await PreviewCalculatorAsync(workspace, hostPath);
-        gate.Dispose();
-
-        Assert.IsFalse(preview.Changes.Any(change => change.FilePath == hostPath));
-        Assert.IsTrue(preview.Warnings!.Any(warning => warning.Contains("conditional", StringComparison.Ordinal)),
-            string.Join(Environment.NewLine, preview.Warnings ?? []));
-    }
-
-    private async Task<IsolatedWorkspaceScope> LoadCalculatorAsync(string source, string? host = null)
+    private async Task<IsolatedWorkspaceScope> LoadCalculatorAsync(string source)
     {
         var workspace = CreateIsolatedWorkspaceCopy();
         AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
@@ -248,8 +228,6 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
         await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Calculator.cs"), source);
         await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Unchanged.cs"),
             "namespace Contracts { public class Unchanged { public int Value() => 7; } }");
-        if (host is not null)
-            await File.WriteAllTextAsync(workspace.GetPath("Contracts", "Setup.cs"), host);
         await workspace.LoadAsync();
         await AssertContractsCompilesAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
         return workspace;
@@ -257,16 +235,16 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
 
     private static SymbolRefactorService CreateService(CompositePreviewStore store) =>
         new(WorkspaceManager, RefactoringService, EditService, new RestructureService(WorkspaceManager, PreviewStore),
-            store, DiRegistrationService, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+            store, Helpers.ForkStorageFixtureBoundary.ValidateAsync);
 
     private async Task<(RefactoringPreviewDto Preview, CompositePreviewStore Store, WorkspaceExecutionGate Gate)>
-        PreviewCalculatorAsync(IsolatedWorkspaceScope workspace, string? hostRegistrationFile)
+        PreviewCalculatorAsync(IsolatedWorkspaceScope workspace)
     {
         var store = new CompositePreviewStore();
         var gate = new WorkspaceExecutionGate(new ExecutionGateOptions(), WorkspaceManager);
         var json = await SymbolRefactorTools.PreviewSplitServiceWithDi(gate, CreateService(store), workspace.WorkspaceId,
             workspace.GetPath("Contracts", "Calculator.cs"), "Calculator",
-            [new SplitServicePartition("CalculatorPart", ["Add"])], hostRegistrationFile, CancellationToken.None);
+            [new SplitServicePartition("CalculatorPart", ["Add"])], CancellationToken.None);
         var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         Assert.IsFalse(string.IsNullOrWhiteSpace(preview.PreviewToken), json);
@@ -300,8 +278,7 @@ public sealed class SplitServiceReceivingNamespaceIntegrationTests : IsolatedWor
         try
         {
             var assembly = loadContext.LoadFromStream(stream);
-            var part = Activator.CreateInstance(assembly.GetType(metadataPrefix + "CalculatorPart", true)!)!;
-            var facade = Activator.CreateInstance(assembly.GetType(metadataPrefix + "Calculator", true)!, part)!;
+            var facade = Activator.CreateInstance(assembly.GetType(metadataPrefix + "Calculator", true)!)!;
             Assert.AreEqual(42, facade.GetType().GetMethod("Add")!.Invoke(facade, [41]));
             var unrelated = Activator.CreateInstance(assembly.GetType("Contracts.Unchanged", true)!)!;
             Assert.AreEqual(7, unrelated.GetType().GetMethod("Value")!.Invoke(unrelated, null));

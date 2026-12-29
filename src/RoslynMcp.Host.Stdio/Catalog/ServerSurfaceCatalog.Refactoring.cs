@@ -18,7 +18,7 @@ public static partial class ServerSurfaceCatalog
         Tool("change_signature_preview", "refactoring", "experimental", true, false, "Preview method and class/struct/record primary-constructor parameter changes atomically; last-parameter struct removal uses a marker constructor and explicit-zero addition retains runtime construction."),
         Tool("parameter_object_preview", "refactoring", "experimental", true, false, "Preview grouping N parameters of a method into a positional sealed record DTO with all callsites updated atomically."),
         Tool("symbol_refactor_preview", "refactoring", "experimental", true, false, "Composite preview chaining rename + edit + restructure operations into a single token."),
-        Tool("split_service_with_di_preview", "refactoring", "experimental", true, false, "Composite preview splitting a service into partitions + forwarding facade + DI-registration deltas."),
+        Tool("split_service_with_di_preview", "refactoring", "experimental", true, false, "Composite preview splitting a service into partitions constructed by a forwarding facade."),
         Tool("record_field_add_with_satellites_preview", "refactoring", "experimental", true, false, "Composite preview synthesizing coordinated edits for satellite members when a type gains a new field."),
         Tool("get_code_actions", "code-actions", "stable", true, false, "List Roslyn code fixes and refactorings at a location or selection range. Selection-range refactorings include introduce parameter and inline temporary variable. Pass endLine/endColumn for selection-range actions."),
         Tool("preview_code_action", "code-actions", "stable", true, false, "Preview a Roslyn code action before applying it."),

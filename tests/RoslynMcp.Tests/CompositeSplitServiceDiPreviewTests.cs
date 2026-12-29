@@ -1,4 +1,5 @@
-using System.Xml.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
@@ -7,9 +8,8 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// Exercises the <c>split_service_with_di_preview</c> composite preset on
-/// <see cref="SymbolRefactorService"/>. Covers the happy path (two public methods split into
-/// two partitions with forwarding facade + DI-registration rewrite) plus the fallback when no
-/// DI registration is discoverable.
+/// <see cref="SymbolRefactorService"/>: the facade keeps its constructor and creates the partitions,
+/// and the preview refuses shapes it cannot reproduce.
 /// </summary>
 [TestClass]
 public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestBase
@@ -26,74 +26,151 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         DisposeServices();
     }
 
+    // Guards: a transient dependency used by two partitions stays one instance; breaks if each
+    // partition resolves its own.
     [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Emits_Partitions_Facade_And_Di_Registration_Rewrite()
+    public async Task Split_Service_With_Di_Preview_Shares_One_Dependency_Instance_Across_Partitions()
+    {
+        const string source = """
+            namespace SampleLib;
+
+            public sealed class Ticket
+            {
+                private static int _last;
+                public int Id { get; } = System.Threading.Interlocked.Increment(ref _last);
+            }
+
+            public sealed class TransientService
+            {
+                private readonly Ticket _ticket;
+                public TransientService(Ticket ticket) { _ticket = ticket; }
+                public int Alpha() => _ticket.Id;
+                public int Beta() => _ticket.Id;
+            }
+            """;
+        await using var workspace = await ApplySplitAsync("TransientService", source);
+
+        await WithSampleLibAsync(workspace, assembly =>
+        {
+            var service = Construct(assembly.GetType("SampleLib.TransientService", throwOnError: true)!);
+
+            Assert.AreEqual(Invoke(service, "Alpha"), Invoke(service, "Beta"));
+        });
+    }
+
+    // Guards: callers that construct the service, and its registrations, are left alone; breaks if
+    // the facade constructor signature changes or the preview edits a registration file.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Leaves_Direct_Callers_And_Registrations_Unchanged()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-
-        var serviceFilePath = workspace.GetPath("SampleLib", "FooService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "namespace SampleLib;\n\npublic class FooService\n{\n    public string Alpha(string input) => input + \"-alpha\";\n\n    public string Beta(string input) => input + \"-beta\";\n}\n",
-            CancellationToken.None);
-
-        var registrationsFile = workspace.GetPath("SampleApp", "SplitServiceRegistration.cs");
-        await File.WriteAllTextAsync(
-            registrationsFile,
-            "using Microsoft.Extensions.DependencyInjection;\nusing SampleLib;\n\npublic static class SplitServiceRegistration\n{\n    public static void AddServices(IServiceCollection services)\n    {\n        services.AddTransient<FooService>();\n    }\n}\n",
-            CancellationToken.None);
-
+        var serviceFilePath = workspace.GetPath("SampleLib", "FactoryService.cs");
+        await File.WriteAllTextAsync(serviceFilePath,
+            "namespace SampleLib;\n\npublic class FactoryService\n{\n    private readonly System.Text.StringBuilder _log;\n\n" +
+            "    public FactoryService(System.Text.StringBuilder log) { _log = log; }\n\n" +
+            "    public int Alpha() => _log.Length;\n\n    public int Beta() => 1;\n}\n");
+        var registrationsPath = workspace.GetPath("SampleApp", "FactoryRegistrations.cs");
+        await File.WriteAllTextAsync(registrationsPath,
+            "using Microsoft.Extensions.DependencyInjection;\nusing SampleLib;\n\npublic static class FactoryRegistrations\n{\n" +
+            "    public static void Add(IServiceCollection services) =>\n" +
+            "        services.AddTransient<FactoryService>(_ => new FactoryService(new System.Text.StringBuilder()));\n}\n");
+        var registrations = await File.ReadAllBytesAsync(registrationsPath);
         AddDependencyInjectionReferences(workspace, "SampleApp");
         await workspace.LoadAsync(CancellationToken.None);
 
-        var compositeStore = new CompositePreviewStore();
-        var service = CreateSymbolRefactorService(compositeStore);
-        var preview = await service.PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "FooService",
-            new[]
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "FactoryService");
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+
+        Assert.IsNull(preview.Warnings);
+        Assert.IsFalse(preview.Changes.Any(change => change.FilePath.EndsWith("FactoryRegistrations.cs", StringComparison.Ordinal)));
+        CollectionAssert.AreEqual(registrations, await File.ReadAllBytesAsync(registrationsPath));
+        await AssertProjectCompilesAsync(workspace, "SampleApp", await File.ReadAllTextAsync(serviceFilePath));
+    }
+
+    // Guards: the source constructor's guards run in their original order; breaks if copies are
+    // reordered or moved behind partition construction.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Keeps_The_Constructor_Guard_Order()
+    {
+        const string source = """
+            namespace SampleLib;
+
+            public sealed class GuardedService
             {
-                new SplitServicePartition("FooServiceA", new[] { "Alpha" }),
-                new SplitServicePartition("FooServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: registrationsFile,
-            CancellationToken.None);
+                private readonly string _first;
+                private readonly string _second;
 
-        Assert.IsNull(preview.Warnings, "No warnings expected when the host registration file is supplied and contains a matching registration.");
+                public GuardedService(string first, string second)
+                {
+                    _second = second ?? throw new System.ArgumentNullException(nameof(second));
+                    _first = first ?? throw new System.ArgumentNullException(nameof(first));
+                }
 
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
+                public int Alpha() => _first.Length;
+                public int Beta() => _second.Length;
+            }
+            """;
+        await using var workspace = await ApplySplitAsync("GuardedService", source);
 
-        var partitionAContents = await File.ReadAllTextAsync(workspace.GetPath("SampleLib", "FooServiceA.cs"), CancellationToken.None);
-        var partitionBContents = await File.ReadAllTextAsync(workspace.GetPath("SampleLib", "FooServiceB.cs"), CancellationToken.None);
-        StringAssert.Contains(partitionAContents, "class FooServiceA",
-            "Partition A file must declare FooServiceA.");
-        StringAssert.Contains(partitionAContents, "Alpha(string input)",
-            "Partition A must carry the Alpha method implementation.");
-        StringAssert.Contains(partitionBContents, "class FooServiceB",
-            "Partition B file must declare FooServiceB.");
-        StringAssert.Contains(partitionBContents, "Beta(string input)",
-            "Partition B must carry the Beta method implementation.");
+        await WithSampleLibAsync(workspace, assembly =>
+        {
+            var constructor = assembly.GetType("SampleLib.GuardedService", throwOnError: true)!.GetConstructors().Single();
 
-        var facadeContents = await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None);
-        StringAssert.Contains(facadeContents, "private readonly FooServiceA",
-            "Facade must hold the partition-A implementation in a private readonly field.");
-        StringAssert.Contains(facadeContents, "private readonly FooServiceB",
-            "Facade must hold the partition-B implementation in a private readonly field.");
-        StringAssert.Contains(facadeContents, "public FooService(FooServiceA",
-            "Facade must inject partitions through its public constructor.");
-        StringAssert.Contains(facadeContents, "_fooServiceA.Alpha(input)",
-            "Facade must forward Alpha to the injected partition-A implementation.");
-        StringAssert.Contains(facadeContents, "_fooServiceB.Beta(input)",
-            "Facade must forward Beta to the injected partition-B implementation.");
+            var failure = Assert.ThrowsExactly<TargetInvocationException>(() =>
+                constructor.Invoke(new object?[constructor.GetParameters().Length]));
+            Assert.AreEqual("second", Assert.IsInstanceOfType<ArgumentNullException>(failure.InnerException).ParamName);
+        });
+    }
 
-        var registrationsContents = await File.ReadAllTextAsync(registrationsFile, CancellationToken.None);
-        StringAssert.Contains(registrationsContents, "services.AddTransient<FooServiceA>()",
-            "Host registration must register partition A with the inferred lifetime.");
-        StringAssert.Contains(registrationsContents, "services.AddTransient<FooServiceB>()",
-            "Host registration must register partition B with the inferred lifetime.");
-        StringAssert.Contains(registrationsContents, "services.AddTransient<FooService>()",
-            "Host registration must keep the facade available so existing consumers keep working.");
+    // Guards: a boxing copy is evaluated once; breaks if facade and partition each convert the
+    // parameter and so hold different instances.
+    [TestMethod]
+    public async Task Split_Service_With_Di_Preview_Converts_A_Constructor_Value_Once()
+    {
+        const string source = """
+            namespace SampleLib;
+
+            public sealed class BoxingService
+            {
+                private readonly object _token;
+                public BoxingService(int token) { _token = token; }
+                public object Alpha() => _token;
+                public object Kept() => _token;
+            }
+            """;
+        await using var workspace = await ApplySplitAsync("BoxingService", source, "Alpha");
+
+        await WithSampleLibAsync(workspace, assembly =>
+        {
+            var service = Construct(assembly.GetType("SampleLib.BoxingService", throwOnError: true)!, 7);
+
+            Assert.AreSame(Invoke(service, "Alpha"), Invoke(service, "Kept"));
+        });
+    }
+
+    // Guards: constructor and type shapes whose split output must compile. ConstDefault and
+    // Colliding break if the facade stops keeping the source signature; Struct if a struct without a
+    // constructor gets only field initializers (CS8983); Keyword if an assignment drops the `@`.
+    [TestMethod]
+    [DataRow("ConstDefaultService",
+        "public sealed class ConstDefaultService\n{\n    private const int Def = 3;\n    private readonly int _n;\n" +
+        "    public ConstDefaultService(int n = Def) { _n = n; }\n    public int Alpha() => _n;\n    public int Beta() => 2;\n}\n")]
+    [DataRow("CollidingService",
+        "public sealed class CollidingService\n{\n    private readonly string _name;\n" +
+        "    public CollidingService(string collidingServiceA) { _name = collidingServiceA; }\n" +
+        "    public int Alpha() => 1;\n    public int Beta() => 2;\n    public int Kept() => _name.Length;\n}\n")]
+    [DataRow("StructService",
+        "public struct StructService\n{\n    public int Alpha() => 1;\n    public int Beta() => 2;\n}\n")]
+    [DataRow("KeywordService",
+        "public sealed class KeywordService\n{\n    private readonly int @event;\n" +
+        "    public KeywordService(int @event) => this.@event = @event;\n" +
+        "    public int Alpha() => @event;\n    public int Beta() => @event;\n    public int Kept() => @event;\n}\n")]
+    public async Task Split_Service_With_Di_Preview_Emits_Compiling_Output(string typeName, string declaration)
+    {
+        await using var workspace = await ApplySplitAsync(typeName, "namespace SampleLib;\n\n" + declaration);
+
+        await AssertSampleLibCompilesAsync(
+            workspace, await File.ReadAllTextAsync(workspace.GetPath("SampleLib", typeName + ".cs")));
     }
 
     // composite-preview-complete-review: turns red if a truncated split-service diff yields a token.
@@ -169,7 +246,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 new SplitServicePartition("JobQueueWriter", new[] { "EnqueueAsync" }),
                 new SplitServicePartition("JobQueueReader", new[] { "TryDequeue" }),
             },
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
@@ -187,11 +263,11 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             "Reader partition must also migrate the shared _channel field referenced by TryDequeue.");
 
         // Each partition gets a synthesized ctor that accepts and assigns its migrated fields.
-        StringAssert.Contains(writerPartition, "public JobQueueWriter(Channel<int> channel)",
+        StringAssert.Contains(writerPartition, "internal JobQueueWriter(Channel<int> copiedChannel)",
             "Writer partition needs a constructor taking the migrated field as a parameter.");
-        StringAssert.Contains(writerPartition, "_channel = channel",
+        StringAssert.Contains(writerPartition, "this._channel = copiedChannel;",
             "Writer partition ctor body must assign the constructor parameter to the field.");
-        StringAssert.Contains(readerPartition, "public JobQueueReader(Channel<int> channel)",
+        StringAssert.Contains(readerPartition, "internal JobQueueReader(Channel<int> copiedChannel)",
             "Reader partition needs a constructor taking the migrated field as a parameter.");
 
         // The partition keeps the original `async` modifier on its method (it does the awaiting).
@@ -277,7 +353,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 new SplitServicePartition("ShapeAreaService", new[] { "Area" }),
                 new SplitServicePartition("ShapePerimeterService", new[] { "Perimeter" }),
             },
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
@@ -320,11 +395,9 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     [TestMethod]
     public async Task Split_Service_With_Di_Preview_Generated_Constructors_Reproduce_The_Source_Constructor()
     {
-        // Both generated constructors must reproduce exactly the source constructor's copies:
-        // the original parameter type (List<int>, not the field's IEnumerable<int>), the original
-        // `?? throw` guard, only the declarators the constructor assigned (`_a`, not `_b`), and
-        // no parameter for a field the constructor never assigned (`_calls`), which DI could
-        // never resolve.
+        // The facade constructor keeps the source signature and `?? throw` guard, and hands the
+        // partition exactly the copied declarators (`_a`, not `_b`), never a field the constructor
+        // did not assign (`_calls`).
         await using var workspace = CreateIsolatedWorkspaceCopy();
 
         var serviceFilePath = workspace.GetPath("SampleLib", "InjectionService.cs");
@@ -350,7 +423,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             serviceFilePath,
             "InjectionService",
             new[] { new SplitServicePartition("InjectionMovedService", new[] { "Moved" }) },
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
@@ -359,20 +431,22 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         var partitionContents = await File.ReadAllTextAsync(
             workspace.GetPath("SampleLib", "InjectionMovedService.cs"), CancellationToken.None);
         var evidence = $"--- facade ---\n{facadeContents}\n--- partition ---\n{partitionContents}";
-        const string guard = "_items = items ?? throw new System.ArgumentNullException(nameof(items));";
+        const string guard =
+            "System.Collections.Generic.IEnumerable<int> copiedItems = items ?? throw new System.ArgumentNullException(nameof(items));";
 
         StringAssert.Contains(partitionContents,
-            "public InjectionMovedService(System.Collections.Generic.List<int> items, string a)",
-            $"The partition constructor must take the source parameters, in source order, and nothing else.\n{evidence}");
-        StringAssert.Contains(partitionContents, guard, $"The partition constructor must keep the null guard.\n{evidence}");
-        StringAssert.Contains(partitionContents, "this._a = a;", $"The partition must assign the constructor-copied declarator.\n{evidence}");
-        Assert.IsTrue(
-            partitionContents.IndexOf("this._a = a;", StringComparison.Ordinal) < partitionContents.IndexOf(guard, StringComparison.Ordinal),
-            $"Assignments must keep source statement order so the same guard throws first.\n{evidence}");
+            "internal InjectionMovedService(string copiedA, System.Collections.Generic.IEnumerable<int> copiedItems)",
+            $"The partition constructor must take the copied values, in statement order, and nothing else.\n{evidence}");
+        StringAssert.Contains(partitionContents, "this._a = copiedA;", $"The partition must assign the copied declarator.\n{evidence}");
         StringAssert.Contains(facadeContents,
-            "public InjectionService(InjectionMovedService injectionMovedService, System.Collections.Generic.List<int> items)",
-            $"The facade constructor must inject the retained field with its source parameter type.\n{evidence}");
+            "public InjectionService(System.Collections.Generic.List<int> items, string a)",
+            $"The facade constructor must keep the source signature.\n{evidence}");
         StringAssert.Contains(facadeContents, guard, $"The facade constructor must keep the null guard.\n{evidence}");
+        StringAssert.Contains(facadeContents, "new InjectionMovedService(copiedA, copiedItems)",
+            $"The facade must create the partition with the copied values.\n{evidence}");
+        Assert.IsTrue(
+            facadeContents.IndexOf("string copiedA = a;", StringComparison.Ordinal) < facadeContents.IndexOf(guard, StringComparison.Ordinal),
+            $"Copies must keep source statement order so the same guard throws first.\n{evidence}");
 
         await AssertSampleLibCompilesAsync(workspace, evidence);
     }
@@ -414,16 +488,16 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             serviceFilePath,
             "LoggedService",
             new[] { new SplitServicePartition("MovedService", new[] { "Moved" }) },
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
 
         var facadeContents = await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None);
-        StringAssert.Contains(facadeContents, "public LoggedService(MovedService movedService, System.IO.TextWriter log)",
-            $"The facade constructor must inject the retained field its dropped constructor assigned.\n--- facade ---\n{facadeContents}");
-        StringAssert.Contains(facadeContents, "_log = log;",
+        StringAssert.Contains(facadeContents, "public LoggedService(System.IO.TextWriter log)",
+            $"The facade constructor must keep the source signature.\n--- facade ---\n{facadeContents}");
+        StringAssert.Contains(facadeContents, "this._log = copiedLog;",
             "The facade constructor must assign the retained field.");
+        StringAssert.Contains(facadeContents, "new MovedService(copiedLog)");
     }
 
     [TestMethod]
@@ -450,7 +524,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             serviceFilePath,
             "PlainLoggedService",
             new[] { new SplitServicePartition("PlainMovedService", new[] { "Moved" }) },
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
@@ -458,23 +531,17 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         var facadeContents = await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None);
         var partitionContents = await File.ReadAllTextAsync(
             workspace.GetPath("SampleLib", "PlainMovedService.cs"), CancellationToken.None);
-        foreach (var (label, contents) in new[] { ("facade", facadeContents), ("partition", partitionContents) })
-        {
-            StringAssert.Contains(contents, "this.log = log;",
-                $"The {label} constructor must qualify the field so the parameter is not assigned to itself.\n--- {label} ---\n{contents}");
-            Assert.IsFalse(
-                System.Text.RegularExpressions.Regex.IsMatch(contents, @"(?<![.\w])log = log;"),
-                $"The {label} constructor must not emit a self-assignment.\n--- {label} ---\n{contents}");
-        }
+        StringAssert.Contains(facadeContents, "this.log = copiedLog;", facadeContents);
+        StringAssert.Contains(partitionContents, "this.log = copiedLog;", partitionContents);
     }
 
     [TestMethod]
     public async Task Split_Service_With_Di_Preview_Refuses_Constructor_Shapes_The_Facade_Cannot_Reproduce()
     {
-        // The facade replaces every instance constructor with a generated one, so any shape it
+        // The facade rewrites the instance constructor, so any shape it
         // cannot reproduce faithfully must be refused rather than silently emitted: primary or
         // chained constructors (CS8862/CS7036), constructor logic beyond parameter-to-field
-        // copies, shared mutable state, and constructor parameter-name collisions.
+        // copies, shared mutable state, and private nested field types.
         var cases = new (string TypeName, string Source, string ExpectedFragment)[]
         {
             ("PrimaryService",
@@ -528,11 +595,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "    public InitializedMigratedService(int retries) { _retries = retries; }\n" +
                 "    public int A() => _retries;\n    public int B() => 2;\n}\n",
                 "_retries"),
-            // A copied parameter default naming a source-type constant would not compile in the partition.
-            ("ConstDefaultService",
-                "namespace SampleLib;\n\npublic sealed class ConstDefaultService\n{\n    private const int Def = 3;\n    private readonly int _n;\n" +
-                "    public ConstDefaultService(int n = Def) { _n = n; }\n    public int A() => _n;\n    public int B() => 2;\n}\n",
-                "'Def'"),
             // `x = x;` assigns the parameter to itself; it is not a copy into the same-named field.
             ("SelfAssignService",
                 "namespace SampleLib;\n\npublic sealed class SelfAssignService\n{\n    private readonly int x;\n" +
@@ -545,12 +607,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "    public OverloadedService() { }\n    public OverloadedService(string name) { _name = name; }\n" +
                 "    public int A() => 1;\n    public int B() => _name.Length;\n}\n",
                 "2 instance constructors"),
-            // Retained field's constructor parameter and the partition map to the same facade constructor parameter.
-            ("CollidingService",
-                "namespace SampleLib;\n\npublic sealed class CollidingService\n{\n    private readonly string _name;\n" +
-                "    public CollidingService(string collidingServicePart) { _name = collidingServicePart; }\n" +
-                "    public int A() => 1;\n    public int B() => _name.Length;\n}\n",
-                "declared twice"),
             // Another part of a partial type may declare a second constructor the facade cannot see.
             ("PartialService",
                 "namespace SampleLib;\n\npublic sealed partial class PartialService\n{\n    public int A() => 1;\n    public int B() => 2;\n}\n",
@@ -560,6 +616,16 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "namespace SampleLib;\n\npublic sealed class FieldClashService\n{\n    private int _fieldClashServicePart;\n" +
                 "    public int A() => 1;\n    public int B() => _fieldClashServicePart;\n}\n",
                 "'_fieldClashServicePart'"),
+            // The partition would declare a field of a nested type it does not contain (CS0246).
+            ("NestedInjectedService",
+                "namespace SampleLib;\n\npublic sealed class NestedInjectedService\n{\n    private sealed class Options { }\n" +
+                "    private readonly Options _options;\n    private NestedInjectedService(Options options) { _options = options; }\n" +
+                "    public int A() => _options.GetHashCode();\n    public int B() => 2;\n}\n",
+                "'Options'"),
+            ("NestedInitializedService",
+                "namespace SampleLib;\n\npublic sealed class NestedInitializedService\n{\n    private sealed class Options { }\n" +
+                "    private readonly Options _options = new();\n    public int A() => _options.GetHashCode();\n    public int B() => 2;\n}\n",
+                "'Options'"),
         };
 
         // Cases that need a second partition (method "B") to reproduce cross-partition sharing.
@@ -585,10 +651,9 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 serviceFilePath,
                 typeName,
                 partitions,
-                hostRegistrationFile: null,
                 CancellationToken.None));
             StringAssert.Contains(ex.Message, expectedFragment, $"Refusal for '{typeName}' must explain the unsupported constructor shape.");
-            foreach (var sourceText in new[] { Path.GetDirectoryName(serviceFilePath)!, "base(1)", "x = x", "int n = Def" })
+            foreach (var sourceText in new[] { Path.GetDirectoryName(serviceFilePath)!, "base(1)", "x = x" })
             {
                 Assert.IsFalse(ex.Message.Contains(sourceText, StringComparison.OrdinalIgnoreCase),
                     $"Refusal for '{typeName}' must not publish a path or copied source: {ex.Message}");
@@ -622,7 +687,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 shape == "document" ? workspace.GetPath("SampleLib", "PRIVATE_missing.cs") : serviceFilePath,
                 shape == "type" ? "PRIVATE_type" : "ShapeService",
                 [new SplitServicePartition("ShapeServicePart", shape == "method" ? ["A", "PRIVATE_member"] : ["A"])],
-                hostRegistrationFile: null,
                 CancellationToken.None));
 
         StringAssert.Contains(ex.Message, expectedFragment);
@@ -677,7 +741,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 serviceFilePath,
                 "OverwriteService",
                 partitions,
-                hostRegistrationFile: null,
                 CancellationToken.None));
             StringAssert.Contains(ex.Message, expectedFragment, $"Refusal for the '{label}' collision must name the conflict.");
             Assert.IsFalse(
@@ -715,1070 +778,66 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             serviceFilePath,
             "OverwriteService",
             [new SplitServicePartition(partitionTypeName, ["A"])],
-            hostRegistrationFile: null,
             CancellationToken.None);
 
         Assert.IsNotNull(preview.PreviewToken);
     }
 
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Returns_Warning_When_Registration_Not_Found()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleLib", "BarService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "namespace SampleLib;\n\npublic class BarService\n{\n    public int Add(int a, int b) => a + b;\n\n    public int Subtract(int a, int b) => a - b;\n}\n",
-            CancellationToken.None);
-
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var service = CreateSymbolRefactorService(compositeStore);
-        var preview = await service.PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "BarService",
-            new[]
-            {
-                new SplitServicePartition("BarServiceAdd", new[] { "Add" }),
-                new SplitServicePartition("BarServiceSubtract", new[] { "Subtract" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings, "A warning must be attached when no DI registration is discoverable.");
-        Assert.IsTrue(
-            preview.Warnings!.Any(warning => warning.Contains("No DI registration", StringComparison.Ordinal)),
-            "Fallback warning must mention the missing registration.");
-
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
-
-        // Partition and facade mutations still apply so the preview is useful even without DI.
-        Assert.IsTrue(File.Exists(workspace.GetPath("SampleLib", "BarServiceAdd.cs")));
-        Assert.IsTrue(File.Exists(workspace.GetPath("SampleLib", "BarServiceSubtract.cs")));
-    }
-
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Split_Service_With_Di_Preview_Combines_Same_File_Registration_With_Facade_Edit(bool passSourceAsHostRegistrationFile)
-    {
-        // split-service-compose-same-file-registration-mutation: the service and its registration
-        // live in one file. The facade edit and the registration rewrite used to be staged as two
-        // full-text replacements of that path; apply is last-wins, so the facade was silently lost.
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleApp", "SameFileService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleApp;\n\n" +
-            "public class SameFileService\n{\n    public string Alpha(string input) => input + \"-alpha\";\n\n    public string Beta(string input) => input + \"-beta\";\n}\n\n" +
-            "public static class SameFileRegistrations\n{\n    public static void AddServices(IServiceCollection services)\n    {\n        services.AddTransient<SameFileService>();\n    }\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "SameFileService",
-            new[]
-            {
-                new SplitServicePartition("SameFileServiceA", new[] { "Alpha" }),
-                new SplitServicePartition("SameFileServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: passSourceAsHostRegistrationFile ? serviceFilePath : null,
-            CancellationToken.None);
-
-        // GUARD: a registration in a sibling type that stays in the facade file is the valid case; it must not warn.
-        Assert.IsNull(preview.Warnings, "A same-file registration in a sibling type is valid and must not warn.");
-        StringAssert.Contains(preview.Description, "DI-registration rewrite");
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, serviceFilePath)),
-            "The source file must be reviewed as one combined diff, not one diff per staged edit.");
-        var stored = compositeStore.Retrieve(preview.PreviewToken, null)
-            ?? throw new AssertFailedException("Composite preview token not found.");
-        Assert.AreEqual(1, stored.Mutations.Count(mutation => PathsEqual(mutation.FilePath, serviceFilePath)),
-            "The source file must be staged as exactly one mutation.");
-
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
-
-        var contents = await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None);
-        StringAssert.Contains(contents, "public SameFileService(SameFileServiceA", "The facade edit must survive.");
-        StringAssert.Contains(contents, "_sameFileServiceA.Alpha(input)", "The facade must forward Alpha.");
-        Assert.IsFalse(contents.Contains("\"-alpha\"", StringComparison.Ordinal), "The original Alpha body must be gone from the facade.");
-        StringAssert.Contains(contents, "services.AddTransient<SameFileServiceA>()");
-        StringAssert.Contains(contents, "services.AddTransient<SameFileServiceB>()");
-        StringAssert.Contains(contents, "services.AddTransient<SameFileService>()");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", $"--- combined file ---\n{contents}");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Warns_When_Same_File_Registration_Moves_With_Its_Member()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleApp", "MovedRegService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleApp;\n\n" +
-            "public class MovedRegService\n{\n    public void Register(IServiceCollection services)\n    {\n        services.AddTransient<MovedRegService>();\n    }\n\n    public int Beta(int x) => x + 1;\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "MovedRegService",
-            new[]
-            {
-                new SplitServicePartition("MovedRegServiceA", new[] { "Register" }),
-                new SplitServicePartition("MovedRegServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings);
-        Assert.IsTrue(
-            preview.Warnings!.Any(warning => warning.Contains("MovedRegServiceA", StringComparison.Ordinal)
-                && warning.Contains("manual", StringComparison.OrdinalIgnoreCase)),
-            $"The warning must name the partition that received the registration. Warnings:\n{string.Join("\n", preview.Warnings!)}");
-        Assert.IsFalse(preview.Description.Contains("DI-registration rewrite", StringComparison.Ordinal),
-            "No registration rewrite was staged, so the description must not claim one.");
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, serviceFilePath)));
-
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
-
-        StringAssert.Contains(
-            await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None),
-            "public MovedRegService(MovedRegServiceA", "The facade edit must survive.");
-        StringAssert.Contains(
-            await File.ReadAllTextAsync(workspace.GetPath("SampleApp", "MovedRegServiceA.cs"), CancellationToken.None),
-            "services.AddTransient<MovedRegService>();", "The moved registration statement lives on, unchanged, in the partition.");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Retained_Registration_And_Warns_About_Moved_One()
-    {
-        // Match-count based: one registration stays in the facade (rewritten), one moves with its method.
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleApp", "MixedRegService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleApp;\n\n" +
-            "public class MixedRegService\n{\n" +
-            "    public static void RegisterRetained(IServiceCollection services)\n    {\n        services.AddTransient<MixedRegService>();\n    }\n\n" +
-            "    public void RegisterMoved(IServiceCollection services)\n    {\n        services.AddTransient<MixedRegService>();\n    }\n\n" +
-            "    public int Beta(int x) => x + 1;\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "MixedRegService",
-            new[]
-            {
-                new SplitServicePartition("MixedRegServiceA", new[] { "RegisterMoved" }),
-                new SplitServicePartition("MixedRegServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        StringAssert.Contains(preview.Description, "DI-registration rewrite");
-        Assert.IsNotNull(preview.Warnings);
-        Assert.IsTrue(
-            preview.Warnings!.Any(warning => warning.Contains("MixedRegServiceA", StringComparison.Ordinal)
-                && warning.Contains("manual", StringComparison.OrdinalIgnoreCase)),
-            $"The moved registration must be reported even though another registration was rewritten. Warnings:\n{string.Join("\n", preview.Warnings!)}");
-
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
-
-        var contents = await File.ReadAllTextAsync(serviceFilePath, CancellationToken.None);
-        StringAssert.Contains(contents, "services.AddTransient<MixedRegServiceA>()", "The retained registration is rewritten to the partitions plus the facade.");
-        StringAssert.Contains(contents, "services.AddTransient<MixedRegServiceB>()");
-        StringAssert.Contains(contents, "public MixedRegService(MixedRegServiceA", "The facade edit must survive.");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Gives_Generic_Warning_When_Dropped_Registration_Is_Not_In_A_Partitioned_Method()
-    {
-        // A field that only a partitioned method uses migrates to that partition and is dropped from
-        // the facade. A registration inside its initializer lambda is dropped without sitting in any
-        // partitioned METHOD, so there is no partition to name: the warning is the generic one.
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleApp", "FieldRegService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using System;\nusing Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleApp;\n\n" +
-            "public class FieldRegService\n{\n    private readonly Action<IServiceCollection> _register = services =>\n    {\n        services.AddTransient<FieldRegService>();\n    };\n\n" +
-            "    public void Alpha(IServiceCollection services) => _register(services);\n\n    public int Beta(int x) => x + 2;\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "FieldRegService",
-            new[]
-            {
-                new SplitServicePartition("FieldRegServiceA", new[] { "Alpha" }),
-                new SplitServicePartition("FieldRegServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings);
-        Assert.IsTrue(
-            preview.Warnings!.Any(warning => warning.Contains("not carried onto the facade", StringComparison.Ordinal)),
-            $"A dropped registration outside any partitioned method needs the generic warning. Warnings:\n{string.Join("\n", preview.Warnings!)}");
-        Assert.IsFalse(
-            preview.Warnings!.Any(warning => warning.Contains("moved to partition", StringComparison.Ordinal)),
-            "No partitioned method held the registration statement, so no partition may be named.");
-        Assert.IsFalse(preview.Description.Contains("DI-registration rewrite", StringComparison.Ordinal));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Names_Partition_Of_Dropped_Registration_Under_Project_Defines()
-    {
-        // SPLIT_FEATURE is defined for the project, so the registration method is live code and
-        // partition A owns it. The statement's offset is inside the method body, not in disabled text.
-        // A default-option reparse would treat the #if block as disabled text and attribute the
-        // statement to Beta, the next member.
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var libProjectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
-        var libProject = XDocument.Load(libProjectPath);
-        libProject.Root!.Add(new XElement("PropertyGroup", new XElement("DefineConstants", "SPLIT_FEATURE")));
-        libProject.Save(libProjectPath);
-        var serviceFilePath = workspace.GetPath("SampleLib", "DefineSplitService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleLib;\n\n" +
-            "public class DefineSplitService\n{\n    public int Alpha(int x) => x + 1;\n\n" +
-            "#if SPLIT_FEATURE\n    public void Register(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitService>();\n    }\n#endif\n\n" +
-            "    public int Beta(int x) => x + 2;\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleLib");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "DefineSplitService",
-            new[]
-            {
-                new SplitServicePartition("DefineSplitServiceA", new[] { "Alpha", "Register" }),
-                new SplitServicePartition("DefineSplitServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings);
-        var movedWarning = preview.Warnings!.SingleOrDefault(warning => warning.Contains("moved to partition", StringComparison.Ordinal));
-        Assert.IsNotNull(movedWarning, $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
-        StringAssert.Contains(movedWarning, "'DefineSplitServiceA'", "The registration lives in partition A's method.");
-        Assert.IsFalse(
-            movedWarning.Contains("DefineSplitServiceB", StringComparison.Ordinal),
-            $"Partition B does not own the registration statement. Warning: {movedWarning}");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Ignores_Disabled_Registration_Between_Members_When_Define_Is_Absent()
-    {
-        // SPLIT_FEATURE is not defined. The enabled registration in Alpha is the only live statement
-        // dropped from the facade. The disabled registration in the #if block before Beta is not code
-        // and must not be counted as moved to partition B.
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleLib", "DefineSplitTwoService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleLib;\n\n" +
-            "public class DefineSplitTwoService\n{\n    public void Alpha(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitTwoService>();\n    }\n\n" +
-            "#if SPLIT_FEATURE\n    public void Gamma(IServiceCollection services)\n    {\n        services.AddTransient<DefineSplitTwoService>();\n    }\n#endif\n\n" +
-            "    public int Beta(int x) => x + 2;\n}\n",
-            CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleLib");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "DefineSplitTwoService",
-            new[]
-            {
-                new SplitServicePartition("DefineSplitTwoServiceA", new[] { "Alpha" }),
-                new SplitServicePartition("DefineSplitTwoServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: null,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings);
-        var movedWarning = preview.Warnings!.SingleOrDefault(warning => warning.Contains("moved to partition", StringComparison.Ordinal));
-        Assert.IsNotNull(movedWarning, $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
-        StringAssert.Contains(movedWarning, "1 'DefineSplitTwoService' DI registration statement(s)", "Only the live registration is counted.");
-        StringAssert.Contains(movedWarning, "'DefineSplitTwoServiceA'");
-        Assert.IsFalse(
-            movedWarning.Contains("DefineSplitTwoServiceB", StringComparison.Ordinal),
-            $"The disabled registration is not partition B's statement. Warning: {movedWarning}");
-        Assert.IsFalse(
-            preview.Warnings!.Any(warning => warning.Contains("not carried onto the facade", StringComparison.Ordinal)),
-            $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Description_Omits_Rewrite_Suffix_When_Registration_Found_But_Not_Rewritten()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleLib", "NoMatchService.cs");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            "namespace SampleLib;\n\npublic class NoMatchService\n{\n    public int Alpha(int x) => x + 1;\n\n    public int Beta(int x) => x + 2;\n}\n",
-            CancellationToken.None);
-        // The call is found by the registration scan, but it is not a standalone `services.AddX<T>();` statement.
-        var registrationsFile = workspace.GetPath("SampleApp", "NoMatchRegistration.cs");
-        const string registrationText =
-            "using Microsoft.Extensions.DependencyInjection;\nusing SampleLib;\n\npublic static class NoMatchRegistration\n{\n    public static void AddServices(IServiceCollection services)\n    {\n        _ = services.AddTransient<NoMatchService>();\n    }\n}\n";
-        await File.WriteAllTextAsync(registrationsFile, registrationText, CancellationToken.None);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var compositeStore = new CompositePreviewStore();
-        var preview = await CreateSymbolRefactorService(compositeStore).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            "NoMatchService",
-            new[]
-            {
-                new SplitServicePartition("NoMatchServiceA", new[] { "Alpha" }),
-                new SplitServicePartition("NoMatchServiceB", new[] { "Beta" }),
-            },
-            hostRegistrationFile: registrationsFile,
-            CancellationToken.None);
-
-        Assert.IsNotNull(preview.Warnings);
-        Assert.IsTrue(
-            preview.Warnings!.Any(warning => warning.Contains("no textual rewrite matched", StringComparison.Ordinal)),
-            $"Warnings:\n{string.Join("\n", preview.Warnings!)}");
-        Assert.AreEqual("Split service 'NoMatchService' into 2 partition(s) with forwarding facade", preview.Description,
-            "No registration rewrite was staged, so the description must not claim one.");
-        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, registrationsFile)));
-        await ApplyMutationsAsync(compositeStore, preview.PreviewToken, CancellationToken.None);
-        Assert.AreEqual(registrationText, await File.ReadAllTextAsync(registrationsFile, CancellationToken.None));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Every_Registration_File_With_Its_Own_Lifetime()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "MultiRegService", " : IMultiReg",
-            "public interface IMultiReg { int Alpha(int x); }\n\n");
-        var first = await WriteRegistrationsAsync(workspace, "FirstRegistrations", "        services.AddTransient<MultiRegService>();\n");
-        var second = await WriteRegistrationsAsync(workspace, "SecondRegistrations", "        services.AddSingleton<IMultiReg, MultiRegService>();\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "MultiRegService");
-
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, first)));
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, second)));
-        AssertWarning(preview, "more than one lifetime");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        AssertContainsNormalized(await File.ReadAllTextAsync(first),
-            "services.AddTransient<MultiRegServiceA>();\n        services.AddTransient<MultiRegServiceB>();\n        services.AddTransient<MultiRegService>();");
-        AssertContainsNormalized(await File.ReadAllTextAsync(second),
-            "services.AddSingleton<MultiRegServiceA>();\n        services.AddSingleton<MultiRegServiceB>();\n        services.AddSingleton<IMultiReg, MultiRegService>();");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "multi-file");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Keeps_Each_Lifetime_Of_Two_Registrations_In_One_File()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "TwoLifeService");
-        var registrations = await WriteRegistrationsAsync(workspace, "TwoLifeRegistrations",
-            "        services.AddTransient<TwoLifeService>();\n        services.AddScoped<TwoLifeService>();\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "TwoLifeService");
-
-        AssertWarning(preview, "more than one lifetime");
-        Assert.HasCount(1, preview.Warnings!, string.Join("\n", preview.Warnings!));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        AssertContainsNormalized(contents, "services.AddScoped<TwoLifeServiceB>();\n        services.AddScoped<TwoLifeService>();");
-        AssertContainsNormalized(contents, "services.AddTransient<TwoLifeServiceB>();\n        services.AddTransient<TwoLifeService>();");
-    }
-
-    [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Source_File_Registrations_When_Host_Differs(bool hostHasRegistration)
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleApp", "HostSplitService.cs");
-        var source =
-            "using Microsoft.Extensions.DependencyInjection;\nusing Microsoft.Extensions.DependencyInjection.Extensions;\n\nnamespace SampleApp;\n\n" +
-            "public class HostSplitService\n{\n    public void Register(IServiceCollection services)\n    {\n        services.AddScoped<HostSplitService>();\n    }\n\n" +
-            "    public int Beta(int x) => x + 2;\n}\n\n" +
-            "public sealed class HostBuilderShim\n{\n    public IServiceCollection Services { get; } = null!;\n}\n\n" +
-            "public static class HostSplitSiblings\n{\n    public static void Add(IServiceCollection services, HostBuilderShim builder)\n    {\n" +
-            "        services.AddSingleton<HostSplitService>();\n" +
-            "        builder.Services.AddTransient<HostSplitService>();\n" +
-            "        services.TryAddSingleton<HostSplitService>();\n    }\n}\n";
-        await File.WriteAllTextAsync(serviceFilePath, source);
-        var host = await WriteRegistrationsAsync(workspace, "HostRegistrations",
-            hostHasRegistration ? "        services.AddTransient<HostSplitService>();\n" : string.Empty);
-        await File.WriteAllTextAsync(host, (await File.ReadAllTextAsync(host)).Replace("using SampleLib;", "using SampleApp;", StringComparison.Ordinal));
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(
-            workspace, serviceFilePath, "HostSplitService", host, firstMember: "Register", secondMember: "Beta");
-
-        AssertWarning(preview, "moved to partition 'HostSplitServiceA'");
-        AssertWarning(preview, $"HostSplitService.cs':{LineOf(source, "TryAddSingleton")}: TryAdd");
-        if (!hostHasRegistration)
-            AssertWarning(preview, "No DI registration for 'HostSplitService' was found in");
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, serviceFilePath)));
-        Assert.AreEqual(hostHasRegistration ? 1 : 0, preview.Changes.Count(change => PathsEqual(change.FilePath, host)));
-
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var updatedSource = await File.ReadAllTextAsync(serviceFilePath);
-        AssertContainsNormalized(updatedSource,
-            "services.AddSingleton<HostSplitServiceA>();\n        services.AddSingleton<HostSplitServiceB>();\n        services.AddSingleton<HostSplitService>();");
-        AssertContainsNormalized(updatedSource,
-            "builder.Services.AddTransient<HostSplitServiceA>();\n        builder.Services.AddTransient<HostSplitServiceB>();\n        builder.Services.AddTransient<HostSplitService>();");
-        if (hostHasRegistration)
-        {
-            AssertContainsNormalized(await File.ReadAllTextAsync(host), "services.AddTransient<HostSplitServiceA>();");
-        }
-
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "host differs");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Warns_About_Registrations_Outside_The_Supplied_Host()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "ElsewhereService");
-        var host = await WriteRegistrationsAsync(workspace, "ChosenRegistrations", "        services.AddTransient<ElsewhereService>();\n");
-        var other = await WriteRegistrationsAsync(workspace, "OtherRegistrations", "        services.AddTransient<ElsewhereService>();\n");
-        var otherText = await File.ReadAllTextAsync(other);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "ElsewhereService", host);
-
-        AssertWarning(preview, $"OtherRegistrations.cs':{LineOf(otherText, "services.AddTransient")}: no textual rewrite matched");
-        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, other)));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Warns_About_TryAdd_Outside_The_Supplied_Host()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "TryElsewhereService");
-        var host = await WriteRegistrationsAsync(workspace, "TryChosenRegistrations", "        services.AddTransient<TryElsewhereService>();\n");
-        var other = await WriteRegistrationsAsync(workspace, "TryOtherRegistrations",
-            "        services.TryAddSingleton<TryElsewhereService>();\n        services.AddScoped<TryElsewhereService>();\n");
-        var otherText = "using Microsoft.Extensions.DependencyInjection.Extensions;\n" + await File.ReadAllTextAsync(other);
-        await File.WriteAllTextAsync(other, otherText);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "TryElsewhereService", host);
-
-        AssertWarning(preview, $"TryOtherRegistrations.cs':{LineOf(otherText, "services.TryAddSingleton")}: TryAdd");
-        AssertWarning(preview, $"TryOtherRegistrations.cs':{LineOf(otherText, "services.AddScoped")}: no textual rewrite matched");
-        Assert.HasCount(2, preview.Warnings!, string.Join("\n", preview.Warnings!));
-        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, other)));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Leaves_Inactive_And_Unbraced_Registrations_Alone()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "GuardService");
-        const string inactive =
-            "#if GUARD_OFF\n        services.AddTransient<GuardService>();\n#endif\n" +
-            "        /*\n        services.AddTransient<GuardService>();\n        */\n" +
-            "        var sample = \"\"\"\n        services.AddTransient<GuardService>();\n        \"\"\";\n" +
-            "        if (sample.Length > 0)\n            services.AddTransient<GuardService>();\n";
-        var registrations = await WriteRegistrationsAsync(workspace, "GuardRegistrations",
-            "        services.AddTransient<GuardService>();\n" + inactive);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-        var text = await File.ReadAllTextAsync(registrations);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "GuardService");
-
-        var unbracedLine = LineOf(text, "if (sample.Length > 0)") + 1;
-        AssertWarning(preview, $"GuardRegistrations.cs':{unbracedLine} was not rewritten");
-        Assert.HasCount(1, preview.Warnings!, string.Join("\n", preview.Warnings!));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        StringAssert.Contains(contents, inactive);
-        AssertContainsNormalized(contents, "services.AddTransient<GuardServiceA>();\n        services.AddTransient<GuardServiceB>();\n        services.AddTransient<GuardService>();\n#if");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Leaves_Unrelated_Same_Named_Type_Registrations_Alone()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "GuardService");
-        var registrations = await WriteRegistrationsAsync(workspace, "GuardRegistrations",
-            "        services.AddTransient<GuardService>();\n");
-        var decoy = workspace.GetPath("SampleApp", "DecoyRegistrations.cs");
-        const string decoyText =
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace Decoys;\n\npublic class GuardService { }\n\n" +
-            "public static class DecoyRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<GuardService>();\n    }\n}\n";
-        await File.WriteAllTextAsync(decoy, decoyText);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "GuardService");
-
-        Assert.IsNull(preview.Warnings, preview.Warnings is null ? null : string.Join("\n", preview.Warnings));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        AssertContainsNormalized(contents, "services.AddTransient<GuardServiceA>();\n        services.AddTransient<GuardServiceB>();");
-        Assert.AreEqual(decoyText, await File.ReadAllTextAsync(decoy));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Keeps_Crlf_Registration_Files_Crlf()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "CrlfService");
-        var registrations = await WriteRegistrationsAsync(workspace, "CrlfRegistrations", "        services.AddTransient<CrlfService>();\n");
-        await File.WriteAllTextAsync(registrations, (await File.ReadAllTextAsync(registrations)).Replace("\n", "\r\n", StringComparison.Ordinal));
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "CrlfService");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        var contents = await File.ReadAllTextAsync(registrations);
-        StringAssert.Contains(contents, "services.AddTransient<CrlfServiceA>();\r\n");
-        Assert.IsFalse(contents.Replace("\r\n", string.Empty, StringComparison.Ordinal).Contains('\n', StringComparison.Ordinal), contents);
-    }
-
-    // A BOM-less file that is not valid UTF-8 decodes differently per host (lossily where the default
-    // code page is UTF-8), so it cannot be written back faithfully.
-    [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Split_Service_With_Di_Preview_Keeps_Non_Ascii_Text_Of_A_Code_Page_Registration_File(bool workspaceDocument)
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "CodePageService");
-        var registrations = workspaceDocument
-            ? await WriteRegistrationsAsync(workspace, "CodePageRegistrations",
-                "        // caf\u00e9\n        services.AddTransient<CodePageService>();\n")
-            : workspace.GetPath("LooseCodePageRegistrations.cs");
-        if (!workspaceDocument)
-            await File.WriteAllTextAsync(registrations, "IServiceCollection services = null!;\n// caf\u00e9\nservices.AddScoped<CodePageService>();\n");
-        var original = System.Text.Encoding.Latin1.GetBytes(await File.ReadAllTextAsync(registrations));
-        await File.WriteAllBytesAsync(registrations, original);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(
-            workspace, serviceFilePath, "CodePageService", workspaceDocument ? null : registrations);
-
-        AssertWarning(preview, "is not valid UTF-8");
-        Assert.HasCount(1, preview.Warnings!, string.Join("\n", preview.Warnings!));
-        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, registrations)));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(registrations));
-    }
-
-    [TestMethod]
-    [DataRow("utf-8", true)]
-    [DataRow("utf-8", false)]
-    [DataRow("utf-16", true)]
-    public async Task Split_Service_With_Di_Preview_Rewrites_A_Unicode_Registration_File_With_Non_Ascii_Text(
-        string encodingName, bool byteOrderMark)
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "UnicodeService");
-        var registrations = await WriteRegistrationsAsync(workspace, "UnicodeRegistrations",
-            "        // caf\u00e9\n        services.AddTransient<UnicodeService>();\n");
-        // GetEncoding returns the byte-order-mark-emitting instances.
-        var encoding = byteOrderMark ? System.Text.Encoding.GetEncoding(encodingName) : new System.Text.UTF8Encoding(false);
-        await File.WriteAllTextAsync(registrations, await File.ReadAllTextAsync(registrations), encoding);
-        Assert.AreEqual(byteOrderMark, (await File.ReadAllBytesAsync(registrations)).AsSpan().StartsWith(System.Text.Encoding.GetEncoding(encodingName).Preamble));
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "UnicodeService");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        var contents = await File.ReadAllTextAsync(registrations);
-        StringAssert.Contains(contents, "// caf\u00e9");
-        StringAssert.Contains(contents, "services.AddTransient<UnicodeServiceA>();");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Registers_Partitions_Of_A_Nested_Source_Type()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleLib", "NestedOwner.cs");
-        await File.WriteAllTextAsync(serviceFilePath,
-            "namespace SampleLib;\n\npublic class NestedOwner\n{\n    public class NestedService\n    {\n" +
-            "        public int Alpha(int x) => x + 1;\n\n        public int Beta(int x) => x + 2;\n    }\n}\n");
-        var registrations = await WriteRegistrationsAsync(workspace, "NestedRegistrations",
-            "        services.AddTransient<NestedOwner.NestedService>();\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "NestedService");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        StringAssert.Contains(await File.ReadAllTextAsync(registrations), "services.AddTransient<NestedServiceA>();");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "nested");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Qualifies_Partitions_Where_The_Namespace_Is_Not_Imported()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "AliasService");
-        var registrations = workspace.GetPath("SampleApp", "AliasRegistrations.cs");
-        await File.WriteAllTextAsync(registrations,
-            "using Microsoft.Extensions.DependencyInjection;\nusing F = SampleLib.AliasService;\n\n" +
-            "public static class AliasRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<F>();\n    }\n}\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "AliasService");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        StringAssert.Contains(await File.ReadAllTextAsync(registrations), "services.AddTransient<global::SampleLib.AliasServiceA>();");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "alias");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Leaves_A_Factory_Registration_Unchanged_And_Warns()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "FactoryService");
-        const string factory = "services.AddTransient<FactoryService>(sp => ActivatorUtilities.CreateInstance<FactoryService>(sp));";
-        var registrations = await WriteRegistrationsAsync(workspace, "FactoryRegistrations", $"        {factory}\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "FactoryService");
-
-        AssertWarning(preview, "passes arguments");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        AssertContainsNormalized(await File.ReadAllTextAsync(registrations),
-            $"services.AddTransient<FactoryServiceB>();\n        {factory}");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "factory");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Matches_A_Closed_Registration_Of_A_Generic_Source_Type()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "GenericService", typeParameters: "<T>");
-        var registrations = await WriteRegistrationsAsync(workspace, "GenericRegistrations",
-            "        services.AddTransient<GenericService<int>>();\n        services.AddTransient<GenericService<(int, string)>>();\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "GenericService");
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        var contents = await File.ReadAllTextAsync(registrations);
-        AssertContainsNormalized(contents, "services.AddTransient<GenericServiceB>();\n        services.AddTransient<GenericService<int>>();");
-        AssertContainsNormalized(contents, "services.AddTransient<GenericServiceB>();\n        services.AddTransient<GenericService<(int, string)>>();");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Does_Not_Match_A_Generic_Namesake_Of_A_Non_Generic_Source()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "ArityService");
-        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "ArityServiceOfT.cs"),
-            "namespace SampleLib;\n\npublic class ArityService<T> { }\n");
-        var registrations = await WriteRegistrationsAsync(workspace, "ArityRegistrations",
-            "        services.AddTransient<ArityService>();\n        services.AddSingleton<ArityService<int>>();\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "ArityService");
-
-        Assert.IsNull(preview.Warnings, string.Join("\n", preview.Warnings ?? []));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        StringAssert.Contains(contents, "services.AddTransient<ArityServiceA>();");
-        Assert.IsFalse(contents.Contains("AddSingleton<ArityServiceA>", StringComparison.Ordinal), contents);
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Counts_A_Linked_File_Registration_Once_Per_Call()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "LinkedService");
-        var registrations = workspace.GetPath("SampleLib", "LinkedRegistrations.cs");
-        const string text =
-            "using Microsoft.Extensions.DependencyInjection;\n\nnamespace SampleLib;\n\n" +
-            "internal static class LinkedRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n" +
-            "        services.AddTransient<LinkedService>(); _ = services.AddTransient<LinkedService>();\n    }\n}\n";
-        await File.WriteAllTextAsync(registrations, text);
-        var appProjectPath = workspace.GetPath("SampleApp", "SampleApp.csproj");
-        var appProject = XDocument.Load(appProjectPath);
-        appProject.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
-            new XAttribute("Include", "..\\SampleLib\\LinkedRegistrations.cs"), new XAttribute("Link", "LinkedRegistrations.cs"))));
-        appProject.Save(appProjectPath);
-        AddDependencyInjectionReferences(workspace, "SampleLib");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "LinkedService");
-
-        Assert.HasCount(1, preview.Warnings ?? [], string.Join("\n", preview.Warnings ?? []));
-        AssertWarning(preview, $"LinkedRegistrations.cs':{LineOf(text, "services.AddTransient")}: no textual rewrite matched");
-        Assert.AreEqual(1, preview.Changes.Count(change => PathsEqual(change.FilePath, registrations)));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        Assert.AreEqual(1, contents.Split("AddTransient<LinkedServiceA>").Length - 1, contents);
-    }
-
-    [TestMethod]
-    [DataRow("namespace SampleLib;\n\n", "global::SampleLib.")]
-    [DataRow("", "global::")]
-    public async Task Split_Service_With_Di_Preview_Qualifies_Partitions_In_A_Host_File_Outside_The_Workspace(
-        string namespaceLine, string qualifier)
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = workspace.GetPath("SampleLib", "LooseHostService.cs");
-        await File.WriteAllTextAsync(serviceFilePath,
-            $"{namespaceLine}public class LooseHostService\n{{\n    public int Alpha(int x) => x + 1;\n\n    public int Beta(int x) => x + 2;\n}}\n");
-        var host = workspace.GetPath("LooseRegistrations.cs");
-        await File.WriteAllTextAsync(host, "IServiceCollection services = null!;\nservices.AddScoped<LooseHostService>();\n");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "LooseHostService", host);
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-
-        AssertContainsNormalized(await File.ReadAllTextAsync(host),
-            $"services.AddScoped<{qualifier}LooseHostServiceB>();\nservices.AddScoped<LooseHostService>();");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Chained_And_Switch_Section_Registrations()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "ChainService");
-        var registrations = await WriteRegistrationsAsync(workspace, "ChainRegistrations",
-            "        services.AddTransient<ChainService>().AddSingleton<object>();\n" +
-            "        switch (services.Count)\n        {\n            case 0:\n                services.AddTransient<ChainService>();\n                break;\n        }\n");
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "ChainService");
-
-        Assert.IsNull(preview.Warnings, string.Join("\n", preview.Warnings ?? []));
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var contents = await File.ReadAllTextAsync(registrations);
-        Assert.AreEqual(2, contents.Split("services.AddTransient<ChainServiceA>();").Length - 1, contents);
-        StringAssert.Contains(contents, "services.AddTransient<ChainService>().AddSingleton<object>();");
-        await AssertProjectCompilesAsync(workspace, "SampleApp", "chain and switch");
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Leaves_Package_Source_Files_Alone()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "PackagedService");
-        var packageDirectory = workspace.GetPath("SampleApp", "package");
-        Directory.CreateDirectory(packageDirectory);
-        await File.WriteAllTextAsync(Path.Combine(packageDirectory, ".nupkg.metadata"), "{}");
-        var packaged = await WriteRegistrationsAsync(workspace, Path.Combine("package", "PackagedRegistrations"),
-            "        services.AddTransient<PackagedService>();\n", className: "PackagedRegistrations");
-        var packagedText = await File.ReadAllTextAsync(packaged);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "PackagedService");
-
-        Assert.AreEqual(0, preview.Changes.Count(change => PathsEqual(change.FilePath, packaged)));
-        AssertWarning(preview, "No DI registration for 'PackagedService' was discovered");
-        Assert.AreEqual(packagedText, await File.ReadAllTextAsync(packaged));
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Arbitrary_Receiver_Names_Member_Access_Fluent_Chains_And_Explicit_Static_Calls()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
-        var registrationsFile = workspace.GetPath("SampleApp", "CustomRegistrations.cs");
-        await File.WriteAllTextAsync(
-            registrationsFile,
-            """
-            using Microsoft.Extensions.DependencyInjection;
-            using SampleLib;
-
-            public sealed class AppBuilder
-            {
-                public IServiceCollection Services { get; } = new ServiceCollection();
-            }
-
-            public sealed class OtherService { }
-            public sealed class ThirdService { }
-
-            public static class CustomRegistrations
-            {
-                public static void Add(IServiceCollection container, AppBuilder builder)
-                {
-                    container.AddScoped<OrderService>();
-                    builder.Services.AddScoped<OrderService>();
-                    builder.Services
-                        .AddSingleton<OtherService>()
-                        .AddScoped<OrderService>()
-                        .AddTransient<ThirdService>();
-                    ServiceCollectionServiceExtensions.AddScoped<OrderService>(builder.Services);
-                }
-            }
-            """);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
-        Assert.IsNull(preview.Warnings, $"Expected no warnings, got:\n{string.Join("\n", preview.Warnings ?? [])}");
-
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var updated = (await File.ReadAllTextAsync(registrationsFile)).ReplaceLineEndings("\n");
-
-        AssertContainsNormalized(updated, "container.AddScoped<OrderServiceA>();\n        container.AddScoped<OrderServiceB>();\n        container.AddScoped<OrderService>();");
-        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped<OrderService>();");
-        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services\n            .AddSingleton<OtherService>()\n            .AddScoped<OrderService>()\n            .AddTransient<ThirdService>();");
-        AssertContainsNormalized(updated, "ServiceCollectionServiceExtensions.AddScoped<OrderServiceA>(builder.Services);\n        ServiceCollectionServiceExtensions.AddScoped<OrderServiceB>(builder.Services);\n        ServiceCollectionServiceExtensions.AddScoped<OrderService>(builder.Services);");
-
-        await AssertSampleLibCompilesAsync(workspace, updated);
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Rewrites_Direct_TypeOf_Registrations_And_Warns_On_TypeOf_Factory_Or_Instance()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
-        var registrationsFile = workspace.GetPath("SampleApp", "TypeOfRegistrations.cs");
-        await File.WriteAllTextAsync(
-            registrationsFile,
-            """
-            using Microsoft.Extensions.DependencyInjection;
-            using SampleLib;
-
-            public sealed class AppBuilder
-            {
-                public IServiceCollection Services { get; } = new ServiceCollection();
-            }
-
-            public static class TypeOfRegistrations
-            {
-                public static void Add(IServiceCollection container, AppBuilder builder)
-                {
-                    container.AddScoped(typeof(OrderService));
-                    builder.Services.AddScoped(typeof(OrderService));
-                    builder.Services.AddScoped(typeof(OrderService), _ => new OrderService());
-                }
-            }
-            """);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
-        AssertWarning(preview, "passes arguments (a factory or instance)");
-        Assert.AreEqual(1, preview.Warnings!.Count, string.Join("\n", preview.Warnings));
-
-        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
-        var updated = (await File.ReadAllTextAsync(registrationsFile)).ReplaceLineEndings("\n");
-
-        AssertContainsNormalized(updated, "container.AddScoped<OrderServiceA>();\n        container.AddScoped<OrderServiceB>();\n        container.AddScoped(typeof(OrderService));");
-        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped(typeof(OrderService));");
-        AssertContainsNormalized(updated, "builder.Services.AddScoped<OrderServiceA>();\n        builder.Services.AddScoped<OrderServiceB>();\n        builder.Services.AddScoped(typeof(OrderService), _ => new OrderService());");
-
-        await AssertSampleLibCompilesAsync(workspace, updated);
-    }
-
-    [TestMethod]
-    public async Task Split_Service_With_Di_Preview_Warns_For_NonGeneric_ServiceDescriptor_Keyed_Hosted_And_NonRepeatable_Receiver_Forms()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(
-            workspace,
-            "OrderService",
-            baseList: " : Microsoft.Extensions.Hosting.IHostedService",
-            preamble: "");
-        await File.WriteAllTextAsync(
-            serviceFilePath,
-            """
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Microsoft.Extensions.Hosting;
-
-            namespace SampleLib;
-
-            public class OrderService : IHostedService
-            {
-                public int Alpha(int x) => x + 1;
-                public int Beta(int x) => x + 2;
-                public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-                public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-            }
-            """);
-        var registrationsFile = workspace.GetPath("SampleApp", "NonRewritableRegistrations.cs");
-        await File.WriteAllTextAsync(
-            registrationsFile,
-            """
-            using System;
-            using System.Collections.Generic;
-            using Microsoft.Extensions.DependencyInjection;
-            using SampleLib;
-
-            public static class NonRewritableRegistrations
-            {
-                private static IServiceCollection GetServices() => new ServiceCollection();
-
-                public static void Add(IServiceCollection services)
-                {
-                    services.Add(ServiceDescriptor.Scoped<OrderService, OrderService>());
-                    services.AddKeyedScoped<OrderService>("k");
-                    services.AddHostedService<OrderService>();
-                    GetServices().AddTransient<OrderService>();
-
-                    var nonDi = new List<Type>();
-                    nonDi.Add(typeof(OrderService));
-                }
-            }
-            """);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        AddDependencyInjectionReferences(workspace, "SampleLib");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", registrationsFile);
-        AssertWarning(preview, "ServiceDescriptor");
-        AssertWarning(preview, "Keyed");
-        AssertWarning(preview, "AddHostedService");
-        AssertWarning(preview, "non-repeatable receiver");
-        Assert.AreEqual(4, preview.Warnings!.Count, string.Join("\n", preview.Warnings));
-    }
-
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Split_Service_With_Di_Preview_Warns_For_TryAdd_With_TypeOf_ServiceDescriptor_Keyed_Or_Non_Services_Receiver(bool separateHostFile)
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var serviceFilePath = await WriteSplitServiceAsync(workspace, "OrderService");
-        var targetHostFile = separateHostFile ? await WriteRegistrationsAsync(workspace, "PrimaryHost", "        services.AddTransient<OrderService>();\n", "PrimaryHost") : null;
-        var registrationsFile = workspace.GetPath("SampleApp", "TryAddRegistrations.cs");
-        await File.WriteAllTextAsync(
-            registrationsFile,
-            """
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection.Extensions;
-            using SampleLib;
-
-            public sealed class AppBuilder
-            {
-                public IServiceCollection Services { get; } = new ServiceCollection();
-            }
-
-            public static class TryAddRegistrations
-            {
-                public static void Add(IServiceCollection services, AppBuilder builder)
-                {
-                    builder.Services.TryAddScoped<OrderService>();
-                    services.TryAddSingleton(typeof(OrderService));
-                    services.TryAdd(ServiceDescriptor.Transient<OrderService, OrderService>());
-                    services.TryAddKeyedScoped<OrderService>("k");
-                }
-            }
-            """);
-        AddDependencyInjectionReferences(workspace, "SampleApp");
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var (_, preview) = await PreviewSplitAsync(workspace, serviceFilePath, "OrderService", targetHostFile);
-        var tryAddWarnings = (preview.Warnings ?? [])
-            .Where(warning => warning.Contains("TryAdd", StringComparison.Ordinal))
-            .ToArray();
-        Assert.AreEqual(4, tryAddWarnings.Length, string.Join("\n", preview.Warnings ?? []));
-    }
-
-    private static async Task<string> WriteSplitServiceAsync(
-        IsolatedWorkspaceScope workspace,
-        string typeName,
-        string baseList = "",
-        string preamble = "",
-        string typeParameters = "")
-    {
-        var path = workspace.GetPath("SampleLib", typeName + ".cs");
-        await File.WriteAllTextAsync(path,
-            $"namespace SampleLib;\n\n{preamble}public class {typeName}{typeParameters}{baseList}\n{{\n" +
-            "    public int Alpha(int x) => x + 1;\n\n    public int Beta(int x) => x + 2;\n}\n");
-        return path;
-    }
-
-    private static async Task<string> WriteRegistrationsAsync(
-        IsolatedWorkspaceScope workspace, string fileName, string body, string? className = null)
-    {
-        var path = workspace.GetPath("SampleApp", fileName + ".cs");
-        className ??= fileName;
-        await File.WriteAllTextAsync(path,
-            "using Microsoft.Extensions.DependencyInjection;\nusing SampleLib;\n\n" +
-            $"public static class {className}\n{{\n    public static void Add(IServiceCollection services)\n    {{\n{body}    }}\n}}\n");
-        return path;
-    }
-
     private static async Task<(CompositePreviewStore Store, RefactoringPreviewDto Preview)> PreviewSplitAsync(
-        IsolatedWorkspaceScope workspace,
-        string serviceFilePath,
-        string sourceType,
-        string? hostRegistrationFile = null,
-        string firstMember = "Alpha",
-        string secondMember = "Beta")
+        IsolatedWorkspaceScope workspace, string serviceFilePath, string sourceType, params string[] members)
     {
         var store = new CompositePreviewStore();
+        var partitions = (members.Length == 0 ? ["Alpha", "Beta"] : members)
+            .Select((member, index) => new SplitServicePartition(sourceType + (char)('A' + index), [member]))
+            .ToArray();
         var preview = await CreateSymbolRefactorService(store).PreviewSplitServiceWithDiAsync(
-            workspace.WorkspaceId,
-            serviceFilePath,
-            sourceType,
-            new[]
-            {
-                new SplitServicePartition(sourceType + "A", new[] { firstMember }),
-                new SplitServicePartition(sourceType + "B", new[] { secondMember }),
-            },
-            hostRegistrationFile,
-            CancellationToken.None);
+            workspace.WorkspaceId, serviceFilePath, sourceType, partitions, CancellationToken.None);
         return (store, preview);
     }
 
-    private static void AssertWarning(RefactoringPreviewDto preview, string fragment) =>
-        Assert.IsTrue(
-            preview.Warnings?.Any(warning => warning.Contains(fragment, StringComparison.Ordinal)) == true,
-            $"Expected a warning containing '{fragment}'. Warnings:\n{string.Join("\n", preview.Warnings ?? [])}");
+    // Splits `source` in SampleLib (one partition per member, Alpha and Beta by default) and applies it.
+    private static async Task<IsolatedWorkspaceScope> ApplySplitAsync(string sourceType, string source, params string[] members)
+    {
+        var workspace = CreateIsolatedWorkspaceCopy();
+        var serviceFilePath = workspace.GetPath("SampleLib", sourceType + ".cs");
+        await File.WriteAllTextAsync(serviceFilePath, source);
+        await workspace.LoadAsync(CancellationToken.None);
+        var (store, preview) = await PreviewSplitAsync(workspace, serviceFilePath, sourceType, members);
+        await ApplyMutationsAsync(store, preview.PreviewToken, CancellationToken.None);
+        return workspace;
+    }
 
-    private static void AssertContainsNormalized(string contents, string expected) =>
-        StringAssert.Contains(contents.ReplaceLineEndings("\n"), expected);
+    private static async Task WithSampleLibAsync(IsolatedWorkspaceScope workspace, Action<Assembly> assert)
+    {
+        await workspace.ReloadAsync(CancellationToken.None);
+        var project = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId).Projects.Single(p => p.Name == "SampleLib");
+        var compilation = (await project.GetCompilationAsync(CancellationToken.None))!;
+        using var image = new MemoryStream();
+        var emit = compilation.Emit(image);
+        Assert.IsTrue(emit.Success, string.Join("\n", emit.Diagnostics));
+        image.Position = 0;
+        var context = new AssemblyLoadContext("split-service", isCollectible: true);
+        try
+        {
+            assert(context.LoadFromStream(image));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
 
-    private static int LineOf(string text, string fragment) =>
-        text[..text.IndexOf(fragment, StringComparison.Ordinal)].Count(character => character == '\n') + 1;
+    // Builds an object the way a transient container would: a parameter no value satisfies is a new instance.
+    private static object Construct(Type type, params object[] values)
+    {
+        var constructor = type.GetConstructors().Single();
+        return constructor.Invoke(constructor.GetParameters()
+            .Select(parameter => values.FirstOrDefault(parameter.ParameterType.IsInstanceOfType)
+                ?? Construct(parameter.ParameterType, values))
+            .ToArray());
+    }
 
-    private static bool PathsEqual(string left, string right) =>
-        string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+    private static object? Invoke(object target, string method) => target.GetType().GetMethod(method)!.Invoke(target, null);
 
     private static SymbolRefactorService CreateSymbolRefactorService(CompositePreviewStore compositeStore)
     {
@@ -1789,7 +848,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 

@@ -42,7 +42,7 @@ public sealed class MethodDescriptionDietEditingMsBuildTests
         new("record_field_add_with_satellites_preview", "patternDetectionReason"),
         new("symbol_refactor_preview", "a failure in any step aborts the whole preview"),
         new("split_service_with_di_preview", "forwarding facade"),
-        new("split_service_with_di_preview", "DI-registration deltas"),
+        new("split_service_with_di_preview", "DI registrations are unchanged"),
         new("evaluate_msbuild_items", "(e.g. Compile, PackageReference)"),
         new("get_msbuild_properties", "always pass a propertyNameFilter substring or an includedNames allowlist"),
     ];

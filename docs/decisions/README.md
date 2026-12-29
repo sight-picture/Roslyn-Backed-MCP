@@ -55,3 +55,4 @@ Numbering runs 0001 to 0055 with 47 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0055](0055-central-package-reads-follow-configured-roots.md) | Central package reads and consumer searches follow the configured roots; a refused central version removal says why | Accepted 2026-12-25 |
 | [0056](0056-executed-command-log-payload.md) | The `LogCommandExecuted` (3001) log record carries only the exit code, not the argument list or target path | Accepted 2026-12-28 |
 | [0057](0057-refuse-on-drift.md) | Undo refuses, restoring nothing, when a file no longer matches what the apply left | Accepted 2026-12-29 |
+| [0058](0058-split-service-facade-owns-partitions.md) | `split_service_with_di_preview` keeps the source constructor and creates its partitions; DI registration rewrite and `hostRegistrationFile` removed | Accepted 2026-12-29 |

@@ -36,16 +36,13 @@ public static class SymbolRefactorTools
             ct);
 
     /// <remarks>
-    /// Composite preset <c>composite-split-service-di-registration</c>, built on
-    /// <c>symbol_refactor_preview</c> primitives. The registration lifetime
-    /// (Transient/Scoped/Singleton) is inferred from the existing registration. When the host
-    /// registration file is null or the registration is missing, the preview falls back to a
-    /// warning rather than crashing.
+    /// Built on <c>symbol_refactor_preview</c> primitives. The facade keeps the source
+    /// constructor's signature and creates the partitions, so DI registrations stay as they are.
     /// </remarks>
     [McpServerTool(Name = "split_service_with_di_preview", ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false),
      McpToolMetadata("refactoring", "experimental", true, false,
-        "Composite preview splitting a service into partitions + forwarding facade + DI-registration deltas."),
-     Description("Composite preview that splits a service type into N partition implementations plus a forwarding facade, and emits DI-registration deltas, under one preview token.")]
+        "Composite preview splitting a service into partitions constructed by a forwarding facade."),
+     Description("Composite preview that splits a service type into partitions constructed by a forwarding facade, under one preview token; constructor signature and DI registrations are unchanged.")]
     public static Task<string> PreviewSplitServiceWithDi(
         IWorkspaceExecutionGate gate,
         ISymbolRefactorService symbolRefactorService,
@@ -53,13 +50,12 @@ public static class SymbolRefactorTools
         [Description("Absolute path to the source file containing the type to split")] string sourceFilePath,
         [Description("Name of the concrete type to split (e.g., 'Foo')")] string sourceType,
         [Description("Partition specs: each { typeName, memberNames[] } — every MemberName must exist on sourceType and each member must belong to exactly one partition.")] SplitServicePartition[] partitions,
-        [Description("Absolute path to the file containing the existing services.Add* registration for sourceType; pass null to scan the workspace for any matching registration.")] string? hostRegistrationFile = null,
         CancellationToken ct = default)
         => ToolDispatch.ReadByWorkspaceIdAsync(
             gate,
             workspaceId,
             c => symbolRefactorService.PreviewSplitServiceWithDiAsync(
-                workspaceId, sourceFilePath, sourceType, partitions ?? [], hostRegistrationFile, c),
+                workspaceId, sourceFilePath, sourceType, partitions ?? [], c),
             ct);
 
     /// <remarks>

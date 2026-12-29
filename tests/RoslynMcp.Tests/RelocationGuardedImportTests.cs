@@ -152,10 +152,10 @@ public sealed class RelocationGuardedImportTests : IsolatedWorkspaceTestBase
             default:
                 var serviceStore = new CompositePreviewStore();
                 var service = new SymbolRefactorService(WorkspaceManager, RefactoringService, EditService,
-                    new RestructureService(WorkspaceManager, PreviewStore), serviceStore, DiRegistrationService,
+                    new RestructureService(WorkspaceManager, PreviewStore), serviceStore,
                     Helpers.ForkStorageFixtureBoundary.ValidateAsync);
                 var partitioned = await service.PreviewSplitServiceWithDiAsync(id, sourcePath, "Worker",
-                    [new SplitServicePartition("Part", ["Value"])], null, CancellationToken.None);
+                    [new SplitServicePartition("Part", ["Value"])], CancellationToken.None);
                 return (CompositeText(serviceStore, partitioned, "Part.cs"), "Sample.Part");
         }
     }

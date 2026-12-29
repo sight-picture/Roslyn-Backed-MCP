@@ -188,102 +188,6 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
-    public async Task SplitService_OutsideHostRegistrationFile_IsSkippedWithoutScanOrNotFoundWarning()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var outside = CreateOutsideDirectory();
-        var existing = Path.Combine(outside, "Registrations.cs");
-        await File.WriteAllTextAsync(existing, "services.AddTransient<SplitTarget>(); // OUTSIDE-MARKER-LINE\n");
-        var insideRegistration = workspace.GetPath("SampleLib", "InsideRegistrations.cs");
-        await File.WriteAllTextAsync(insideRegistration, "// services.AddTransient<SplitTarget>();\n");
-        var source = await WriteSplitSourceAsync(workspace.RootPath);
-        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
-
-        var warnings = new List<string>();
-        foreach (var host in new[] { existing, Path.Combine(outside, "Missing.cs") })
-        {
-            var reply = await session.SplitAsync(source, "SplitTargetPart", host);
-            Assert.IsFalse(reply.IsError, reply.Raw);
-            Assert.IsFalse(reply.Raw.Contains("OUTSIDE-MARKER-LINE", StringComparison.Ordinal), reply.Raw);
-            Assert.IsFalse(reply.Raw.Contains("InsideRegistrations", StringComparison.Ordinal), reply.Raw);
-            Assert.IsFalse(reply.Warnings.Any(w => w.Contains("DI registration for", StringComparison.Ordinal)), reply.Raw);
-            var skipped = reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray();
-            Assert.HasCount(1, skipped, reply.Raw);
-            warnings.Add(skipped[0]);
-        }
-
-        Assert.AreEqual(warnings[0], warnings[1]);
-    }
-
-    [TestMethod]
-    public async Task SplitService_OutsideHostRegistrationFile_StillRewritesTheSourceFileRegistration()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var outside = CreateOutsideDirectory();
-        var source = await WriteSplitSourceAsync(workspace.RootPath);
-        await File.AppendAllTextAsync(source,
-            "\npublic static class SourceRegistrations\n{\n    public static void Add(IServiceCollection services)\n    {\n        services.AddTransient<SplitTarget>();\n    }\n}\n");
-        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
-
-        var reply = await session.SplitAsync(source, "SplitTargetPart", Path.Combine(outside, "Missing.cs"));
-
-        Assert.IsFalse(reply.IsError, reply.Raw);
-        Assert.HasCount(1, reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray(), reply.Raw);
-        Assert.IsTrue(reply.Raw.Contains("AddTransient\\u003CSplitTargetPart", StringComparison.Ordinal)
-            || reply.Raw.Contains("AddTransient<SplitTargetPart", StringComparison.Ordinal), reply.Raw);
-    }
-
-    [TestMethod]
-    public async Task SplitService_LinkedRegistrationFileOutsideRoots_IsNotRewritten()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var outside = CreateOutsideDirectory();
-        var linked = Path.Combine(outside, "LinkedRegistrations.cs");
-        await File.WriteAllTextAsync(linked,
-            "namespace SampleLib;\n\npublic sealed class Shim { public void AddTransient<T>() { } }\n\n" +
-            "public static class OutsideRegistrations\n{\n    public static void Add(Shim services)\n    {\n        services.AddTransient<SplitTarget>(); // OUTSIDE-MARKER-LINE\n    }\n}\n");
-        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
-        var project = XDocument.Load(projectPath);
-        project.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
-            new XAttribute("Include", linked), new XAttribute("Link", "LinkedRegistrations.cs"))));
-        project.Save(projectPath);
-        var source = await WriteSplitSourceAsync(workspace.RootPath);
-        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
-
-        var reply = await session.SplitAsync(source, "SplitTargetPart", hostRegistrationFile: null);
-
-        Assert.IsFalse(reply.IsError, reply.Raw);
-        Assert.HasCount(1, reply.Warnings.Where(w => w.Contains(OutsideText, StringComparison.Ordinal)).ToArray(), reply.Raw);
-        Assert.IsFalse(reply.Raw.Contains("OUTSIDE-MARKER-LINE", StringComparison.Ordinal), reply.Raw);
-    }
-
-    [TestMethod]
-    public async Task SplitService_WithHost_DoesNotScanALinkedFileOutsideRootsForTryAdd()
-    {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var outside = CreateOutsideDirectory();
-        var linked = Path.Combine(outside, "LinkedTryAdd.cs");
-        await File.WriteAllTextAsync(linked,
-            "namespace SampleLib;\n\npublic sealed class TryShim { public void TryAddSingleton<T>() { } }\n\n" +
-            "public static class OutsideTryAdd\n{\n    public static void Add(TryShim services)\n    {\n        services.TryAddSingleton<SplitTarget>(); // OUTSIDE-MARKER-LINE\n    }\n}\n");
-        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
-        var project = XDocument.Load(projectPath);
-        project.Root!.Add(new XElement("ItemGroup", new XElement("Compile",
-            new XAttribute("Include", linked), new XAttribute("Link", "LinkedTryAdd.cs"))));
-        project.Save(projectPath);
-        var source = await WriteSplitSourceAsync(workspace.RootPath);
-        var host = Path.Combine(workspace.RootPath, "SampleLib", "ChosenHost.cs");
-        await File.WriteAllTextAsync(host, "namespace SampleLib;\n\npublic static class ChosenHost { }\n");
-        await using var session = await StartAsync(workspace.RootPath, workspace.SolutionPath);
-
-        var reply = await session.SplitAsync(source, "SplitTargetPart", host);
-
-        Assert.IsFalse(reply.IsError, reply.Raw);
-        Assert.IsFalse(reply.Warnings.Any(w => w.Contains(OutsideText, StringComparison.Ordinal)), reply.Raw);
-        Assert.IsFalse(reply.Raw.Contains("LinkedTryAdd", StringComparison.Ordinal), reply.Raw);
-    }
-
-    [TestMethod]
     public async Task SplitService_OutsidePartitionDestination_RefusesIdenticallyWhetherOrNotItExists()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
@@ -307,8 +211,8 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
         };
         foreach (var form in forms)
         {
-            var existing = await session.SplitAsync(source, form("Existing"), hostRegistrationFile: null);
-            var missing = await session.SplitAsync(source, form("Missing"), hostRegistrationFile: null);
+            var existing = await session.SplitAsync(source, form("Existing"));
+            var missing = await session.SplitAsync(source, form("Missing"));
             Assert.IsTrue(existing.IsError, existing.Raw);
             Assert.IsTrue(missing.IsError, missing.Raw);
             Assert.AreEqual(Refusal(existing), Refusal(missing));
@@ -317,8 +221,8 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
         }
 
         // (b) Valid C# identifiers whose destination resolves through an outside directory link are refused by sanctioned-root validation.
-        var linkedExisting = await session.SplitAsync(linkedSource, "Existing", hostRegistrationFile: null);
-        var linkedMissing = await session.SplitAsync(linkedSource, "Missing", hostRegistrationFile: null);
+        var linkedExisting = await session.SplitAsync(linkedSource, "Existing");
+        var linkedMissing = await session.SplitAsync(linkedSource, "Missing");
         Assert.IsTrue(linkedExisting.IsError, linkedExisting.Raw);
         Assert.IsTrue(linkedMissing.IsError, linkedMissing.Raw);
         Assert.AreEqual(Refusal(linkedExisting), Refusal(linkedMissing));
@@ -607,13 +511,12 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
             ["diagnosticId"] = "CS0168",
         });
 
-        public Task<Reply> SplitAsync(string sourceFilePath, string partitionTypeName, string? hostRegistrationFile) =>
+        public Task<Reply> SplitAsync(string sourceFilePath, string partitionTypeName) =>
             CallAsync("split_service_with_di_preview", new()
             {
                 ["sourceFilePath"] = sourceFilePath,
                 ["sourceType"] = "SplitTarget",
                 ["partitions"] = new[] { new { typeName = partitionTypeName, memberNames = new[] { "Add" } } },
-                ["hostRegistrationFile"] = hostRegistrationFile,
             });
 
         public Task<Reply> ExtractAsync(string tool, string filePath, string interfaceName) => CallAsync(tool, new()

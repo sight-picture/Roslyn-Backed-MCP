@@ -585,7 +585,7 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
         var ex = await Assert.ThrowsExactlyAsync<PublicArgumentException>(() =>
             CreateSymbolRefactorService(new CompositePreviewStore()).PreviewSplitServiceWithDiAsync(
                 "unused-workspace", shape == "file" ? " " : "PRIVATE_path",
-                shape == "type" ? " " : "PRIVATE_type", partitions, null, CancellationToken.None));
+                shape == "type" ? " " : "PRIVATE_type", partitions, CancellationToken.None));
         Assert.AreEqual(parameter, ex.ParamName);
         using var payload = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(ex, "split_service_with_di_preview"));
         Assert.AreEqual("InvalidArgument", payload.RootElement.GetProperty("category").GetString());
@@ -712,7 +712,6 @@ public sealed class SymbolRefactorPreviewTests : IsolatedWorkspaceTestBase
             EditService,
             restructureService,
             compositeStore,
-            DiRegistrationService,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);
     }
 }
