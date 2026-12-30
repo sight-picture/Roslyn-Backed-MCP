@@ -11,23 +11,6 @@ public sealed class ScriptingServiceTests
     private static readonly TimeSpan ContendedCompletionTimeout = TimeSpan.FromSeconds(5);
     private const int ControlledCancellationRepetitions = 5;
 
-    /// <summary>Pins the GC modes: the host declares server GC, and a script worker it spawns does not use it.</summary>
-    [TestMethod]
-    [Timeout(60_000)]
-    public async Task EvaluateAsync_ScriptWorker_KeepsWorkstationGc()
-    {
-        var config = await File.ReadAllTextAsync(
-            Path.Combine(AppContext.BaseDirectory, "RoslynMcp.Host.Stdio.runtimeconfig.json"));
-        StringAssert.Contains(config, "\"System.GC.Server\": true");
-        var service = new ScriptingService(NullLogger<ScriptingService>.Instance, new ScriptingServiceOptions());
-
-        var result = await service.EvaluateAsync(
-            "System.Runtime.GCSettings.IsServerGC", imports: null, CancellationToken.None, onProgress: null,
-            timeoutSecondsOverride: _workerSpawnTolerantTimeoutSeconds);
-
-        Assert.AreEqual("False", result.ResultValue, result.Error);
-    }
-
     [TestMethod]
     [Timeout(60_000)]
     public async Task EvaluateAsync_InfiniteScript_TerminatesWorkerAndRecoversCapacity()
