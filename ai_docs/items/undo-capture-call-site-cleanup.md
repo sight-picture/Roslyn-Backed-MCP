@@ -1,6 +1,6 @@
 # undo-capture-call-site-cleanup — Collapse repeated capture/record call-site boilerplate
 
-**row:** `undo-capture-call-site-cleanup` · **pri:** `Low` · **size:** `L`
+**row:** `undo-capture-call-site-cleanup` · **pri:** `Medium` · **size:** `L`
 
 ## Anchors
 
@@ -14,9 +14,9 @@
 
 ## Acceptance
 
-- [ ] One helper replaces the repeated `_undoService?.CaptureBeforeApply(...) ?? UndoCaptureId.None` sites.
+- [ ] One helper replaces the repeated Prepare, write, Publish shape at the undo capture sites, including which snapshots are owned.
 - [ ] Record is split out of ApplyTextEditsCoreAsync, or the redundant suppress flag is removed.
-- [ ] Shared test helper replaces hand-driven capture+record pairs. No behavior change; existing tests pass.
+- [ ] Shared test helper replaces hand-driven capture plus record pairs. No behavior change; existing tests pass.
 
 ## Evidence
 
@@ -27,3 +27,5 @@
 ### Context
 
 Size L: the five production call sites must migrate to the shared helper in one change so no site is left half-migrated; behavior is unchanged.
+
+2026-12-30 recurrence audit: raised to Medium by operator decision. The old acceptance named CaptureBeforeApply, which #2495 removed from IUndoService; rewritten to the Prepare/Publish shape. Title and anchor line numbers predate it: re-derive on pickup.
