@@ -59,33 +59,43 @@ public sealed class RefactoringService : IRefactoringService
         string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
         => PreviewRenameAsync(workspaceId, locator, newName, summary: false, ct);
 
-    public Task<RefactoringPreviewDto> PreviewRenameAsync(
+    public async Task<RefactoringPreviewDto> PreviewRenameAsync(
         string workspaceId, SymbolLocator locator, string newName, bool summary, CancellationToken ct)
-        => StoreRenamePreviewAsync(workspaceId, locator, newName, summary, verifyBehavior: true, ct);
-
-    /// <summary>
-    /// Stores a rename candidate without comparing behaviour. The caller must run
-    /// <see cref="RenameBehaviorVerification"/> itself before it hands the token out.
-    /// </summary>
-    internal Task<RefactoringPreviewDto> PreviewRenameUnverifiedAsync(
-        string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
-        => StoreRenamePreviewAsync(workspaceId, locator, newName, summary: false, verifyBehavior: false, ct);
-
-    private async Task<RefactoringPreviewDto> StoreRenamePreviewAsync(
-        string workspaceId, SymbolLocator locator, string newName, bool summary, bool verifyBehavior,
-        CancellationToken ct)
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
-        var symbol = await SymbolResolver.ResolveAsync(solution, locator, ct).ConfigureAwait(false);
-        if (symbol is null)
-            throw new PublicNotFoundException(BuildRenameTargetNotFoundMessage(locator));
-
+        var symbol = await ResolveRenameTargetAsync(solution, locator, ct).ConfigureAwait(false);
         if (!symbol.Locations.Any(static l => l.IsInSource))
         {
-            throw new PublicInvalidOperationException(
+            throw new InvalidOperationException(
                 $"Cannot rename metadata or built-in symbol '{symbol.ToDisplayString()}' — renames require a source declaration.");
         }
 
+        return await StoreRenamePreviewAsync(
+            workspaceId, solution, symbol, newName, summary, verifyBehavior: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Stores a rename candidate without comparing behaviour. The caller must pass the location of a source
+    /// declaration and run <see cref="RenameBehaviorVerification"/> itself before it hands the token out.
+    /// </summary>
+    internal async Task<RefactoringPreviewDto> PreviewRenameUnverifiedAsync(
+        string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
+    {
+        var solution = _workspace.GetCurrentSolution(workspaceId);
+        var symbol = await ResolveRenameTargetAsync(solution, locator, ct).ConfigureAwait(false);
+        return await StoreRenamePreviewAsync(
+            workspaceId, solution, symbol, newName, summary: false, verifyBehavior: false, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<ISymbol> ResolveRenameTargetAsync(
+        Solution solution, SymbolLocator locator, CancellationToken ct)
+        => await SymbolResolver.ResolveAsync(solution, locator, ct).ConfigureAwait(false)
+            ?? throw new PublicNotFoundException(BuildRenameTargetNotFoundMessage(locator));
+
+    private async Task<RefactoringPreviewDto> StoreRenamePreviewAsync(
+        string workspaceId, Solution solution, ISymbol symbol, string newName, bool summary, bool verifyBehavior,
+        CancellationToken ct)
+    {
         // Reject illegal identifiers BEFORE invoking Renamer so we never produce a preview
         // whose application would break compilation across the solution.
         IdentifierValidation.ThrowIfInvalidIdentifier(newName);
@@ -167,9 +177,7 @@ public sealed class RefactoringService : IRefactoringService
         PreviewRenameOnSolutionAsync(
             Solution inputSolution, SymbolLocator locator, string newName, CancellationToken ct)
     {
-        var symbol = await SymbolResolver.ResolveAsync(inputSolution, locator, ct).ConfigureAwait(false);
-        if (symbol is null)
-            throw new PublicNotFoundException(BuildRenameTargetNotFoundMessage(locator));
+        var symbol = await ResolveRenameTargetAsync(inputSolution, locator, ct).ConfigureAwait(false);
 
         if (!symbol.Locations.Any(static l => l.IsInSource))
         {

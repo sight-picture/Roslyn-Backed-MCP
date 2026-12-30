@@ -11,7 +11,8 @@ namespace RoslynMcp.Tests;
 
 /// <summary>
 /// change_signature_preview, symbol_refactor_preview, rename_preview and format_range_preview caller refusals
-/// must reach the wire as authored, path-free corrections that keep the released category and BCL exceptionType.
+/// must reach the wire as authored, path-free corrections that keep the released category and BCL exceptionType;
+/// the stable rename_preview keeps its released message.
 /// </summary>
 [TestClass]
 public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTestBase
@@ -117,13 +118,14 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
             return new() { ["operations"] = new[] { operation } };
         }
         const string behaviour = "would change what existing code does";
-        const string metadata = "renames require a source declaration";
+        // rename_preview is stable: its metadata-symbol refusal keeps the released generic message through 5.x.
+        const string released = "The operation is not valid in the current state. Check the tool contract and retry.";
         Signature("op", behaviour,
             new() { ["op"] = "rename", ["name"] = "value", ["newName"] = "flag", ["filePath"] = proof, ["line"] = 4, ["column"] = 47 },
             "InvalidOperation", "InvalidOperationException");
         Rename("symbol_refactor_preview", behaviour,
             Composite(new() { ["filePath"] = proof, ["line"] = 3, ["column"] = 45, ["newName"] = "Score" }));
-        Rename("rename_preview", metadata, new() { ["metadataName"] = "System.String", ["newName"] = "Text" });
+        Rename("rename_preview", released, new() { ["metadataName"] = "System.String", ["newName"] = "Text" });
 
         Range(0, 1, 17, 6, "startLine", "'startLine' must be >= 1");
         Range(11, 1, 0, 6, "endLine", "'endLine' must be >= 1");
@@ -157,6 +159,8 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
             Assert.AreEqual(item.Tool, payload["tool"]!.GetValue<string>());
             Assert.AreEqual(item.ExceptionType, payload["exceptionType"]!.GetValue<string>(), label);
             StringAssert.Contains(payload["message"]!.GetValue<string>(), item.Correction, label + " " + frame.ToJsonString());
+            if (item.Tool == "rename_preview")
+                Assert.AreEqual(item.Correction, payload["message"]!.GetValue<string>(), label);
             if (item.Category == "InvalidArgument")
                 StringAssert.StartsWith(payload["schemaHint"]!.GetValue<string>(), item.Tool + "(" + item.Parameter + ":", label);
             Assert.IsFalse(payload.ContainsKey("paramName"), label);

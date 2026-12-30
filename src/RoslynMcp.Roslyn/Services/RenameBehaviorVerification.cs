@@ -13,7 +13,8 @@ internal sealed record RenameVerdict(string? Refusal, IReadOnlyList<string> Unve
         : $"The rename would change what existing code does: {Refusal}. Choose a name that is not already in use.";
 
     internal string? UnverifiedWarning => Unverified.Count == 0 ? null
-        : $"Bindings in {string.Join(", ", Unverified)} were NOT checked because it does not compile.";
+        : $"Bindings in {string.Join(", ", Unverified)} were NOT checked: only C# projects that compile, "
+          + "along with the projects they reference, are compared.";
 }
 
 /// <summary>
