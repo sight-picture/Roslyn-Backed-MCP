@@ -571,6 +571,7 @@
 | `verify-release-test-run-no-blame-hang` | Low | — | **Add a --blame-hang bound to the verify-release dotnet test** — a job-timeout cancel leaves no TRX, dump or test name. [type: test-infrastructure] [source: remediation 2026-12-23] | M | items/verify-release-test-run-no-blame-hang.md |
 | `extract-method-valid-by-reference-selections-throw` | Low | — | **Accept by-reference-expressible selections** — extract_method still throws for a conditional ref write or two written ref/out parameters. [type: bug] [source: PR 2420] | S | items/extract-method-valid-by-reference-selections-throw.md |
 | `split-service-default-struct-facade-throws` | Low | — | **`default` of a split struct throws** — forwarded methods hit a partition that was never created. [type: bug] [source: 2026-12-29 remediation plan review] | S | items/split-service-default-struct-facade-throws.md |
+| `roslyn-5-13-upgrade-unignore` | Low | — | **BLOCKED: Features 5.13.0 not on nuget.org** — take Roslyn 5.13.0 and clear the Dependabot ignores. [type: chore] [source: operator 2026-12-30, PR 2491] | S | items/roslyn-5-13-upgrade-unignore.md |
 
 ## Defer
 
