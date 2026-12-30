@@ -23,7 +23,7 @@ Give Claude Code, Cursor, VS Code, and other MCP coding agents compiler-accurate
 
 ## Quick Start
 
-Prerequisite: the [.NET 10 SDK](https://dotnet.microsoft.com/download) or later. The server runs automatically on the newest installed .NET runtime (10 or later); set `DOTNET_ROLL_FORWARD=Minor` to pin to .NET 10.
+Prerequisite: the [.NET 10 SDK](https://dotnet.microsoft.com/download) or later. The server runs automatically on the newest installed .NET runtime (10 or later); set `DOTNET_ROLL_FORWARD=Minor` to pin to .NET 10. It uses server garbage collection; set `DOTNET_gcServer=0` on memory-limited hosts.
 
 ### 1. Install
 

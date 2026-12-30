@@ -78,11 +78,12 @@ internal static class RenameBehaviorVerification
 
         foreach (var id in compared)
         {
-            var known = await ChangeSignatureRenameVerification
-                .ErrorCountsAsync(original.GetProject(id)!, ct).ConfigureAwait(false);
-            var current = await ChangeSignatureRenameVerification
-                .ErrorCountsAsync(candidate.GetProject(id)!, ct).ConfigureAwait(false);
-            if (current.FirstOrDefault(pair => pair.Value > known.GetValueOrDefault(pair.Key)) is { Key: { } error })
+            var counts = await Task.WhenAll(
+                Task.Run(() => ChangeSignatureRenameVerification.ErrorCountsAsync(original.GetProject(id)!, ct), ct),
+                Task.Run(() => ChangeSignatureRenameVerification.ErrorCountsAsync(candidate.GetProject(id)!, ct), ct))
+                .ConfigureAwait(false);
+            var known = counts[0];
+            if (counts[1].FirstOrDefault(pair => pair.Value > known.GetValueOrDefault(pair.Key)) is { Key: { } error })
                 return new RenameVerdict($"it introduces compiler error {error}", []);
         }
 
@@ -90,8 +91,10 @@ internal static class RenameBehaviorVerification
             await SubstituteNameofAsync(original, candidate, compared, names, ct).ConfigureAwait(false);
         using var originalFull = new Images(originalSide, originalRelaxed, ordered);
         using var candidateFull = new Images(candidateSide, candidateRelaxed, ordered);
-        var originalFailures = await originalFull.EmitAsync(compared, relaxWarnings: true, ct).ConfigureAwait(false);
-        var candidateFailures = await candidateFull.EmitAsync(compared, relaxWarnings: true, ct).ConfigureAwait(false);
+        var failed = await Task.WhenAll(
+            originalFull.EmitAsync(compared, relaxWarnings: true, ct),
+            candidateFull.EmitAsync(compared, relaxWarnings: true, ct)).ConfigureAwait(false);
+        var (originalFailures, candidateFailures) = (failed[0], failed[1]);
         var skipped = new HashSet<ProjectId>();
         foreach (var id in compared)
         {
@@ -107,7 +110,10 @@ internal static class RenameBehaviorVerification
 
             if (candidateFailures.TryGetValue(id, out var failure))
                 return new RenameVerdict($"project {name} would no longer compile ({failure})", []);
-            if (!names.Match(originalFull.Read(id, ct), candidateFull.Read(id, ct)))
+            var bodies = await Task.WhenAll(
+                Task.Run(() => originalFull.Read(id, ct), ct),
+                Task.Run(() => candidateFull.Read(id, ct), ct)).ConfigureAwait(false);
+            if (!names.Match(bodies[0], bodies[1]))
                 return new RenameVerdict($"the compiled code of project {name} would differ", []);
         }
 

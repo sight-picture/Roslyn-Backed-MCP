@@ -145,6 +145,9 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
             startInfo.ArgumentList.Add(entryAssemblyPath);
         }
         startInfo.ArgumentList.Add(ScriptWorkerProtocol.WorkerArgument);
+        // The worker is this host relaunched. The host's server GC is for compiling whole solutions, not for one
+        // script; a value the operator set is inherited unchanged.
+        startInfo.Environment.TryAdd("DOTNET_gcServer", "0");
         return startInfo;
     }
 

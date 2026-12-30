@@ -9,7 +9,11 @@ using Microsoft.CodeAnalysis;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>A comparable fact. <paramref name="IsText"/> marks literal text, which may legitimately spell the renamed name.</summary>
-internal readonly record struct RenameFact(string Text, bool IsText = false);
+/// <param name="Operand">
+/// What an instruction refers to. It is kept beside <paramref name="Text"/> so the decoded string is shared, not
+/// copied into a new one at every use.
+/// </param>
+internal readonly record struct RenameFact(string Text, bool IsText = false, string? Operand = null);
 
 /// <summary>
 /// Describes an emitted assembly without any definition name: definitions are identified by their position in an
@@ -32,6 +36,10 @@ internal sealed class RenameImageFingerprint : IDisposable
     private readonly Dictionary<EntityHandle, string> _ids = [];
     private readonly Dictionary<(string Namespace, string Name), TypeDefinitionHandle> _topLevel = [];
     private readonly Dictionary<string, TypeDefinitionHandle> _typesById = new(StringComparer.Ordinal);
+    // A handle is decoded once, and a type's members are indexed once, however many instructions use them.
+    private readonly Dictionary<EntityHandle, string> _tokens = [];
+    private readonly Dictionary<TypeDefinitionHandle, Dictionary<(bool IsField, string Name, string Signature), string>>
+        _members = [];
     private IReadOnlyDictionary<string, RenameImageFingerprint> _references =
         new Dictionary<string, RenameImageFingerprint>();
 
@@ -208,11 +216,12 @@ internal sealed class RenameImageFingerprint : IDisposable
                     facts.Add(new(_reader.GetUserString(MetadataTokens.UserStringHandle(il.ReadInt32() & 0xFFFFFF)), IsText: true));
                     break;
                 case OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineType or OperandType.InlineTok:
-                    facts.Add(new($"{code.Name} {Token(MetadataTokens.EntityHandle(il.ReadInt32()))}"));
+                    facts.Add(new(code.Name!, Operand: Token(MetadataTokens.EntityHandle(il.ReadInt32()))));
                     break;
                 case OperandType.InlineSig:
                     var signature = _reader.GetStandaloneSignature((StandaloneSignatureHandle)MetadataTokens.EntityHandle(il.ReadInt32()));
-                    facts.Add(new($"{code.Name} {Describe(signature.DecodeMethodSignature(new SignatureNames(this), null))}"));
+                    facts.Add(new(code.Name!,
+                        Operand: Describe(signature.DecodeMethodSignature(new SignatureNames(this), null))));
                     break;
                 case OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar:
                     facts.Add(new($"{code.Name} {il.ReadByte()}"));
@@ -258,6 +267,12 @@ internal sealed class RenameImageFingerprint : IDisposable
     private string Token(EntityHandle handle)
     {
         if (handle.IsNil) return "-";
+        if (!_tokens.TryGetValue(handle, out var token)) _tokens[handle] = token = Decode(handle);
+        return token;
+    }
+
+    private string Decode(EntityHandle handle)
+    {
         switch (handle.Kind)
         {
             case HandleKind.TypeDefinition or HandleKind.MethodDefinition or HandleKind.FieldDefinition:
@@ -319,30 +334,31 @@ internal sealed class RenameImageFingerprint : IDisposable
 
         foreach (var image in _references.Values.Append(this))
         {
-            if (!image._typesById.TryGetValue(owner, out var typeHandle)) continue;
-            var type = image._reader.GetTypeDefinition(typeHandle);
-            if (isField)
-            {
-                foreach (var candidate in type.GetFields())
-                {
-                    var field = image._reader.GetFieldDefinition(candidate);
-                    if (image._reader.StringComparer.Equals(field.Name, name)
-                        && field.DecodeSignature(new SignatureNames(image), null) == signature)
-                        return parent + "/" + image._ids[candidate];
-                }
-            }
-            else
-            {
-                foreach (var candidate in type.GetMethods())
-                {
-                    var method = image._reader.GetMethodDefinition(candidate);
-                    if (image._reader.StringComparer.Equals(method.Name, name)
-                        && Describe(method.DecodeSignature(new SignatureNames(image), null)) == signature)
-                        return parent + "/" + image._ids[candidate];
-                }
-            }
+            if (!image._typesById.TryGetValue(owner, out var type)) continue;
+            if (image.Members(type).TryGetValue((isField, name, signature), out var id)) return parent + "/" + id;
         }
         return $"{parent}::{name} {signature}";
+    }
+
+    private Dictionary<(bool IsField, string Name, string Signature), string> Members(TypeDefinitionHandle handle)
+    {
+        if (_members.TryGetValue(handle, out var members)) return members;
+        members = [];
+        var type = _reader.GetTypeDefinition(handle);
+        foreach (var candidate in type.GetFields())
+        {
+            var field = _reader.GetFieldDefinition(candidate);
+            var signature = field.DecodeSignature(new SignatureNames(this), null);
+            members.TryAdd((true, _reader.GetString(field.Name), signature), _ids[candidate]);
+        }
+        foreach (var candidate in type.GetMethods())
+        {
+            var method = _reader.GetMethodDefinition(candidate);
+            var signature = Describe(method.DecodeSignature(new SignatureNames(this), null));
+            members.TryAdd((false, _reader.GetString(method.Name), signature), _ids[candidate]);
+        }
+        _members[handle] = members;
+        return members;
     }
 
     private sealed class SignatureNames(RenameImageFingerprint image) : ISignatureTypeProvider<string, object?>
