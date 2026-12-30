@@ -42,7 +42,6 @@
 
 | id | pri | deps | do | size | detail |
 |----|-----|------|----|------|--------|
-| `rename-preview-behaviour-change` | Critical | — | **Stop rename_preview changing behaviour** — refuse or disclose renames that capture or rebind symbols. [type: bug] [source: remediation 20261228] | S | items/rename-preview-behaviour-change.md |
 
 ## High
 
@@ -268,6 +267,8 @@
 | `move-type-to-project-before-after-verifier` | Medium | — | **Verify a moved type before storing the preview** — compare, per compilation head, active declarations and reference bindings before and after; refuse on any difference. [type: bug] [source: recurrence-audit] | M | items/move-type-to-project-before-after-verifier.md |
 | `undo-capture-call-site-cleanup` | Medium | — | **Collapse repeated undo capture/record call-site boilerplate** — one helper for the CaptureBeforeApply ?? None sites, split record from the edit core, shared test helper. [type: refactor] [source: PR 2058 docs: close shipped remediation rows and file fo] | L | items/undo-capture-call-site-cleanup.md |
 | `interface-extraction-duplicated-namespace-accessibility-helpers` | Medium | — | **Share DeriveTargetNamespace and GetAccessibilityToken** — copy-duplicated in CrossProjectRefactoringService.cs:386-392 and InterfaceExtractionService, as is the interface-file assembly flow (AddDocument, nullable apply, base list). [type: refactor] [source: PR 2006 Close four remediated Highs and file follow-up r] | M | items/interface-extraction-duplicated-namespace-accessibility-helpers.md |
+| `rename-preview-comparison-cost` | Medium | — | **Speed up the rename behaviour comparison** — rename_preview of a high-fan-out symbol takes about ten times longer warm than before. [type: perf] [source: remediation 2026-12-30] | M | items/rename-preview-comparison-cost.md |
+| `out-of-memory-reported-as-retryable-internal-error` | Medium | — | **Name out-of-memory failures** — they surface as a generic InternalError that advises retrying. [type: bug] [source: remediation 2026-12-30] | M | items/out-of-memory-reported-as-retryable-internal-error.md |
 
 ## Low
 
