@@ -203,38 +203,31 @@ public sealed class RenamePreviewBindingTests : ChangeSignatureTestBase
         StringAssert.Contains(refusal.PublicMessage, "would change what existing code does");
     }
 
-    /// <summary>Guards the parameter rename route of change_signature_preview, which stores its own candidate.</summary>
+    /// <summary>
+    /// Guards the parameter rename route of change_signature_preview, which stores its own candidate. A
+    /// positional record that declares its own member for the parameter gets no exemption.
+    /// </summary>
     [TestMethod]
-    public async Task ChangeSignatureRename_RefusesBehaviorChange()
+    [DataRow(CallerExpression, "Length(bool", "value", "flag")]
+    [DataRow("public record Target(int first, [System.Runtime.CompilerServices.CallerArgumentExpression(\"first\")] "
+        + "string text = \"none\") { public int first { get; } = first; }", "Target(int", "first", "renamed")]
+    [DataRow("public record Target(int first) { public int first { get; } = first; }", "Target(int", "first", "renamed")]
+    [DataRow("public record Target(int first) { public int renamed => 9; public int first { get; } = first; }",
+        "Target(int", "first", "renamed")]
+    public async Task ChangeSignatureRename_RefusesBehaviorChange(
+        string declarations, string caret, string name, string newName)
     {
-        await using var workspace = CreateSingleProjectWorkspace();
-        var path = workspace.GetPath("SampleLib", "SignatureProof.cs");
-        await File.WriteAllTextAsync(path, ProofSource(CallerExpression, "Target.Make()"));
-        await workspace.LoadAsync(CancellationToken.None);
-
-        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-            ChangeSignature.PreviewChangeSignatureAsync(workspace.WorkspaceId,
-                SymbolLocator.BySource(path, 2, CallerExpression.IndexOf("Length(bool", StringComparison.Ordinal) + 1),
-                new ChangeSignatureRequest("rename", Name: "value", NewName: "flag"), CancellationToken.None));
-
-        StringAssert.Contains(refusal.PublicMessage, "would change what existing code does");
-    }
-
-    /// <summary>Guards the disclosure when a record keeps its own member for the renamed positional parameter.</summary>
-    [TestMethod]
-    public async Task ChangeSignatureRename_DisclosesARecordShapeChange()
-    {
-        const string declarations = "public record Target(int first) { public int first { get; } = first; }";
         await using var workspace = CreateSingleProjectWorkspace();
         var path = workspace.GetPath("SampleLib", "SignatureProof.cs");
         await File.WriteAllTextAsync(path, "namespace SampleLib;\n" + declarations);
         await workspace.LoadAsync(CancellationToken.None);
 
-        var preview = await ChangeSignature.PreviewChangeSignatureAsync(workspace.WorkspaceId,
-            SymbolLocator.BySource(path, 2, declarations.IndexOf("Target", StringComparison.Ordinal) + 1),
-            new ChangeSignatureRequest("rename", Name: "first", NewName: "renamed"), CancellationToken.None);
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            ChangeSignature.PreviewChangeSignatureAsync(workspace.WorkspaceId,
+                SymbolLocator.BySource(path, 2, declarations.IndexOf(caret, StringComparison.Ordinal) + 1),
+                new ChangeSignatureRequest("rename", Name: name, NewName: newName), CancellationToken.None));
 
-        StringAssert.Contains(string.Join("\n", preview.Warnings ?? []), "changes what existing code does");
+        StringAssert.Contains(refusal.PublicMessage, "would change what existing code does");
     }
 
     /// <summary>Guards the disclosure, on every rename route, for a project whose method bodies cannot be compared.</summary>

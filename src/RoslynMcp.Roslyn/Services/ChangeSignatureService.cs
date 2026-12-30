@@ -211,9 +211,8 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         if (removed)
             return $"The positional property '{name}' is renamed to '{newName}', so ToString output changes. " +
                 "Reflection, serializers and consumers outside the loaded solution are not checked.";
-        return added
-            ? $"The positional property '{newName}' is added, so equality, hash code and ToString change."
-            : $"No positional property is renamed: the declared member '{name}' remains.";
+        // A property added under newName changes declarations, which the behaviour comparison refuses.
+        return $"No positional property is renamed: the declared member '{name}' remains.";
     }
 
     private static IReadOnlyList<string> RecordRemoveWarnings(INamedTypeSymbol record, string name) =>
@@ -366,16 +365,9 @@ public sealed class ChangeSignatureService : IChangeSignatureService
 
             var verdict = await RenameBehaviorVerification
                 .CompareAsync(solution, candidate, paramSymbol.Name, newName, ct).ConfigureAwait(false);
-            string? changedShape = null;
             if (verdict.RefusalMessage is { } refusal)
-            {
-                // A record that declares the parameter's property changes shape when the parameter is renamed away from
-                // it. The record warning discloses that; refusing would leave no way to make the change.
-                if (!DeclaresParameterMember(method, paramSymbol.Name))
-                    throw new PublicInvalidOperationException(refusal);
-                changedShape = $"This rename changes what existing code does: {verdict.Refusal}.";
-            }
-            string[] added = new[] { recordWarning, changedShape, verdict.UnverifiedWarning }.OfType<string>().ToArray();
+                throw new PublicInvalidOperationException(refusal);
+            string[] added = new[] { recordWarning, verdict.UnverifiedWarning }.OfType<string>().ToArray();
             return added.Length == 0 ? preview : preview with { Warnings = [.. preview.Warnings ?? [], .. added] };
         }
         catch
@@ -384,11 +376,6 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             throw;
         }
     }
-
-    private static bool DeclaresParameterMember(IMethodSymbol method, string name) =>
-        PositionalRecord(method) is { } record && record.GetMembers(name).Any(member =>
-            !member.IsImplicitlyDeclared
-            && member.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is not ParameterSyntax));
 
     // A late-bound read of the renamed property compiles and then fails at runtime.
     private static async Task RefuseLateBoundPropertyReadAsync(

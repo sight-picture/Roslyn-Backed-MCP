@@ -40,9 +40,6 @@ public sealed class ChangeSignatureConstructorsTests : ChangeSignatureTestBase
 
     [TestMethod]
     [DataRow("public record Target(int first);", "rename", "property 'first' is renamed to 'renamed'")]
-    [DataRow("public record Target(int first) { public int renamed => 9; public int first { get; } = first; }", "rename",
-        "declared member 'first' remains")]
-    [DataRow("public record Target(int first) { public int first { get; } = first; }", "rename", "property 'renamed' is added")]
     [DataRow("public record Target(int first, int second);", "reorder", "Deconstruct signature change")]
     public async Task ChangeSignaturePreview_PositionalRecord_RenameAndReorder_ReportPublicShape(
         string declaration, string op, string expectedWarning)
