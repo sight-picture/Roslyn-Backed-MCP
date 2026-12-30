@@ -1,14 +1,17 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
 /// <summary>
-/// change_signature_preview and format_range_preview caller refusals must reach the wire as
-/// authored, path-free corrections that keep the released category and BCL exceptionType.
+/// change_signature_preview, symbol_refactor_preview, rename_preview and format_range_preview caller refusals
+/// must reach the wire as authored, path-free corrections that keep the released category and BCL exceptionType.
 /// </summary>
 [TestClass]
 public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTestBase
@@ -26,13 +29,24 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
     [DataRow("2026-07-28")]
     public async Task SignatureAndFormatRangeRefusals_PreserveDualEraWireContract(string version)
     {
-        await using var harness = await ProductionParityMcpHarness.CreateAsync("refactoring-refusal-publication", version);
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        // Renaming Own to Score takes over the inherited Score that Reader binds to. Renaming the parameter "value"
+        // leaves CallerArgumentExpression("value") naming nothing.
+        await File.WriteAllTextAsync(workspace.GetPath("SampleLib", "RenameProof.cs"),
+            "namespace SampleLib;\npublic class ProofBase { public int Score => 100; }\n"
+            + "public class Proof : ProofBase { public int Own => 199; }\n"
+            + "public static class Guard { public static int Length(bool value, "
+            + "[System.Runtime.CompilerServices.CallerArgumentExpression(\"value\")] string text = null!) => text.Length; "
+            + "public static int Use() => Length(true); }\n"
+            + "public static class Reader { public static int Read() => new Proof().Score; }\n");
+        await using var harness = await ProductionParityMcpHarness.CreateAsync("refactoring-refusal-publication", version,
+            services => services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] }));
         var loaded = await harness.Client.CallToolAsync("workspace_load",
-            new Dictionary<string, object?> { ["path"] = SampleSolutionPath, ["autoRestore"] = false },
+            new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
             cancellationToken: CancellationToken.None);
         Assert.IsFalse(loaded.IsError == true);
         var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
-        var root = Path.GetDirectoryName(SampleSolutionPath)!;
+        var root = workspace.RootPath;
         var path = Path.Combine(root, "SampleLib", "RefactoringProbe.cs");
 
         var cases = new List<WireCase>();
@@ -91,6 +105,26 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
             new() { ["op"] = "remove", ["name"] = Sentinel, ["line"] = 8, ["column"] = 14 },
             "InvalidOperation", "InvalidOperationException");
 
+        var proof = Path.Combine(root, "SampleLib", "RenameProof.cs");
+        void Rename(string tool, string correction, Dictionary<string, object?> arguments)
+        {
+            arguments["workspaceId"] = id;
+            cases.Add(new WireCase(tool, arguments, "newName", correction, "InvalidOperation", "InvalidOperationException"));
+        }
+        Dictionary<string, object?> Composite(Dictionary<string, object?> operation)
+        {
+            operation["kind"] = "rename";
+            return new() { ["operations"] = new[] { operation } };
+        }
+        const string behaviour = "would change what existing code does";
+        const string metadata = "renames require a source declaration";
+        Signature("op", behaviour,
+            new() { ["op"] = "rename", ["name"] = "value", ["newName"] = "flag", ["filePath"] = proof, ["line"] = 4, ["column"] = 47 },
+            "InvalidOperation", "InvalidOperationException");
+        Rename("symbol_refactor_preview", behaviour,
+            Composite(new() { ["filePath"] = proof, ["line"] = 3, ["column"] = 45, ["newName"] = "Score" }));
+        Rename("rename_preview", metadata, new() { ["metadataName"] = "System.String", ["newName"] = "Text" });
+
         Range(0, 1, 17, 6, "startLine", "'startLine' must be >= 1");
         Range(11, 1, 0, 6, "endLine", "'endLine' must be >= 1");
         Range(11, 0, 17, 6, "startColumn", "'startColumn' must be >= 1");
@@ -111,7 +145,7 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
 
             Assert.IsNull(frame["error"], label + " " + frame.ToJsonString());
             var result = frame["result"]!.AsObject();
-            Assert.AreEqual(true, result["isError"]!.GetValue<bool>(), label + " " + frame.ToJsonString());
+            Assert.AreEqual(true, result["isError"]?.GetValue<bool>(), label + " " + frame.ToJsonString());
             if (version == "2026-07-28")
                 Assert.AreEqual("complete", result["resultType"]!.GetValue<string>());
             else

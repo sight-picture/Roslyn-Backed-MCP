@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Formatting;
@@ -58,8 +59,21 @@ public sealed class RefactoringService : IRefactoringService
         string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
         => PreviewRenameAsync(workspaceId, locator, newName, summary: false, ct);
 
-    public async Task<RefactoringPreviewDto> PreviewRenameAsync(
+    public Task<RefactoringPreviewDto> PreviewRenameAsync(
         string workspaceId, SymbolLocator locator, string newName, bool summary, CancellationToken ct)
+        => StoreRenamePreviewAsync(workspaceId, locator, newName, summary, verifyBehavior: true, ct);
+
+    /// <summary>
+    /// Stores a rename candidate without comparing behaviour. The caller must run
+    /// <see cref="RenameBehaviorVerification"/> itself before it hands the token out.
+    /// </summary>
+    internal Task<RefactoringPreviewDto> PreviewRenameUnverifiedAsync(
+        string workspaceId, SymbolLocator locator, string newName, CancellationToken ct)
+        => StoreRenamePreviewAsync(workspaceId, locator, newName, summary: false, verifyBehavior: false, ct);
+
+    private async Task<RefactoringPreviewDto> StoreRenamePreviewAsync(
+        string workspaceId, SymbolLocator locator, string newName, bool summary, bool verifyBehavior,
+        CancellationToken ct)
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var symbol = await SymbolResolver.ResolveAsync(solution, locator, ct).ConfigureAwait(false);
@@ -68,7 +82,7 @@ public sealed class RefactoringService : IRefactoringService
 
         if (!symbol.Locations.Any(static l => l.IsInSource))
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"Cannot rename metadata or built-in symbol '{symbol.ToDisplayString()}' — renames require a source declaration.");
         }
 
@@ -78,6 +92,16 @@ public sealed class RefactoringService : IRefactoringService
 
         var newSolution = await Renamer.RenameSymbolAsync(
             solution, symbol, new SymbolRenameOptions(), newName, ct).ConfigureAwait(false);
+
+        var description = $"Rename '{symbol.Name}' to '{newName}'";
+        string? unverified = null;
+        if (verifyBehavior)
+        {
+            var verdict = await CompareRenameAsync(solution, newSolution, symbol, newName, ct).ConfigureAwait(false);
+            if (verdict.RefusalMessage is { } refusal)
+                return new RefactoringPreviewDto(string.Empty, description, [], null, GuidanceMessage: refusal);
+            unverified = verdict.UnverifiedWarning;
+        }
 
         // The full unified
         // diffs scale with reference fan-out (a 233-ref symbol produces ~98 KB of diff
@@ -95,7 +119,6 @@ public sealed class RefactoringService : IRefactoringService
             changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         }
 
-        var description = $"Rename '{symbol.Name}' to '{newName}'";
         // The post-apply rename hint lets ApplyRefactoringAsync rotate the handle and return
         // ApplyResult.MutatedSymbol with the new name. Declaration position is stable across
         // renames, so stashing it plus the expected new name is sufficient.
@@ -119,6 +142,10 @@ public sealed class RefactoringService : IRefactoringService
         {
             warnings = new[] { $"New name '{newName}' matches the existing name; no changes were produced." };
         }
+        if (unverified is not null)
+        {
+            warnings = [.. warnings ?? [], unverified];
+        }
 
         return new RefactoringPreviewDto(token, description, changes, warnings);
     }
@@ -134,8 +161,9 @@ public sealed class RefactoringService : IRefactoringService
     /// </summary>
     /// <remarks>
     /// The composite caller renders its review from the initial snapshot and final solution.
+    /// A rename that changes behaviour throws; a project that could not be compared is reported in the warning.
     /// </remarks>
-    internal async Task<(Solution NewSolution, string Description)>
+    internal async Task<(Solution NewSolution, string Description, string? Warning)>
         PreviewRenameOnSolutionAsync(
             Solution inputSolution, SymbolLocator locator, string newName, CancellationToken ct)
     {
@@ -154,9 +182,26 @@ public sealed class RefactoringService : IRefactoringService
         var newSolution = await Renamer.RenameSymbolAsync(
             inputSolution, symbol, new SymbolRenameOptions(), newName, ct).ConfigureAwait(false);
 
+        var verdict = await CompareRenameAsync(inputSolution, newSolution, symbol, newName, ct).ConfigureAwait(false);
+        if (verdict.RefusalMessage is { } refusal)
+            throw new PublicInvalidOperationException(refusal);
+
         var description = $"Rename '{symbol.Name}' to '{newName}'";
 
-        return (newSolution, description);
+        return (newSolution, description, verdict.UnverifiedWarning);
+    }
+
+    private static Task<RenameVerdict> CompareRenameAsync(
+        Solution original, Solution candidate, ISymbol symbol, string newName, CancellationToken ct)
+    {
+        // Renaming from a constructor or finalizer renames its type.
+        var renamed = symbol is IMethodSymbol
+        {
+            MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor
+        } ? symbol.ContainingType : symbol;
+        // Symbols are named without the verbatim prefix.
+        return RenameBehaviorVerification.CompareAsync(
+            original, candidate, renamed.Name, SyntaxFactory.ParseToken(newName).ValueText, ct);
     }
 
     private static string BuildRenameTargetNotFoundMessage(SymbolLocator locator)

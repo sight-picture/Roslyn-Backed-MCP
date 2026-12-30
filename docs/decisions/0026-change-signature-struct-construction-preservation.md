@@ -18,7 +18,7 @@ For migration, inspect the generated marker constructor in the preview instead o
 
 ## Addendum 2026-12-25: positional records
 
-`change_signature_preview` accepts add, remove, rename and reorder on positional records. Rename is also refused when it would remove the synthesized property without adding one under the new name.
+`change_signature_preview` accepts add, remove, rename and reorder on positional records. Rename is also refused when it would remove the synthesized property without adding one under the new name. Since the behaviour comparison added to every rename route, it is also refused whenever it changes what existing code does: a rename of a parameter for which the record declares its own member is refused.
 
 A record struct gaining its first parameter keeps the positional list on the type, because the list synthesizes the properties. An added `public R() : this(default(T), ...)` (`default(T)!` unless `T` is a value type or nullable) is the runtime-zero path; runtime `method:` attributes move to it, and compiler/analyzer call contracts stay on both constructors. Removing the last parameter uses the marker constructor above.
 

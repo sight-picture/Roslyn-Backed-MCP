@@ -19,12 +19,12 @@ public sealed class ChangeSignatureService : IChangeSignatureService
 {
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
-    private readonly IRefactoringService _refactoringService;
+    private readonly RefactoringService _refactoringService;
 
     public ChangeSignatureService(
         IWorkspaceManager workspace,
         IPreviewStore previewStore,
-        IRefactoringService refactoringService)
+        RefactoringService refactoringService)
     {
         _workspace = workspace;
         _previewStore = previewStore;
@@ -211,9 +211,8 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         if (removed)
             return $"The positional property '{name}' is renamed to '{newName}', so ToString output changes. " +
                 "Reflection, serializers and consumers outside the loaded solution are not checked.";
-        return added
-            ? $"The positional property '{newName}' is added, so equality, hash code and ToString change."
-            : $"No positional property is renamed: the declared member '{name}' remains.";
+        // A property added under newName changes declarations, which the behaviour comparison refuses.
+        return $"No positional property is renamed: the declared member '{name}' remains.";
     }
 
     private static IReadOnlyList<string> RecordRemoveWarnings(INamedTypeSymbol record, string name) =>
@@ -347,20 +346,29 @@ public sealed class ChangeSignatureService : IChangeSignatureService
                 "Point filePath/line/column at a source-declared method.");
         var lineSpan = loc.GetLineSpan();
         var renameLocator = SymbolLocator.BySource(loc.SourceTree!.FilePath, lineSpan.StartLinePosition.Line + 1, lineSpan.StartLinePosition.Character + 1);
-        var preview = await _refactoringService.PreviewRenameAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
+        var preview = await _refactoringService
+            .PreviewRenameUnverifiedAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
         try
         {
             var candidate = _previewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
             // Symbols are named without the verbatim prefix.
             var newName = SyntaxFactory.ParseToken(request.NewName).ValueText;
             await ChangeSignatureRenameVerification.VerifyAsync(solution, candidate, paramSymbol, newName, ct).ConfigureAwait(false);
-            if (PositionalRecord(method) is not { } record) return preview;
+            string? recordWarning = null;
+            if (PositionalRecord(method) is { } record)
+            {
+                await RefuseSynthesizedMemberShiftAsync(solution, candidate, record, ct).ConfigureAwait(false);
+                await RefuseLateBoundPropertyReadAsync(solution, candidate, record, paramSymbol, ct).ConfigureAwait(false);
+                recordWarning = await RecordRenameWarningAsync(solution, candidate, record, paramSymbol.Name, newName, ct)
+                    .ConfigureAwait(false);
+            }
 
-            await RefuseSynthesizedMemberShiftAsync(solution, candidate, record, ct).ConfigureAwait(false);
-            await RefuseLateBoundPropertyReadAsync(solution, candidate, record, paramSymbol, ct).ConfigureAwait(false);
-            var warning = await RecordRenameWarningAsync(solution, candidate, record, paramSymbol.Name, newName, ct)
-                .ConfigureAwait(false);
-            return preview with { Warnings = [.. preview.Warnings ?? [], warning] };
+            var verdict = await RenameBehaviorVerification
+                .CompareAsync(solution, candidate, paramSymbol.Name, newName, ct).ConfigureAwait(false);
+            if (verdict.RefusalMessage is { } refusal)
+                throw new PublicInvalidOperationException(refusal);
+            string[] added = new[] { recordWarning, verdict.UnverifiedWarning }.OfType<string>().ToArray();
+            return added.Length == 0 ? preview : preview with { Warnings = [.. preview.Warnings ?? [], .. added] };
         }
         catch
         {
