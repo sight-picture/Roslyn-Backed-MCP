@@ -19,12 +19,12 @@ public sealed class ChangeSignatureService : IChangeSignatureService
 {
     private readonly IWorkspaceManager _workspace;
     private readonly IPreviewStore _previewStore;
-    private readonly IRefactoringService _refactoringService;
+    private readonly RefactoringService _refactoringService;
 
     public ChangeSignatureService(
         IWorkspaceManager workspace,
         IPreviewStore previewStore,
-        IRefactoringService refactoringService)
+        RefactoringService refactoringService)
     {
         _workspace = workspace;
         _previewStore = previewStore;
@@ -347,20 +347,36 @@ public sealed class ChangeSignatureService : IChangeSignatureService
                 "Point filePath/line/column at a source-declared method.");
         var lineSpan = loc.GetLineSpan();
         var renameLocator = SymbolLocator.BySource(loc.SourceTree!.FilePath, lineSpan.StartLinePosition.Line + 1, lineSpan.StartLinePosition.Character + 1);
-        var preview = await _refactoringService.PreviewRenameAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
+        var preview = await _refactoringService
+            .PreviewRenameUnverifiedAsync(workspaceId, renameLocator, request.NewName, ct).ConfigureAwait(false);
         try
         {
             var candidate = _previewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution;
             // Symbols are named without the verbatim prefix.
             var newName = SyntaxFactory.ParseToken(request.NewName).ValueText;
             await ChangeSignatureRenameVerification.VerifyAsync(solution, candidate, paramSymbol, newName, ct).ConfigureAwait(false);
-            if (PositionalRecord(method) is not { } record) return preview;
+            string? recordWarning = null;
+            if (PositionalRecord(method) is { } record)
+            {
+                await RefuseSynthesizedMemberShiftAsync(solution, candidate, record, ct).ConfigureAwait(false);
+                await RefuseLateBoundPropertyReadAsync(solution, candidate, record, paramSymbol, ct).ConfigureAwait(false);
+                recordWarning = await RecordRenameWarningAsync(solution, candidate, record, paramSymbol.Name, newName, ct)
+                    .ConfigureAwait(false);
+            }
 
-            await RefuseSynthesizedMemberShiftAsync(solution, candidate, record, ct).ConfigureAwait(false);
-            await RefuseLateBoundPropertyReadAsync(solution, candidate, record, paramSymbol, ct).ConfigureAwait(false);
-            var warning = await RecordRenameWarningAsync(solution, candidate, record, paramSymbol.Name, newName, ct)
-                .ConfigureAwait(false);
-            return preview with { Warnings = [.. preview.Warnings ?? [], warning] };
+            var verdict = await RenameBehaviorVerification
+                .CompareAsync(solution, candidate, paramSymbol.Name, newName, ct).ConfigureAwait(false);
+            string? changedShape = null;
+            if (verdict.RefusalMessage is { } refusal)
+            {
+                // A record that declares the parameter's property changes shape when the parameter is renamed away from
+                // it. The record warning discloses that; refusing would leave no way to make the change.
+                if (!DeclaresParameterMember(method, paramSymbol.Name))
+                    throw new PublicInvalidOperationException(refusal);
+                changedShape = $"This rename changes what existing code does: {verdict.Refusal}.";
+            }
+            string[] added = new[] { recordWarning, changedShape, verdict.UnverifiedWarning }.OfType<string>().ToArray();
+            return added.Length == 0 ? preview : preview with { Warnings = [.. preview.Warnings ?? [], .. added] };
         }
         catch
         {
@@ -368,6 +384,11 @@ public sealed class ChangeSignatureService : IChangeSignatureService
             throw;
         }
     }
+
+    private static bool DeclaresParameterMember(IMethodSymbol method, string name) =>
+        PositionalRecord(method) is { } record && record.GetMembers(name).Any(member =>
+            !member.IsImplicitlyDeclared
+            && member.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is not ParameterSyntax));
 
     // A late-bound read of the renamed property compiles and then fails at runtime.
     private static async Task RefuseLateBoundPropertyReadAsync(

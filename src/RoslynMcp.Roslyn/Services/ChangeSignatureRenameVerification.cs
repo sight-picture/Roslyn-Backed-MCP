@@ -53,7 +53,7 @@ internal static class ChangeSignatureRenameVerification
         }
     }
 
-    private static async Task<Dictionary<string, int>> ErrorCountsAsync(Project project, CancellationToken ct) =>
+    internal static async Task<Dictionary<string, int>> ErrorCountsAsync(Project project, CancellationToken ct) =>
         (await project.GetCompilationAsync(ct).ConfigureAwait(false))!.GetDiagnostics(ct)
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .CountBy(diagnostic => diagnostic.Id).ToDictionary();

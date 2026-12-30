@@ -77,6 +77,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
 
         var touchedPaths = new HashSet<string>(FileSystemPath.Comparer);
         var descriptions = new List<string>();
+        var warnings = new List<string>();
         var initialSolution = _workspace.GetCurrentSolution(workspaceId);
         var accumulator = initialSolution;
 
@@ -90,7 +91,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                     throw new PublicArgumentException("Each operation must be non-null.", nameof(operations));
 
                 var (nextSolution, stepDescription) =
-                    await ExecuteOperationOnSolutionAsync(accumulator, op, ct).ConfigureAwait(false);
+                    await ExecuteOperationOnSolutionAsync(accumulator, op, warnings, ct).ConfigureAwait(false);
 
                 descriptions.Add($"[{i + 1}/{operations.Count}] {op.Kind}: {stepDescription}");
                 var stepPaths = CompositeSolutionMutationPlanner.GetTouchedPaths(accumulator, nextSolution)
@@ -132,15 +133,16 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             PreviewToken: token,
             Description: description,
             Changes: changes,
-            Warnings: null);
+            Warnings: warnings.Count == 0 ? null : warnings.Distinct(StringComparer.Ordinal).ToArray());
     }
 
     private async Task<(Solution NewSolution, string Description)>
-        ExecuteOperationOnSolutionAsync(Solution inputSolution, SymbolRefactorOperation op, CancellationToken ct)
+        ExecuteOperationOnSolutionAsync(
+            Solution inputSolution, SymbolRefactorOperation op, List<string> warnings, CancellationToken ct)
     {
         return op.Kind?.ToLowerInvariant() switch
         {
-            "rename" => await ExecuteRenameOnSolutionAsync(inputSolution, op, ct).ConfigureAwait(false),
+            "rename" => await ExecuteRenameOnSolutionAsync(inputSolution, op, warnings, ct).ConfigureAwait(false),
             "edit" => await ExecuteEditOnSolutionAsync(inputSolution, op, ct).ConfigureAwait(false),
             "restructure" => await ExecuteRestructureOnSolutionAsync(inputSolution, op, ct).ConfigureAwait(false),
             _ => throw new PublicArgumentException(
@@ -148,14 +150,18 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         };
     }
 
-    private Task<(Solution NewSolution, string Description)>
-        ExecuteRenameOnSolutionAsync(Solution inputSolution, SymbolRefactorOperation op, CancellationToken ct)
+    private async Task<(Solution NewSolution, string Description)>
+        ExecuteRenameOnSolutionAsync(
+            Solution inputSolution, SymbolRefactorOperation op, List<string> warnings, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(op.NewName))
             throw new PublicArgumentException("kind='rename' requires NewName.", nameof(op.NewName));
         var locator = new SymbolLocator(op.FilePath, op.Line, op.Column, op.SymbolHandle, op.MetadataName);
         locator.Validate();
-        return _refactoringServiceConcrete.PreviewRenameOnSolutionAsync(inputSolution, locator, op.NewName, ct);
+        var (solution, description, warning) = await _refactoringServiceConcrete
+            .PreviewRenameOnSolutionAsync(inputSolution, locator, op.NewName, ct).ConfigureAwait(false);
+        if (warning is not null) warnings.Add(warning);
+        return (solution, description);
     }
 
     private async Task<(Solution NewSolution, string Description)>
