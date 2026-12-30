@@ -82,7 +82,7 @@ public sealed class RefactoringService : IRefactoringService
 
         if (!symbol.Locations.Any(static l => l.IsInSource))
         {
-            throw new InvalidOperationException(
+            throw new PublicInvalidOperationException(
                 $"Cannot rename metadata or built-in symbol '{symbol.ToDisplayString()}' — renames require a source declaration.");
         }
 
