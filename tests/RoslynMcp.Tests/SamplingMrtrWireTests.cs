@@ -1188,6 +1188,7 @@ public sealed class Dog { public void Speak() { } }
                 readAllText);
             return scaffolder.PreviewAsync(
                 project,
+                workspace.GetCurrentSolution(workspaceId),
                 "mstest",
                 workspaceId,
                 request,

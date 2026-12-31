@@ -69,7 +69,7 @@ public static class ScaffoldingTools
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Test project name or project file path within the loaded workspace")] string testProjectName,
         [Description("Array of targets. Each item: { targetTypeName: string, targetMethodName?: string }")] ScaffoldTestBatchTargetDto[] targets,
-        [Description("Test framework: mstest, xunit, nunit, or auto (default — inferred from the test project's PackageReferences)")] string testFramework = "auto",
+        [Description("Test framework: mstest, xunit, nunit, or auto (default — inferred from the test project's referenced packages)")] string testFramework = "auto",
         CancellationToken ct = default)
         => ToolDispatch.ReadByWorkspaceIdAsync(
             gate,
@@ -120,7 +120,7 @@ public static class ScaffoldingTools
         [Description("Test project name or project file path within the loaded workspace")] string testProjectName,
         [Description("Target type name for the generated test")] string targetTypeName,
         [Description("Optional: target method name for the generated test stub")] string? targetMethodName = null,
-        [Description("Test framework: mstest, xunit, nunit, or auto (infer from PackageReference in the test csproj)")] string testFramework = "auto",
+        [Description("Test framework: mstest, xunit, nunit, or auto (infer from the test project's referenced packages)")] string testFramework = "auto",
         [Description("Optional: absolute path to an existing sibling test file whose scaffolding (class attributes, base class, IClassFixture<T> constructor) should be replicated. When omitted, the most-recently-modified *Tests.cs in the target project is used. Pass an empty string to opt out of inference.")] string? referenceTestFile = null,
         [Description("When true on a 2026-07-28 request with MRTR sampling input support, request a sampled Given/When/Then test method name from the MCP client. Legacy and sampling-unsupported requests use the deterministic placeholder. Defaults false.")] bool useSampling = false,
         CancellationToken ct = default)
@@ -348,7 +348,7 @@ public static class ScaffoldingTools
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Fully-qualified type name of the production service (e.g. RoslynMcp.Roslyn.Services.RestructureService)")] string serviceMetadataName,
         [Description("Optional: name or absolute path of the destination test project. When omitted, the scaffolder picks the unique project that references the service's containing project AND whose name ends in '.Tests'.")] string? testProjectName = null,
-        [Description("Test framework: mstest, xunit, nunit, or auto (infer from PackageReference in the test csproj)")] string testFramework = "auto",
+        [Description("Test framework: mstest, xunit, nunit, or auto (infer from the test project's referenced packages)")] string testFramework = "auto",
         CancellationToken ct = default)
         => ToolDispatch.ReadByWorkspaceIdAsync(
             gate,
