@@ -594,6 +594,54 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    public async Task Split_Class_Preview_Puts_Each_Member_Comment_On_One_Side_Only()
+    {
+        // Comments above the last #region/#if directive belong to the file; the member's documentation
+        // and the comments after that directive (or trailing the member) travel with it.
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var dogFilePath = workspace.GetPath("SampleLib", "Dog.cs");
+        var newFilePath = workspace.GetPath("SampleLib", "Dog.Behavior.cs");
+
+        const string DogSource = "namespace SampleLib;\n"
+            + "\n"
+            + "public class Dog : IAnimal\n"
+            + "{\n"
+            + "    public string Name => \"Dog\";\n"
+            + "\n"
+            + "    public string Speak() => \"Woof\";\n"
+            + "\n"
+            + "    // BANNER-COMMENT\n"
+            + "    #region Tricks\n"
+            + "\n"
+            + "    /// <summary>DOC-COMMENT</summary>\n"
+            + "    // OWN-COMMENT\n"
+            + "    /* BLOCK-COMMENT */\n"
+            + "    public void Fetch() { } // TRAILING-COMMENT\n"
+            + "\n"
+            + "    #endregion\n"
+            + "}\n";
+        await File.WriteAllTextAsync(dogFilePath, DogSource, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await ClassSplitOrchestrator.PreviewSplitClassAsync(
+            workspace.WorkspaceId, dogFilePath, "Dog", ["Fetch"], "Dog.Behavior.cs", CancellationToken.None);
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var original = await File.ReadAllTextAsync(dogFilePath, CancellationToken.None);
+        var moved = await File.ReadAllTextAsync(newFilePath, CancellationToken.None);
+        var both = $"Original:\n{original}\nNew:\n{moved}";
+
+        StringAssert.Contains(original, "// BANNER-COMMENT", both);
+        Assert.DoesNotContain("BANNER-COMMENT", moved, both);
+        foreach (var owned in new[] { "DOC-COMMENT", "OWN-COMMENT", "BLOCK-COMMENT", "TRAILING-COMMENT" })
+        {
+            Assert.DoesNotContain(owned, original, both);
+            Assert.AreEqual(1, moved.Split(owned).Length - 1, $"{owned}\n{both}");
+        }
+    }
+
+    [TestMethod]
     public async Task Extract_And_Wire_Interface_Preview_And_Apply_Rewrites_Di_Registration()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
