@@ -395,7 +395,7 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
             var method = typeof(ScaffoldingService).GetMethod(
                 "DetectTestFrameworkFromProjectFile",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var result = (string)method.Invoke(service, [malformedPath])!;
+            var result = (string)method.Invoke(service, [malformedPath, NoEvaluatedPackages()])!;
 
             Assert.AreEqual("mstest", result,
                 "A malformed project file must still default to mstest (behavior unchanged).");
@@ -432,7 +432,7 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
 
             // Must NOT throw — a parse failure allows the operation through (behavior unchanged).
-            method.Invoke(service, [project]);
+            method.Invoke(service, [project, Array.Empty<ProjectStatusDto>(), NoEvaluatedPackages()]);
 
             AssertRedactedParseWarning(logger, reporter, malformedPath, "allowing operation to proceed");
         }
@@ -441,6 +441,8 @@ public sealed class ScaffoldingFirstTestFileTests : IsolatedWorkspaceTestBase
             File.Delete(malformedPath);
         }
     }
+
+    private static Lazy<IReadOnlySet<string>> NoEvaluatedPackages() => new(new HashSet<string>());
 
     /// <summary>
     /// Shared assertion body for the two malformed-project redaction tests: exactly one

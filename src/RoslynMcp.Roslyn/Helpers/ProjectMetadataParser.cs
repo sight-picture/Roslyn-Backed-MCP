@@ -394,7 +394,7 @@ internal static class ProjectMetadataParser
     internal static IReadOnlySet<string> EvaluatedPackageNames(
         Solution solution,
         string filePath,
-        ILogger? logger,
+        Action<Exception, RoslynProject> onEvaluationFailure,
         CancellationToken ct)
     {
         var globalProperties = MsBuildMetadataHelper.GetWorkspaceGlobalProperties(solution.Workspace);
@@ -410,7 +410,7 @@ internal static class ProjectMetadataParser
             }
             catch (Exception ex) when (MsBuildMetadataHelper.IsExpectedEvaluationFailure(ex))
             {
-                logger?.LogWarning(ex, "Could not evaluate the package references of '{ProjectName}'.", project.Name);
+                onEvaluationFailure(ex, project);
             }
         }
 

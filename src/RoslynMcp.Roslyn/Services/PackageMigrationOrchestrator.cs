@@ -74,10 +74,10 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                     isCentral = nearestIsCentral;
                 }
 
-                var editCount = edits.Count;
-                await BuildPackageReferenceEditAsync(
+                // A version-only migration can leave the project text unchanged while its central version still moves.
+                var matched = await BuildPackageReferenceEditAsync(
                     filePath, name, oldPackageId, newPackageId, newVersion, isCentral, edits, warnings, ct).ConfigureAwait(false);
-                if (isCentral && edits.Count > editCount)
+                if (isCentral && matched)
                 {
                     editedCentral.Add(filePath);
                 }
@@ -103,7 +103,9 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         return new RefactoringPreviewDto(token, description, changes, warnings.Count == 0 ? null : warnings);
     }
 
-    private static async Task BuildPackageReferenceEditAsync(
+    // Each item naming the old package is renamed where it stands, so its conditions, metadata and order survive.
+    // Conditions are compared as text, never evaluated. Returns whether the project has an Include of the old package.
+    private static async Task<bool> BuildPackageReferenceEditAsync(
         string projectFilePath,
         string projectName,
         string oldPackageId,
@@ -116,71 +118,131 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
     {
         var originalContent = await File.ReadAllTextAsync(projectFilePath, ct).ConfigureAwait(false);
         var document = XDocument.Parse(originalContent, LoadOptions.PreserveWhitespace);
-        var packageReferences = document.Descendants("PackageReference")
-            .Where(element => string.Equals((string?)element.Attribute("Include"), oldPackageId, StringComparison.OrdinalIgnoreCase))
+        var items = document.Descendants("PackageReference").ToArray();
+        XElement[] Naming(string operation, string packageId) => items
+            .Where(item => string.Equals((string?)item.Attribute(operation), packageId, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
-        if (packageReferences.Length == 0)
+        var includes = Naming("Include", oldPackageId);
+        if (includes.Length == 0)
         {
-            return;
+            return false;
         }
 
-        // The replacement carries the first matching reference's metadata (attribute and child-element form), so an
-        // analyzer-only reference keeps its asset isolation. Its versions do not travel: newVersion is the only one.
-        // NuGet applies VersionOverride even without central management, so it survives only where it is rewritten.
-        var firstReference = packageReferences[0];
-        var preservedAttributes = firstReference.Attributes()
-            .Where(attr => !IsMetadata(attr.Name, "Include") && !IsMetadata(attr.Name, "Version")
-                && (usesCentralPackageManagement || !IsMetadata(attr.Name, "VersionOverride")))
-            .Select(attr => IsMetadata(attr.Name, "VersionOverride") ? new XAttribute(attr.Name, newVersion) : new XAttribute(attr))
-            .ToArray();
-        var preservedChildElements = firstReference.Elements()
-            .Where(child => !IsMetadata(child.Name, "Version")
-                && (usesCentralPackageManagement || !IsMetadata(child.Name, "VersionOverride")))
-            .Select(child =>
-            {
-                var copy = new XElement(child);
-                if (IsMetadata(copy.Name, "VersionOverride")) copy.Value = newVersion;
-                return copy;
-            })
-            .ToArray();
+        // An existing new reference covers an old item when it applies wherever that item does.
+        var existing = Naming("Include", newPackageId).Except(includes).ToArray();
+        bool Covered(XElement item) => existing.Any(reference => ConditionScope(reference).IsSubsetOf(ConditionScope(item)));
 
-        foreach (var packageReference in packageReferences)
+        var renamedIncludes = includes.Where(include => !Covered(include)).ToArray();
+        var renames = renamedIncludes.Select(include => (Item: include, Operation: "Include")).ToList();
+        renames.AddRange(Naming("Update", oldPackageId)
+            .Where(update => !Covered(update) ||
+                renamedIncludes.Any(include => ConditionScope(include).IsSubsetOf(ConditionScope(update))))
+            .Select(update => (update, "Update")));
+        foreach (var remove in Naming("Remove", oldPackageId))
         {
-            OrchestrationMsBuildXml.RemoveElementCleanly(packageReference);
+            // Remove only drops items added before it; one inside a Target runs after all of them.
+            bool Precedes(XElement include) => remove.Ancestors("Target").Any() || include.IsBefore(remove);
+            if (!renamedIncludes.Any(Precedes))
+            {
+                continue;
+            }
+
+            if (existing.Any(Precedes))
+            {
+                throw new PublicInvalidOperationException(
+                    $"Project '{projectName}' cannot be migrated safely: a Remove of '{oldPackageId}' follows both a " +
+                    $"renamed reference and an existing '{newPackageId}' reference. Edit the package references directly.");
+            }
+
+            renames.Add((remove, "Remove"));
         }
 
-        if (document.Descendants("PackageReference").Any(element =>
-                string.Equals((string?)element.Attribute("Include"), newPackageId, StringComparison.OrdinalIgnoreCase)))
+        foreach (var (item, operation) in renames)
         {
-            warnings.Add($"Project '{projectName}' already referenced '{newPackageId}'. Removed '{oldPackageId}' only.");
+            item.SetAttributeValue(operation, newPackageId);
+            if (operation != "Remove")
+            {
+                SetOnlyVersion(item, operation == "Include", usesCentralPackageManagement, newVersion);
+            }
         }
-        else
+
+        foreach (var include in includes.Except(renamedIncludes))
         {
-            var replacement = new XElement("PackageReference", new XAttribute("Include", newPackageId));
-            // Non-CPM path adds Version directly; CPM path leaves the version to Directory.Packages.props.
-            if (!usesCentralPackageManagement)
-            {
-                replacement.Add(new XAttribute("Version", newVersion));
-            }
+            OrchestrationMsBuildXml.RemoveElementCleanly(include);
+        }
 
-            foreach (var attribute in preservedAttributes)
-            {
-                replacement.Add(attribute);
-            }
-            foreach (var child in preservedChildElements)
-            {
-                replacement.Add(child);
-            }
-
-            var itemGroup = OrchestrationMsBuildXml.GetOrCreateItemGroup(document, "PackageReference");
-            OrchestrationMsBuildXml.AddChildElementPreservingIndentation(itemGroup, replacement);
+        if (existing.Length > 0)
+        {
+            warnings.Add(renames.Count == 0
+                ? $"Project '{projectName}' already referenced '{newPackageId}'. Removed '{oldPackageId}' only."
+                : $"Project '{projectName}' already referenced '{newPackageId}' under a different condition, so " +
+                    $"'{oldPackageId}' items it does not cover were renamed. Check that no build gets '{newPackageId}' twice.");
         }
 
         var updatedContent = OrchestrationMsBuildXml.FormatProjectXml(document, originalContent);
         if (!string.Equals(originalContent, updatedContent, StringComparison.Ordinal))
         {
             edits.Add(new(new(projectFilePath, updatedContent, CompositeFileMutationMode.Edit), originalContent));
+        }
+
+        return true;
+    }
+
+    // The conditions an item is subject to; a When or Otherwise branch is identified by the element itself.
+    private static HashSet<object> ConditionScope(XElement item) => item.AncestorsAndSelf()
+        .Select(node => node.Name.LocalName is "When" or "Otherwise"
+            ? (object?)node
+            : ((string?)node.Attribute("Condition"))?.Trim())
+        .Where(condition => condition is not (null or ""))
+        .OfType<object>()
+        .ToHashSet();
+
+    // newVersion is the only version that may remain. NuGet applies VersionOverride even without central
+    // management, so it survives only where it is rewritten.
+    private static void SetOnlyVersion(XElement item, bool isInclude, bool usesCentralPackageManagement, string newVersion)
+    {
+        var authorsVersion = isInclude && !usesCentralPackageManagement;
+        foreach (var attribute in item.Attributes().ToArray())
+        {
+            var isOverride = IsMetadata(attribute.Name, "VersionOverride");
+            if (!isOverride && !IsMetadata(attribute.Name, "Version"))
+            {
+                continue;
+            }
+
+            if (isOverride ? usesCentralPackageManagement : authorsVersion)
+            {
+                attribute.Value = newVersion;
+            }
+            else
+            {
+                attribute.Remove();
+            }
+        }
+
+        if (authorsVersion && !item.Attributes().Any(attribute => IsMetadata(attribute.Name, "Version")))
+        {
+            item.Add(new XAttribute("Version", newVersion));
+        }
+
+        var removedChild = false;
+        foreach (var child in item.Elements().ToArray())
+        {
+            if (usesCentralPackageManagement && IsMetadata(child.Name, "VersionOverride"))
+            {
+                child.Value = newVersion;
+            }
+            else if (IsMetadata(child.Name, "Version") || IsMetadata(child.Name, "VersionOverride"))
+            {
+                OrchestrationMsBuildXml.RemoveNodeAndAdjacentWhitespace(child);
+                removedChild = true;
+            }
+        }
+
+        if (removedChild && !item.HasElements)
+        {
+            item.Nodes().OfType<XText>().Where(node => string.IsNullOrWhiteSpace(node.Value)).Remove();
         }
     }
 
@@ -230,59 +292,63 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             ? nearest!
             : await ResolveNewVersionTargetAsync().ConfigureAwait(false);
 
-        var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
-        var oldDeclaringFile = oldOwners.Count == 1 ? oldOwners[0] : basePath;
-        var removable = oldOwners.Count == 0 ||
-            (oldOwners.Count == 1 && await IsEditableAsync(oldOwners[0], oldPackageId).ConfigureAwait(false));
-        if (oldOwners.Count == 0 && basePath is not null &&
-            await _validatePath.TryResolveAllowedAsync(workspaceId, basePath, ct).ConfigureAwait(false) is null)
+        // With one id on both sides the old declaration is the one updated below.
+        if (!string.Equals(oldPackageId, newPackageId, StringComparison.OrdinalIgnoreCase))
         {
-            oldDeclaringFile = null;
-            warnings.Add($"Kept central PackageVersion '{oldPackageId}': {CentralPackagePolicy.NotRead(basePath)}");
-        }
-
-        if (!removable)
-        {
-            warnings.Add(
-                $"Kept central PackageVersion '{oldPackageId}': its declaration in {string.Join(", ", oldOwners)} " +
-                "cannot be removed safely. Remove it manually once no project references it.");
-        }
-        else if (oldDeclaringFile is not null)
-        {
-            // migrate-package-removes-shared-central-version: projects outside the loaded workspace
-            // were not rewritten, so they still reference oldPackageId and rely on its central
-            // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
-            // restore with NU1010) and tell the operator which files still need migrating.
-            var scan = await CentralPackagePolicy.ScanConsumersAsync(
-                _validatePath, workspaceId, oldPackageId,
-                new[] { loadedPath, basePath, oldDeclaringFile }.OfType<string>().ToArray(),
-                status.Projects.Select(project => project.FilePath), ct).ConfigureAwait(false);
-            if (scan.SkippedLinks)
+            var oldOwners = CentralPackagePolicy.Owners(targets, oldPackageId);
+            var oldDeclaringFile = oldOwners.Count == 1 ? oldOwners[0] : basePath;
+            var removable = oldOwners.Count == 0 ||
+                (oldOwners.Count == 1 && await IsEditableAsync(oldOwners[0], oldPackageId).ConfigureAwait(false));
+            if (oldOwners.Count == 0 && basePath is not null &&
+                await _validatePath.TryResolveAllowedAsync(workspaceId, basePath, ct).ConfigureAwait(false) is null)
             {
-                warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
+                oldDeclaringFile = null;
+                warnings.Add($"Kept central PackageVersion '{oldPackageId}': {CentralPackagePolicy.NotRead(basePath)}");
             }
 
-            if (scan.Consumers.Count > 0)
+            if (!removable)
             {
                 warnings.Add(
-                    $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}' because it is still referenced by " +
-                    $"file(s) outside the loaded workspace: {string.Join(", ", scan.Consumers)}. " +
-                    "Migrate those files, then remove the old central version.");
+                    $"Kept central PackageVersion '{oldPackageId}': its declaration in {string.Join(", ", oldOwners)} " +
+                    "cannot be removed safely. Remove it manually once no project references it.");
             }
-            else if (!scan.Complete || scan.SkippedLinks || !policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
+            else if (oldDeclaringFile is not null)
             {
-                warnings.Add($"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': " + (scan.Anchors.Count == 0
-                    ? "consumers were not searched: no search directory is inside the configured roots."
-                    : $"consumers were searched only under {scan.SearchedDirectories}; projects elsewhere may still reference it."));
-            }
-            else
-            {
-                var document = await OpenAsync(oldDeclaringFile).ConfigureAwait(false);
-                var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>
-                    string.Equals((string?)candidate.Attribute("Include"), oldPackageId, StringComparison.OrdinalIgnoreCase));
-                if (element is not null)
+                // migrate-package-removes-shared-central-version: projects outside the loaded workspace
+                // were not rewritten, so they still reference oldPackageId and rely on its central
+                // PackageVersion. Keep that entry when any such consumer exists (removing it breaks their
+                // restore with NU1010) and tell the operator which files still need migrating.
+                var scan = await CentralPackagePolicy.ScanConsumersAsync(
+                    _validatePath, workspaceId, oldPackageId,
+                    new[] { loadedPath, basePath, oldDeclaringFile }.OfType<string>().ToArray(),
+                    status.Projects.Select(project => project.FilePath), ct).ConfigureAwait(false);
+                if (scan.SkippedLinks)
                 {
-                    OrchestrationMsBuildXml.RemoveElementCleanly(element);
+                    warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
+                }
+
+                if (scan.Consumers.Count > 0)
+                {
+                    warnings.Add(
+                        $"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}' because it is still referenced by " +
+                        $"file(s) outside the loaded workspace: {string.Join(", ", scan.Consumers)}. " +
+                        "Migrate those files, then remove the old central version.");
+                }
+                else if (!scan.Complete || scan.SkippedLinks || !policy.IsConsumerReachKnown(basePath ?? oldDeclaringFile))
+                {
+                    warnings.Add($"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': " + (scan.Anchors.Count == 0
+                        ? "consumers were not searched: no search directory is inside the configured roots."
+                        : $"consumers were searched only under {scan.SearchedDirectories}; projects elsewhere may still reference it."));
+                }
+                else
+                {
+                    var document = await OpenAsync(oldDeclaringFile).ConfigureAwait(false);
+                    var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>
+                        string.Equals((string?)candidate.Attribute("Include"), oldPackageId, StringComparison.OrdinalIgnoreCase));
+                    if (element is not null)
+                    {
+                        OrchestrationMsBuildXml.RemoveElementCleanly(element);
+                    }
                 }
             }
         }

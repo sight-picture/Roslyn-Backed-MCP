@@ -21,6 +21,7 @@ namespace RoslynMcp.Roslyn.Services;
 /// and validates the project and resolves the framework before delegating, so this collaborator
 /// carries no <see cref="Microsoft.Extensions.Logging.ILogger"/> (the only logging paths —
 /// <c>ValidateIsTestProject</c> / <c>DetectTestFrameworkFromProjectFile</c> — stay on the facade).
+/// The facade also supplies the call's one solution snapshot.
 /// </summary>
 internal sealed class SingleTestScaffolder
 {
@@ -50,6 +51,7 @@ internal sealed class SingleTestScaffolder
 
     public async Task<RefactoringPreviewDto> PreviewAsync(
         ProjectStatusDto project,
+        Solution solution,
         string framework,
         string workspaceId,
         ScaffoldTestDto request,
@@ -71,13 +73,8 @@ internal sealed class SingleTestScaffolder
         // the request is resolved again on every replay. Hoisted here, the initial leg builds only
         // the syntactic prompt context and the retry leg consumes the answer without rebuilding it,
         // leaving project resolution, compilation and sibling inference paid exactly once.
-        var (sampledTestName, solution, sampledSiblingsSkipped) = await SuggestSampledTestNameAsync(
-            request, requestedTypeName, workspaceId, project, projectDirectory, testNameSuggestionProvider, ct).ConfigureAwait(false);
-
-        // The initial MRTR leg obtains a snapshot for the syntax-only ambiguity preflight, then
-        // terminates while requesting input. The replay skips that preflight and obtains exactly
-        // one snapshot here, which is reused by target resolution and sibling compilation.
-        solution ??= _workspace.GetCurrentSolution(workspaceId);
+        var (sampledTestName, sampledSiblingsSkipped) = await SuggestSampledTestNameAsync(
+            request, requestedTypeName, workspaceId, solution, project, projectDirectory, testNameSuggestionProvider, ct).ConfigureAwait(false);
 
         var typeInfo = await ResolveTargetTypeAndMethodAsync(
             solution, request.TestProjectName, requestedTypeName, request.TargetMethodName, ct).ConfigureAwait(false);
@@ -124,10 +121,11 @@ internal sealed class SingleTestScaffolder
     /// <see cref="ITestNameSuggestionProvider.TryConsumePendingSuggestion"/> on the retry leg, so
     /// the sibling enumerate-and-parse below is paid only on the leg that actually sends a prompt.
     /// </summary>
-    private async Task<(TestNameSuggestionResult Suggestion, Solution? Solution, bool SiblingsSkipped)> SuggestSampledTestNameAsync(
+    private async Task<(TestNameSuggestionResult Suggestion, bool SiblingsSkipped)> SuggestSampledTestNameAsync(
         ScaffoldTestDto request,
         string requestedTypeName,
         string workspaceId,
+        Solution solution,
         ProjectStatusDto project,
         string projectDirectory,
         ITestNameSuggestionProvider? provider,
@@ -135,14 +133,14 @@ internal sealed class SingleTestScaffolder
     {
         if (!request.UseSampling || string.IsNullOrWhiteSpace(request.TargetMethodName))
         {
-            return (new TestNameSuggestionResult(null), null, false);
+            return (new TestNameSuggestionResult(null), false);
         }
 
         if (provider is null)
         {
             return (new TestNameSuggestionResult(
                 null,
-                "useSampling was true but no sampling provider was available; emitted the deterministic placeholder test name."), null, false);
+                "useSampling was true but no sampling provider was available; emitted the deterministic placeholder test name."), false);
         }
 
         var simpleTypeName = TestScaffoldRenderer.StripToSimpleTypeName(requestedTypeName);
@@ -153,10 +151,9 @@ internal sealed class SingleTestScaffolder
             // that answers the caller still reports a skipped sibling.
             var replayed = await SiblingTestFileDiscovery.FindAsync(
                 _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
-            return (NormalizeSuggestion(pending), null, replayed.AnySkipped);
+            return (NormalizeSuggestion(pending), replayed.AnySkipped);
         }
 
-        var solution = _workspace.GetCurrentSolution(workspaceId);
         await ThrowIfTargetTypeIsSyntacticallyAmbiguousAsync(
             solution, project.Name, project.FilePath, requestedTypeName, ct).ConfigureAwait(false);
 
@@ -180,10 +177,7 @@ internal sealed class SingleTestScaffolder
             };
         }
 
-        return (
-            suggestion,
-            solution,
-            siblings.AnySkipped);
+        return (suggestion, siblings.AnySkipped);
     }
 
     /// <summary>
