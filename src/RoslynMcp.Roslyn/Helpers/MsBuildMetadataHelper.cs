@@ -87,6 +87,45 @@ internal static class MsBuildMetadataHelper
             projectFilePath, baseGlobalProperties, targetFramework, shared, propertyNames);
     }
 
+    /// <summary>
+    /// Whether the evaluated <c>Compile</c> items of <paramref name="projectFilePath"/> would pick up every one of
+    /// <paramref name="filePaths"/>, whether or not the files exist yet.
+    /// </summary>
+    internal static bool CompileGlobsMatch(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        IReadOnlyList<string> filePaths)
+    {
+        MsBuildInitializer.EnsureInitialized();
+        return CompileGlobsMatchCore(projectFilePath, globalProperties, filePaths);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CompileGlobsMatchCore(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        IReadOnlyList<string> filePaths)
+    {
+        using var projectCollection = new ProjectCollection(new Dictionary<string, string>(globalProperties));
+        try
+        {
+            var project = projectCollection.LoadProject(projectFilePath);
+            var globs = project.GetAllGlobs("Compile");
+            // Project-relative on purpose: given a rooted path, the composite of the default items and their
+            // excludes matches nothing, even for a file those items pick up.
+            return filePaths.Select(filePath => Path.GetRelativePath(project.DirectoryPath, filePath))
+                .All(relative => globs.Any(glob => glob.MsBuildGlob.IsMatch(relative)));
+        }
+        catch (InvalidProjectFileException ex)
+        {
+            throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+        }
+        finally
+        {
+            projectCollection.UnloadAllProjects();
+        }
+    }
+
     /// <summary>Evaluates one MSBuild property expression in an empty in-memory project.</summary>
     internal static string EvaluateExpression(string expression)
     {

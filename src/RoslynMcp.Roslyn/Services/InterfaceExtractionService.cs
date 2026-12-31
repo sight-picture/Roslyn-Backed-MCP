@@ -153,6 +153,15 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             await InterfacePreviewCompilationGate.ValidateAsync(
                 solution, newSolution,
                 InterfacePreviewCompilationGate.RemedyFor(sameNamedType, replaceUsages, linkedCopyChanged), ct).ConfigureAwait(false);
+
+            // Last, so inputs that already throw keep their refusal.
+            var receivingProject = sourceDocument.Project.FilePath;
+            if (NewDocumentCompileCoverage.Refusal(
+                    _workspace, workspaceId, solution, sourceDocument.FilePath!, [interfaceFilePath], receivingProject, ct,
+                    receivingProject is null ? null : (newSolution, receivingProject)) is { } uncovered)
+            {
+                return uncovered;
+            }
         }
         else
         {

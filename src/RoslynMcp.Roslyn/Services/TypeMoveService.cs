@@ -58,6 +58,13 @@ public sealed class TypeMoveService : ITypeMoveService
             return WorkspaceWritePath.RefusedPreview();
         }
 
+        if (NewDocumentCompileCoverage.Refusal(
+                _workspace, workspaceId, solution, sourceDocument.FilePath!, [targetPath],
+                sourceDocument.Project.FilePath, ct) is { } uncovered)
+        {
+            return uncovered;
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,

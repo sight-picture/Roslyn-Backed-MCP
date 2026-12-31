@@ -222,6 +222,17 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade";
         // Refuses, before a token exists, a diff that cannot show every write.
         var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
+
+        // apply_composite writes files only, so no project gains a Compile item.
+        if (NewDocumentCompileCoverage.Refusal(
+                _workspace, workspaceId, context.Document.Project.Solution, context.Document.FilePath!,
+                edits.Where(edit => edit.Mutation.Mode == CompositeFileMutationMode.Create)
+                    .Select(edit => Path.GetFullPath(edit.Mutation.FilePath)).ToArray(),
+                solutionWriterProjectPath: null, ct) is { } uncovered)
+        {
+            return uncovered;
+        }
+
         var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description,
             edits.Select(edit => edit.Mutation).ToArray());
 
