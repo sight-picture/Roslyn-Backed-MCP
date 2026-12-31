@@ -1,6 +1,6 @@
 # find-references-symbolhandle-not-found - Resolve symbolHandle returned by symbol_search in find_references
 
-**row:** `find-references-symbolhandle-not-found` · **pri:** `Medium` · **size:** `S` · **verified:** `dfaa7dee428f25429f0f967c34e26165b8d5c545` · **deps:** `—`
+**row:** `find-references-symbolhandle-not-found` · **pri:** `Medium` · **size:** `M` · **verified:** `dfaa7dee428f25429f0f967c34e26165b8d5c545`
 
 ## Anchors
 
