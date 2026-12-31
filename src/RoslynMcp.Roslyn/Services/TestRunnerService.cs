@@ -330,7 +330,11 @@ public sealed partial class TestRunnerService : ITestRunnerService
     private bool EvaluatedMtpNativeExecution(string workspaceId, ProjectStatusDto project, CancellationToken ct) =>
         File.Exists(project.FilePath) &&
         ProjectMetadataParser.RequiresMtpNativeExecution(ProjectMetadataParser.EvaluatedPackageNames(
-            _workspaceManager.GetCurrentSolution(workspaceId), project.FilePath, _logger, ct));
+            _workspaceManager.GetCurrentSolution(workspaceId),
+            project.FilePath,
+            (exception, head) => _logger.LogWarning(
+                exception, "Could not evaluate the package references of '{ProjectName}'.", head.Name),
+            ct));
 
     /// <exception cref="InvalidOperationException">
     /// The project is MTP-only (TUnit) but the run can't currently produce a structured result:

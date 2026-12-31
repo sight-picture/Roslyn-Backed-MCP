@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging;
@@ -47,7 +48,8 @@ public sealed partial class ScaffoldingService : IScaffoldingService
         // collaborator receives them as delegates rather than re-declaring copies.
         _batchTestScaffolder = new BatchTestScaffolder(
             workspace, fileOperationService, previewStore,
-            ResolveProject, ValidateIsTestProject, ResolveTestFramework, validatePath, exceptionReporter);
+            ResolveProject, ReadEvaluatedPackageNames, ValidateIsTestProject, ResolveTestFramework,
+            validatePath, exceptionReporter);
     }
 
     /// <summary>
@@ -57,12 +59,13 @@ public sealed partial class ScaffoldingService : IScaffoldingService
     public Task<RefactoringPreviewDto> PreviewScaffoldTypeAsync(string workspaceId, ScaffoldTypeDto request, CancellationToken ct) =>
         _typeScaffolder.PreviewScaffoldTypeAsync(workspaceId, request, ct);
 
-    private string ResolveTestFramework(string? requested, string? projectFilePath)
+    private string ResolveTestFramework(
+        string? requested, string? projectFilePath, Lazy<IReadOnlySet<string>> evaluatedPackageNames)
     {
         if (string.IsNullOrWhiteSpace(requested) ||
             string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
         {
-            return DetectTestFrameworkFromProjectFile(projectFilePath);
+            return DetectTestFrameworkFromProjectFile(projectFilePath, evaluatedPackageNames);
         }
 
         if (string.Equals(requested, "mstest", StringComparison.OrdinalIgnoreCase)) return "mstest";
@@ -73,24 +76,18 @@ public sealed partial class ScaffoldingService : IScaffoldingService
             $"Unsupported testFramework '{requested}'. Use mstest, xunit, nunit, or auto.");
     }
 
-    private string DetectTestFrameworkFromProjectFile(string? projectFilePath)
+    private static readonly string[] DetectableTestFrameworks = ["xunit", "nunit", "mstest"];
+
+    private string DetectTestFrameworkFromProjectFile(
+        string? projectFilePath, Lazy<IReadOnlySet<string>> evaluatedPackageNames)
     {
         if (string.IsNullOrWhiteSpace(projectFilePath) || !File.Exists(projectFilePath))
             return "mstest";
 
+        XDocument document;
         try
         {
-            var doc = XmlFileLoader.Load(projectFilePath);
-            var includes = doc.Descendants("PackageReference")
-                .Select(e => e.Attribute("Include")?.Value)
-                .Where(i => !string.IsNullOrWhiteSpace(i))
-                .Select(i => i!.ToLowerInvariant())
-                .ToList();
-
-            if (includes.Any(i => i.Contains("xunit", StringComparison.Ordinal)))
-                return "xunit";
-            if (includes.Any(i => i.Contains("nunit", StringComparison.Ordinal)))
-                return "nunit";
+            document = XmlFileLoader.Load(projectFilePath);
         }
         catch (Exception ex)
         {
@@ -98,55 +95,101 @@ public sealed partial class ScaffoldingService : IScaffoldingService
                 "{ScaffoldingParseDiagnostic}",
                 ScaffoldingReadFailurePolicy.CreateProjectParseDiagnostic(
                     _exceptionReporter, ex, projectFilePath, "defaulting to mstest"));
+            return "mstest";
         }
 
-        return "mstest";
+        var authored = ReadAuthoredPackageNames(document);
+        var evaluated = evaluatedPackageNames.Value;
+
+        // A reference MSBuild conditions out must not beat an active one; authored names decide among
+        // active references and stand in when evaluation yields none.
+        return DetectableTestFrameworks.FirstOrDefault(kind => References(authored, kind) && References(evaluated, kind))
+            ?? DetectableTestFrameworks.FirstOrDefault(kind => References(evaluated, kind))
+            ?? DetectableTestFrameworks.FirstOrDefault(kind => References(authored, kind))
+            ?? "mstest";
     }
+
+    private static List<string> ReadAuthoredPackageNames(XDocument document) =>
+        document.Descendants("PackageReference")
+            .Select(e => e.Attribute("Include")?.Value)
+            .OfType<string>()
+            .Where(include => !string.IsNullOrWhiteSpace(include))
+            .ToList();
+
+    private static bool References(IEnumerable<string> packageNames, string fragment) =>
+        packageNames.Any(name => name.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>TUnit with no framework the scaffolder can render.</summary>
+    private static bool IsTUnitOnly(IReadOnlyList<string> packageNames) =>
+        packageNames.Any(name =>
+            name.Equals("TUnit", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("TUnit.", StringComparison.OrdinalIgnoreCase)) &&
+        !DetectableTestFrameworks.Any(kind => References(packageNames, kind));
+
+    private Lazy<IReadOnlySet<string>> ReadEvaluatedPackageNames(
+        Solution solution, string projectFilePath, CancellationToken ct) =>
+        new(() => ProjectMetadataParser.EvaluatedPackageNames(
+            solution,
+            projectFilePath,
+            (exception, _) => _logger?.LogWarning(
+                "{ScaffoldingParseDiagnostic}",
+                ScaffoldingReadFailurePolicy.CreateProjectParseDiagnostic(
+                    _exceptionReporter, exception, projectFilePath, "ignoring its evaluated package references")),
+            ct));
 
     private ProjectStatusDto ResolveProject(string workspaceId, string projectName) =>
         WorkspaceProjectResolver.Resolve(_workspace, workspaceId, projectName);
 
-    private void ValidateIsTestProject(ProjectStatusDto project)
+    private void ValidateIsTestProject(
+        ProjectStatusDto project,
+        IReadOnlyList<ProjectStatusDto> statuses,
+        Lazy<IReadOnlySet<string>> evaluatedPackageNames)
     {
         if (string.IsNullOrWhiteSpace(project.FilePath) || !File.Exists(project.FilePath))
             return; // Can't validate — allow and let framework detection handle it
 
+        XDocument document;
         try
         {
-            var doc = XmlFileLoader.Load(project.FilePath);
-
-            // Check <IsTestProject>true</IsTestProject>
-            var isTestProject = doc.Descendants("IsTestProject")
-                .Any(e => string.Equals(e.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase));
-            if (isTestProject) return;
-
-            // Check for test framework PackageReferences
-            var includes = doc.Descendants("PackageReference")
-                .Select(e => e.Attribute("Include")?.Value?.ToLowerInvariant())
-                .Where(i => !string.IsNullOrWhiteSpace(i))
-                .ToList();
-
-            var hasTestFramework = includes.Any(i =>
-                i!.Contains("mstest", StringComparison.Ordinal) ||
-                i!.Contains("xunit", StringComparison.Ordinal) ||
-                i!.Contains("nunit", StringComparison.Ordinal) ||
-                i!.Contains("microsoft.net.test.sdk", StringComparison.Ordinal));
-            if (hasTestFramework) return;
-
-            throw new InvalidOperationException(
-                $"Project '{project.Name}' does not appear to be a test project. " +
-                "It has no <IsTestProject>true</IsTestProject> property and no test framework package references (MSTest, xUnit, NUnit). " +
-                "Please specify a test project instead.");
+            document = XmlFileLoader.Load(project.FilePath);
         }
-        catch (InvalidOperationException) { throw; }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             // If we can't parse the project file, allow and let downstream handle it.
             _logger?.LogWarning(
                 "{ScaffoldingParseDiagnostic}",
                 ScaffoldingReadFailurePolicy.CreateProjectParseDiagnostic(
                     _exceptionReporter, ex, project.FilePath, "allowing operation to proceed"));
+            return;
         }
+
+        var authored = ReadAuthoredPackageNames(document);
+
+        // Evaluation sees imports. TUnit is excluded because its evaluated status is also true and
+        // the scaffolder cannot render it.
+        if (statuses.Any(status => status.IsTestProject &&
+                string.Equals(status.FilePath, project.FilePath, FileSystemPath.Comparison)) &&
+            !IsTUnitOnly([.. authored, .. evaluatedPackageNames.Value]))
+        {
+            return;
+        }
+
+        // Check <IsTestProject>true</IsTestProject>
+        var isTestProject = document.Descendants("IsTestProject")
+            .Any(e => string.Equals(e.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase));
+        if (isTestProject) return;
+
+        // Check for test framework PackageReferences
+        if (DetectableTestFrameworks.Any(kind => References(authored, kind)) ||
+            References(authored, "microsoft.net.test.sdk"))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Project '{project.Name}' does not appear to be a test project. " +
+            "It has no <IsTestProject>true</IsTestProject> property and no test framework package references (MSTest, xUnit, NUnit). " +
+            "Please specify a test project instead.");
     }
 
     /// <summary>
