@@ -175,6 +175,51 @@ public sealed class RewritePathEncodingTests : OwnedRefactoringTestBase
             refusal.Message);
     }
 
+    [TestMethod]
+    public async Task ParameterObject_MultiTarget_CompilerChosenUseInTheOtherFramework_IsRefused()
+    {
+        // The declaring head is net10.0; only the net9.0 head compiles the interpolation that binds the method.
+        var solutionPath = CreateSampleSolutionCopy();
+        var project = AddProject(solutionPath, "MultiTarget",
+            "<TargetFramework></TargetFramework><TargetFrameworks>net10.0;net9.0</TargetFrameworks>", "",
+            ("MultiTargetHandler.cs",
+                """
+                namespace MultiTarget;
+
+                [System.Runtime.CompilerServices.InterpolatedStringHandler]
+                public ref struct MultiTargetHandler
+                {
+                    public MultiTargetHandler(int literalLength, int formattedCount) { }
+                    public void AppendLiteral(string text) { }
+                    public void AppendFormatted(int value, string? format) { }
+                    public void AppendFormatted(object value, int alignment = 0, string? format = null) { }
+                }
+                """),
+            ("MultiTargetHandlerUse.cs",
+                """
+                namespace MultiTarget;
+
+                public static class MultiTargetHandlerUse
+                {
+                    private static void Log(MultiTargetHandler handler) { }
+                #if NET9_0
+                    public static void Run(int x) => Log($"{x:N2}");
+                #endif
+                }
+                """));
+        await RestoreAsync(project);
+        var workspaceId = (await Services.WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            Services.ParameterObjectService.PreviewParameterObjectAsync(
+                workspaceId,
+                SymbolLocator.BySource(Path.Combine(Path.GetDirectoryName(project)!, "MultiTargetHandler.cs"), 8, 17),
+                new ParameterObjectPreviewRequest(["value", "format"], "FormattedArgs"),
+                CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "without an explicit call (MultiTargetHandlerUse.cs:7)");
+    }
+
     private async Task<(string WorkspaceId, string ProjectPath)> LoadMultiTargetAsync(string callerMember, bool explicitItems)
     {
         var solutionPath = CreateSampleSolutionCopy();

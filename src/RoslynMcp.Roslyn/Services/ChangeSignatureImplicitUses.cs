@@ -9,12 +9,11 @@ using RoslynMcp.Core.Services;
 namespace RoslynMcp.Roslyn.Services;
 
 /// <summary>
-/// Verifies where the compiler calls an edited declaration without an explicit call: enumerator, awaiter,
-/// disposal, deconstruction, collection, query, handler, operator, implicit constructor and method-group uses,
-/// among others.
-/// The compiler itself names the uses: a throwaway copy of the solution marks each edited declaration as an
-/// obsolete error, and the resulting diagnostics are the uses. Each must stay at the same site, and none may
-/// exist when a surviving parameter changes position.
+/// Finds where the compiler calls a declaration without an explicit call: enumerator, awaiter, disposal,
+/// deconstruction, collection, query, handler, operator, implicit constructor and method-group uses, among others.
+/// The compiler itself names the uses: a throwaway copy of the solution marks each declaration as an obsolete
+/// error, and the resulting diagnostics are the uses. After a signature change, each must stay at the same site,
+/// and none may exist when a surviving parameter changes position.
 /// </summary>
 internal sealed class ChangeSignatureImplicitUses
 {
@@ -70,6 +69,22 @@ internal sealed class ChangeSignatureImplicitUses
         _siteDocuments = original.Where(use => use.Document is not null)
             .DistinctBy(use => use.Node).ToLookup(use => use.Document!, use => use.Node);
     }
+
+    /// <summary>The projects that can use a declaration: those declaring it and their transitive dependents.</summary>
+    internal static HashSet<ProjectId> AffectedProjects(Solution solution, IEnumerable<DocumentId> declaring)
+    {
+        var projects = declaring.Select(id => id.ProjectId).ToHashSet();
+        foreach (var id in projects.ToArray())
+            projects.UnionWith(solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(id));
+        return projects;
+    }
+
+    /// <summary>The compiler-chosen uses of the keyed declarations, without recording them for a later edit.</summary>
+    internal static async Task<IReadOnlyList<(string Key, SyntaxNode Site)>> FindUsesAsync(
+        Solution solution, IReadOnlyDictionary<DocumentId, List<(SyntaxNode Node, string Key)>> declarations,
+        HashSet<ProjectId> projects, CancellationToken ct) =>
+        (await FindAsync(solution, declarations, projects, ct).ConfigureAwait(false))
+            .Select(use => (use.Key, use.Node)).ToList();
 
     /// <summary>Records the compiler-chosen uses of the declarations before the edit.</summary>
     internal static async Task<ChangeSignatureImplicitUses> CollectAsync(
