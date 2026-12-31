@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Microsoft.Build.Evaluation;
+using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Exceptions;
 using Microsoft.CodeAnalysis.MSBuild;
 using RoslynMcp.Core.Services;
@@ -88,33 +89,41 @@ internal static class MsBuildMetadataHelper
     }
 
     /// <summary>
-    /// Whether the evaluated <c>Compile</c> items of <paramref name="projectFilePath"/> would pick up every one of
-    /// <paramref name="filePaths"/>, whether or not the files exist yet.
+    /// Whether the evaluated <c>Compile</c> items of <paramref name="projectFilePath"/> would include every one of
+    /// <paramref name="filePaths"/> once those files exist. The project is evaluated against a file system that
+    /// already holds them, so every evaluation-time route to an item counts and nothing is written.
     /// </summary>
-    internal static bool CompileGlobsMatch(
+    internal static bool CompileItemsWouldInclude(
         string projectFilePath,
         IReadOnlyDictionary<string, string> globalProperties,
         IReadOnlyList<string> filePaths)
     {
         MsBuildInitializer.EnsureInitialized();
-        return CompileGlobsMatchCore(projectFilePath, globalProperties, filePaths);
+        return CompileItemsWouldIncludeCore(projectFilePath, globalProperties, filePaths);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool CompileGlobsMatchCore(
+    private static bool CompileItemsWouldIncludeCore(
         string projectFilePath,
         IReadOnlyDictionary<string, string> globalProperties,
         IReadOnlyList<string> filePaths)
     {
-        using var projectCollection = new ProjectCollection(new Dictionary<string, string>(globalProperties));
+        var globals = new Dictionary<string, string>(globalProperties);
+        using var projectCollection = new ProjectCollection(globals);
         try
         {
-            var project = projectCollection.LoadProject(projectFilePath);
-            var globs = project.GetAllGlobs("Compile");
-            // Project-relative on purpose: given a rooted path, the composite of the default items and their
-            // excludes matches nothing, even for a file those items pick up.
-            return filePaths.Select(filePath => Path.GetRelativePath(project.DirectoryPath, filePath))
-                .All(relative => globs.Any(glob => glob.MsBuildGlob.IsMatch(relative)));
+            var project = Project.FromFile(projectFilePath, new Microsoft.Build.Definition.ProjectOptions
+            {
+                GlobalProperties = globals,
+                ProjectCollection = projectCollection,
+                // A file system is accepted only on a shared context; this one lives for this evaluation alone.
+                EvaluationContext = EvaluationContext.Create(
+                    EvaluationContext.SharingPolicy.Shared, new PendingFilesFileSystem(filePaths)),
+            });
+            var included = project.GetItems("Compile")
+                .Select(item => Path.GetFullPath(item.EvaluatedInclude, project.DirectoryPath))
+                .ToHashSet(FileSystemPath.Comparer);
+            return filePaths.All(filePath => included.Contains(Path.GetFullPath(filePath)));
         }
         catch (InvalidProjectFileException ex)
         {

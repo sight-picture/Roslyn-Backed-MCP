@@ -130,8 +130,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
 
         // apply_composite writes files only, so no project gains a Compile item.
+        // An occupied destination is left to the store below, which refuses it for that reason.
         if (NewDocumentCompileCoverage.Refusal(
-                _workspace, workspaceId, solution, document.FilePath!, [Path.GetFullPath(newFilePath)],
+                _workspace, workspaceId, solution, document.FilePath!, File.Exists(newFilePath) ? [] : [Path.GetFullPath(newFilePath)],
                 solutionWriterProjectPath: null, ct) is { } uncovered)
         {
             return uncovered;

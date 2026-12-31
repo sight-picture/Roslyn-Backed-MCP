@@ -74,6 +74,11 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
     [DataRow("move_type_to_file", "additional-file-elsewhere")]
     [DataRow("move_type_to_file", "linked-without-default-items")]
     [DataRow("extract_interface", "owned-linked-and-referenced")]
+    [DataRow("move_type_to_file", "glob-in-directory-props")]
+    [DataRow("move_type_to_file", "glob-in-directory-targets")]
+    [DataRow("move_type_to_file", "glob-through-item-list")]
+    [DataRow("move_type_to_file", "glob-behind-exists")]
+    [DataRow("change_type_namespace", "glob-into-new-folder")]
     public async Task Preview_WhereEveryHeadStillBindsTheCode_AppliesAndBuilds(string route, string layout)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
@@ -193,7 +198,8 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
             "change_type_namespace" => new NamespaceRelocationService(
                     WorkspaceManager, PreviewStore, NullLogger<NamespaceRelocationService>.Instance)
                 .PreviewChangeTypeNamespaceAsync(
-                    workspaceId, "Moved", "Probe", "Probe.Other", Path.Combine(directory, "Moved.cs"), CancellationToken.None),
+                    workspaceId, "Moved", "Probe", "Probe.Other", Path.Combine(directory, Path.GetFileName(directory) == "Legacy" ? "Fresh" : string.Empty, "Moved.cs"),
+                    CancellationToken.None),
             _ => throw new ArgumentOutOfRangeException(nameof(route)),
         };
     }
@@ -251,6 +257,24 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
                     "<Compile Include=\"..\\Shared\\**\\*.cs\" Condition=\"'$(TargetFramework)' == 'net10.0'\" />" +
                     "<Compile Include=\"..\\Shared\\**\\*.cs\" Condition=\"'$(TargetFramework)' == 'netstandard2.0'\" />",
                     frameworks: "<TargetFrameworks>net10.0;netstandard2.0</TargetFrameworks>");
+                break;
+            case "glob-in-directory-props":
+            case "glob-in-directory-targets":
+                files[layout.EndsWith("props", StringComparison.Ordinal) ? "Directory.Build.props" : "Directory.Build.targets"] =
+                    "<Project><ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory)Shared\\**\\*.cs\" /></ItemGroup></Project>";
+                files["A/A.csproj"] = Project(string.Empty);
+                break;
+            case "glob-through-item-list":
+                files["A/A.csproj"] = Project("<Shared Include=\"..\\Shared\\**\\*.cs\" /><Compile Include=\"@(Shared)\" />");
+                break;
+            case "glob-behind-exists":
+                // The second glob applies only once the moved type's file is there.
+                files["A/A.csproj"] = Project(LinkShared +
+                    "<Compile Include=\"..\\Shared\\Mov?d.cs\" Condition=\"Exists('..\\Shared\\Moved.cs')\" />");
+                break;
+            case "glob-into-new-folder":
+                source = "A/Legacy/Types.cs";
+                files["A/A.csproj"] = Project("<Compile Remove=\"Legacy\\**\" /><Compile Include=\"Legacy\\**\\*.cs\" />");
                 break;
             case "linked-without-default-items":
                 files["A/A.csproj"] = Project(LinkShared, NoDefaultItems);

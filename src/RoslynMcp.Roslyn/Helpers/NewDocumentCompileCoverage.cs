@@ -61,7 +61,7 @@ internal static class NewDocumentCompileCoverage
             }
 
             var context = CentralPackagePolicy.ResolveContext(workspace, workspaceId, head);
-            if (!MsBuildMetadataHelper.CompileGlobsMatch(projectPath, context.EffectiveGlobalProperties, newFilePaths))
+            if (!MsBuildMetadataHelper.CompileItemsWouldInclude(projectPath, context.EffectiveGlobalProperties, newFilePaths))
             {
                 uncovered.Add(head.Name);
             }
