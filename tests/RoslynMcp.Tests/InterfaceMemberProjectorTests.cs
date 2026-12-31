@@ -493,12 +493,12 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
     [TestMethod]
     public async Task An_Attribute_The_Interface_Does_Not_Carry_Imports_No_Namespace()
     {
-        // A positional record property is generator-built, so its attribute is not emitted; neither is its using.
+        // An attribute outside the call contract is not emitted; neither is its using.
         await using var workspace = CreateIsolatedWorkspaceCopy();
         PrepareFixture(workspace);
         var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
         await File.WriteAllTextAsync(sourcePath,
-            "namespace Contracts;\n\npublic record Positional([property: System.Diagnostics.CodeAnalysis.MaybeNull] string Name);\n");
+            "namespace Contracts;\n\npublic record Positional([property: System.ComponentModel.Description(\"name\")] string Name);\n");
         await workspace.LoadAsync();
 
         var preview = await InterfaceExtractionService.PreviewExtractInterfaceAsync(
@@ -507,7 +507,32 @@ public sealed class InterfaceMemberProjectorTests : IsolatedWorkspaceTestBase
         var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
         var text = (await pending.Projects.Single(p => p.Name == "SampleLib").Documents.Single(d => d.Name == "IPositional.cs").GetTextAsync()).ToString();
         await AssertCompilesAsync(pending);
-        Assert.IsFalse(text.Contains("System.Diagnostics.CodeAnalysis", StringComparison.Ordinal), text);
+        Assert.IsFalse(text.Contains("System.ComponentModel", StringComparison.Ordinal), text);
+    }
+
+    [TestMethod]
+    public async Task Positional_Record_Property_Targeted_Contract_Attributes_Are_Projected()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        PrepareFixture(workspace);
+        var sourcePath = workspace.GetPath("SampleLib", "MatrixService.cs");
+        await File.WriteAllTextAsync(sourcePath,
+            "using System.Diagnostics.CodeAnalysis;\n\nnamespace Contracts;\n\n" +
+            "public record Positional([property: MaybeNull] string Name, [property: AllowNull] string Title);\n");
+        await workspace.LoadAsync();
+
+        var preview = await InterfaceExtractionService.PreviewExtractInterfaceAsync(
+            workspace.WorkspaceId, sourcePath, "Positional", "IPositional", null, false, CancellationToken.None);
+
+        var pending = await ReparseSerializedDocumentsAsync(PreviewStore.Retrieve(preview.PreviewToken)!.Value.ModifiedSolution);
+        var project = pending.Projects.Single(p => p.Name == "SampleLib");
+        var text = (await project.Documents.Single(d => d.Name == "IPositional.cs").GetTextAsync()).ToString();
+        await AssertCompilesAsync(pending);
+        var contract = (await project.GetCompilationAsync())!.GetTypeByMetadataName("Contracts.IPositional")!;
+        string[] Attributes(string name) => contract.GetMembers(name).OfType<IPropertySymbol>().Single()
+            .GetAttributes().Select(a => a.AttributeClass!.Name).ToArray();
+        CollectionAssert.AreEqual(new[] { "MaybeNullAttribute" }, Attributes("Name"), text);
+        CollectionAssert.AreEqual(new[] { "AllowNullAttribute" }, Attributes("Title"), text);
     }
 
     private const string AliasDefinitionSource = """

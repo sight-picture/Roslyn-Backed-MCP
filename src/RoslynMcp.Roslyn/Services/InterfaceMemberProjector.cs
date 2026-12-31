@@ -10,8 +10,8 @@ namespace RoslynMcp.Roslyn.Services;
 /// <summary>
 /// The one place that turns a public instance member of a concrete type into an interface member
 /// declaration, for every interface-extraction route. The member is derived from the symbol's own
-/// declaration (its declaring syntax, or <see cref="SyntaxGenerator.Declaration"/> where no syntax
-/// exists, e.g. a positional record property) and then stripped of everything an interface member
+/// declaration (its declaring syntax, or <see cref="SyntaxGenerator.Declaration"/> where no member syntax
+/// exists, e.g. a positional record property, whose <c>property:</c> attributes come from its parameter) and then stripped of everything an interface member
 /// cannot carry: accessibility and implementation modifiers, bodies, initializers, non-public
 /// accessors, and attributes that are not part of the call contract. Return kinds (ref / ref readonly),
 /// indexers, generic parameters and their constraints, events, accessor kinds, escaped identifiers,
@@ -194,6 +194,8 @@ internal sealed class InterfaceMemberProjector
             references);
 
         var declaration = Strip(member, sources);
+        var positional = PositionalPropertyAttributes(member, projectedNames, references);
+        if (positional.Count > 0) declaration = declaration.WithAttributeLists(declaration.AttributeLists.AddRange(positional));
         if (declaration.DescendantNodes().Any(n => n is PointerTypeSyntax or FunctionPointerTypeSyntax))
         {
             // CS0227: a pointer signature compiles only where unsafe code is allowed. Refuse here, before any caller
@@ -227,6 +229,27 @@ internal sealed class InterfaceMemberProjector
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// A positional record property has no member syntax: the attributes it carries are the <c>property:</c> lists of
+    /// its primary-constructor parameter, filtered and qualified like any other. The target is removed afterwards,
+    /// because the lists sit on a property declaration in the interface.
+    /// </summary>
+    private IReadOnlyList<AttributeListSyntax> PositionalPropertyAttributes(
+        ISymbol member, IReadOnlySet<string> projectedNames, References references)
+    {
+        var kept = new List<AttributeListSyntax>();
+        foreach (var parameter in member.DeclaringSyntaxReferences
+                     .Select(reference => reference.GetSyntax()).OfType<ParameterSyntax>())
+        {
+            var lists = parameter.AttributeLists
+                .Where(list => list.Target?.Identifier.IsKind(SyntaxKind.PropertyKeyword) == true).ToArray();
+            if (lists.Length == 0 || parameter.Parent?.Parent is not TypeDeclarationSyntax record) continue;
+            KeepContractAttributes(PartOf(record, projectedNames, references), lists, implementing: false, references, kept);
+        }
+
+        return kept.Select(list => list.WithTarget(null)).ToArray();
     }
 
     private static MemberDeclarationSyntax Strip(ISymbol member, MemberSources sources)
@@ -377,7 +400,7 @@ internal sealed class InterfaceMemberProjector
     /// model (generator-built declarations) the attribute classes cannot be identified, so none are kept.
     /// </summary>
     private static void KeepContractAttributes(
-        Part part, SyntaxList<AttributeListSyntax> lists, bool implementing, References references, List<AttributeListSyntax> kept)
+        Part part, IEnumerable<AttributeListSyntax> lists, bool implementing, References references, List<AttributeListSyntax> kept)
     {
         if (part.Model is null) return;
         foreach (var list in lists)
