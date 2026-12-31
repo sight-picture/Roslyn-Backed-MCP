@@ -645,6 +645,7 @@ public sealed class DogReadableTests
         {
             preview = await scaffolder.PreviewAsync(
                 project,
+                Services.WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId),
                 "mstest",
                 workspace.WorkspaceId,
                 new ScaffoldTestDto(
@@ -705,6 +706,7 @@ public sealed class DogReadableTests
 
         Task Act() => scaffolder.PreviewAsync(
             project,
+            Services.WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId),
             "mstest",
             workspace.WorkspaceId,
             new ScaffoldTestDto(
@@ -746,9 +748,8 @@ public sealed class DogReplayTests
 """, CancellationToken.None);
         var targetFilePath = workspace.GetPath("SampleLib.Tests", "DogGeneratedTests.cs");
 
-        // The decorator counts every entry into the semantic layer. Project resolution and framework
-        // detection go through GetStatus on the facade, so this counter isolates exactly the work the
-        // hoist is meant to keep off the replayed leg.
+        // The decorator counts solution reads. Project resolution uses GetStatus; the facade reads one
+        // snapshot per leg, shared by validation, framework detection and the scaffolder.
         var countingWorkspace = new CountingWorkspaceManager(Services.WorkspaceManager);
         var scaffoldingService = new ScaffoldingService(countingWorkspace, Services.FileOperationService, Services.PreviewStore,
             Helpers.ForkStorageFixtureBoundary.ValidateAsync);

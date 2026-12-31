@@ -20,8 +20,8 @@ namespace RoslynMcp.Roslyn.Services;
 /// shared static <see cref="TestScaffoldRenderer"/> so this collaborator never routes through
 /// <see cref="SingleTestScaffolder"/>. Constructed and held privately by the
 /// <see cref="ScaffoldingService"/> facade (not DI-registered). The facade's logger-bound
-/// resolution helpers (<c>ResolveProject</c> / <c>ValidateIsTestProject</c> /
-/// <c>ResolveTestFramework</c>, which surface warnings via the facade's <c>ILogger</c>) are supplied
+/// resolution helpers (<c>ResolveProject</c> / <c>ReadEvaluatedPackageNames</c> /
+/// <c>ValidateIsTestProject</c> / <c>ResolveTestFramework</c>, which surface warnings via the facade's <c>ILogger</c>) are supplied
 /// as delegates rather than re-declared here, so the only logging paths stay on the facade.
 /// </summary>
 internal sealed class BatchTestScaffolder
@@ -30,8 +30,9 @@ internal sealed class BatchTestScaffolder
     private readonly IFileOperationService _fileOperationService;
     private readonly IPreviewStore _previewStore;
     private readonly Func<string, string, ProjectStatusDto> _resolveProject;
-    private readonly Action<ProjectStatusDto> _validateIsTestProject;
-    private readonly Func<string?, string?, string> _resolveTestFramework;
+    private readonly Func<Solution, string, CancellationToken, Lazy<IReadOnlySet<string>>> _readEvaluatedPackageNames;
+    private readonly Action<ProjectStatusDto, IReadOnlyList<ProjectStatusDto>, Lazy<IReadOnlySet<string>>> _validateIsTestProject;
+    private readonly Func<string?, string?, Lazy<IReadOnlySet<string>>, string> _resolveTestFramework;
     private readonly IUnexpectedExceptionReporter? _exceptionReporter;
     private readonly SanctionedPathValidator _validatePath;
 
@@ -40,8 +41,9 @@ internal sealed class BatchTestScaffolder
         IFileOperationService fileOperationService,
         IPreviewStore previewStore,
         Func<string, string, ProjectStatusDto> resolveProject,
-        Action<ProjectStatusDto> validateIsTestProject,
-        Func<string?, string?, string> resolveTestFramework,
+        Func<Solution, string, CancellationToken, Lazy<IReadOnlySet<string>>> readEvaluatedPackageNames,
+        Action<ProjectStatusDto, IReadOnlyList<ProjectStatusDto>, Lazy<IReadOnlySet<string>>> validateIsTestProject,
+        Func<string?, string?, Lazy<IReadOnlySet<string>>, string> resolveTestFramework,
         SanctionedPathValidator validatePath,
         IUnexpectedExceptionReporter? exceptionReporter = null)
     {
@@ -49,6 +51,7 @@ internal sealed class BatchTestScaffolder
         _fileOperationService = fileOperationService;
         _previewStore = previewStore;
         _resolveProject = resolveProject;
+        _readEvaluatedPackageNames = readEvaluatedPackageNames;
         _validateIsTestProject = validateIsTestProject;
         _resolveTestFramework = resolveTestFramework;
         _validatePath = validatePath;
@@ -66,7 +69,7 @@ internal sealed class BatchTestScaffolder
         string workspaceId, ScaffoldTestBatchDto request, CancellationToken ct)
     {
         ValidateBatchScaffoldRequest(request);
-        var context = CreateBatchScaffoldContext(workspaceId, request);
+        var context = CreateBatchScaffoldContext(workspaceId, request, ct);
         var cachedCompilations = await LoadBatchCompilationsAsync(context.Solution, context.TestProject, ct).ConfigureAwait(false);
         var state = new BatchScaffoldState(context.Solution);
 
@@ -86,13 +89,15 @@ internal sealed class BatchTestScaffolder
         }
     }
 
-    private BatchScaffoldContext CreateBatchScaffoldContext(string workspaceId, ScaffoldTestBatchDto request)
+    private BatchScaffoldContext CreateBatchScaffoldContext(
+        string workspaceId, ScaffoldTestBatchDto request, CancellationToken ct)
     {
         var project = _resolveProject(workspaceId, request.TestProjectName);
-        _validateIsTestProject(project);
+        var solution = _workspace.GetCurrentSolution(workspaceId);
+        var evaluatedPackageNames = _readEvaluatedPackageNames(solution, project.FilePath, ct);
+        _validateIsTestProject(project, _workspace.GetStatus(workspaceId).Projects, evaluatedPackageNames);
         var projectDirectory = Path.GetDirectoryName(project.FilePath)
             ?? throw new InvalidOperationException($"Project directory could not be resolved for '{project.FilePath}'.");
-        var solution = _workspace.GetCurrentSolution(workspaceId);
         var testProject = solution.Projects.FirstOrDefault(p =>
             string.Equals(p.Name, request.TestProjectName, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(p.FilePath, request.TestProjectName, StringComparison.OrdinalIgnoreCase))
@@ -104,7 +109,7 @@ internal sealed class BatchTestScaffolder
             Solution: solution,
             ProjectDirectory: projectDirectory,
             TestNamespace: project.Name,
-            Framework: _resolveTestFramework(request.TestFramework, project.FilePath),
+            Framework: _resolveTestFramework(request.TestFramework, project.FilePath, evaluatedPackageNames),
             NSubstituteAvailable: TestScaffoldRenderer.IsNSubstituteAvailable(testProject));
     }
 
@@ -299,7 +304,8 @@ internal sealed class BatchTestScaffolder
         IdentifierValidation.ThrowIfInvalidIdentifier(simpleTypeName, "service type name");
 
         var testProject = ResolveDestinationTestProject(workspaceId, request.TestProjectName, sourceProject);
-        _validateIsTestProject(testProject);
+        var evaluatedPackageNames = _readEvaluatedPackageNames(solution, testProject.FilePath, ct);
+        _validateIsTestProject(testProject, _workspace.GetStatus(workspaceId).Projects, evaluatedPackageNames);
         var projectDirectory = Path.GetDirectoryName(testProject.FilePath)
             ?? throw new InvalidOperationException($"Project directory could not be resolved for '{testProject.FilePath}'.");
 
@@ -311,7 +317,7 @@ internal sealed class BatchTestScaffolder
                 "scaffold_first_test_file_preview is for brand-new fixtures only — use scaffold_test_preview to add tests to an existing fixture.");
         }
 
-        var framework = _resolveTestFramework(request.TestFramework, testProject.FilePath);
+        var framework = _resolveTestFramework(request.TestFramework, testProject.FilePath, evaluatedPackageNames);
         var testRoslynProject = solution.Projects.FirstOrDefault(p =>
             string.Equals(p.Name, testProject.Name, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(p.FilePath, testProject.FilePath, StringComparison.OrdinalIgnoreCase));

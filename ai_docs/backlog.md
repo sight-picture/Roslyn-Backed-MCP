@@ -275,6 +275,7 @@
 | `new-file-coverage-ignores-target-added-compile-items` | Medium | — | **Allow new-file previews when a build target adds the Compile item** — Evaluation runs no targets, so the move is refused although the build would compile the file. [type: bug] [source: PR 2522 review] | S | items/new-file-coverage-ignores-target-added-compile-items.md |
 | `split-class-duplicates-moved-member-doc-comment` | Medium | — | **Move a member doc comment with the member in split_class instead of copying it** — The /// comment also stays behind on the next token of the original. [type: bug] [source: remediation 2026-12-31] | S | items/split-class-duplicates-moved-member-doc-comment.md |
 | `project-reference-mutation-default-items-off-gaps` | Medium | — | **Check project-reference mutation with default compile items off** — Literal Compile path compare may duplicate items; multi-target preview may refuse only at apply. [type: bug] [source: remediation 2026-12-31] | S | items/project-reference-mutation-default-items-off-gaps.md |
+| `scaffolding-tunit-rendering` | Medium | scaffolding-test-project-evaluated-detection | **Scaffold TUnit tests in TUnit projects** — add testFramework=tunit and a TUnit renderer. [type: feature] [source: remediation 2026-12-31] | L | items/scaffolding-tunit-rendering.md |
 
 ## Low
 
