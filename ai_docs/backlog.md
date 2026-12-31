@@ -280,6 +280,7 @@
 | `namespace-relocation-linked-file-listed-twice` | Medium | — | **Treat one physical file compiled by two projects as one match in change_type_namespace** — It refuses with "matched multiple files" and lists the same path twice. [type: bug] [source: remediation 2026-12-31] | S | items/namespace-relocation-linked-file-listed-twice.md |
 | `sibling-preview-tokens-dropped-after-auto-reload` | Medium | — | **Check whether a second preview token survives applying the first in the hosted server** — Reproduce through the execution gate; a source trace says apply plus auto-reload drops it. [type: bug] [source: remediation 2026-12-31] | M | items/sibling-preview-tokens-dropped-after-auto-reload.md |
 | `parameter-object-implicit-use-rebinding` | Medium | — | **Check whether parameter_object_preview lets a compiler-chosen use rebind** — Reproduce first; then reuse the change-signature implicit-use check. [type: bug] [source: remediation 2026-12-31] | S | items/parameter-object-implicit-use-rebinding.md |
+| `split-class-new-part-drops-nullable-pragma` | Medium | — | **Carry preceding #nullable and #pragma warning state to the file split_class creates** — Moved members can compile under a different nullable or warning context. [type: bug] [source: remediation 2026-12-31] | M | items/split-class-new-part-drops-nullable-pragma.md |
 
 ## Low
 
