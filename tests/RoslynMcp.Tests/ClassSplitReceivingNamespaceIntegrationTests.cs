@@ -530,8 +530,9 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         var generated = ReconstructDiff("", preview.Changes.Single(c => c.FilePath == newPath).UnifiedDiff);
         var expectedOriginal = source.Replace("public " + kind + " @class", "public partial " + kind + " @class", StringComparison.Ordinal)
             .Replace("public class Worker", "public partial class Worker", StringComparison.Ordinal)
-            .Replace("public int Move() => Hidden.Read() + Value - 7;", "", StringComparison.Ordinal);
+            .Replace("            public int Move() => Hidden.Read() + Value - 7; // moved-tail", "", StringComparison.Ordinal);
         Assert.AreEqual(expectedOriginal, original, "Only partial modifiers and the selected member may change the original.");
+        StringAssert.Contains(generated, "// moved-tail", "A trailing comment belongs to the member and moves with it.");
         var entry = store.Retrieve(preview.PreviewToken, null)!.Value;
         Assert.AreEqual(original, entry.Mutations.Single(m => m.FilePath == sourcePath).UpdatedContent);
         Assert.AreEqual(generated, entry.Mutations.Single(m => m.FilePath == newPath).UpdatedContent);

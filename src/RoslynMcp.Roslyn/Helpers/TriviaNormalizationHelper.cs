@@ -256,6 +256,83 @@ internal static class TriviaNormalizationHelper
     public static T Prefix<T>(T node, IReadOnlyList<SyntaxTrivia> trivia) where T : SyntaxNode =>
         node.WithLeadingTrivia(node.GetLeadingTrivia().InsertRange(0, trivia));
 
+    /// <summary>
+    /// The comments outside a member's tokens, split by who keeps them when the member leaves the file.
+    /// Documentation is always the member's. A regular comment is the member's when it trails its last
+    /// token or follows the last conditional or region directive ahead of it; an earlier one introduces
+    /// what stays. Trivia inside <paramref name="travelling"/> moves with its directives and is in neither set.
+    /// </summary>
+    public static (HashSet<SyntaxTrivia> Owned, HashSet<SyntaxTrivia> Staying) ClassifyExteriorComments(
+        MemberDeclarationSyntax member, IReadOnlyList<TextSpan> travelling)
+    {
+        bool Travels(SyntaxTrivia trivia) => travelling.Any(span => span.Contains(trivia.FullSpan));
+        var owned = member.GetTrailingTrivia().Where(IsRegularComment).ToHashSet();
+        var staying = new HashSet<SyntaxTrivia>();
+        var pastDirectives = true;
+        foreach (var trivia in member.GetLeadingTrivia().Reverse())
+        {
+            if (Travels(trivia))
+                continue;
+            if (IsBlockDirective(trivia))
+                pastDirectives = false;
+            else if (IsDocumentationComment(trivia))
+                owned.Add(trivia);
+            else if (IsRegularComment(trivia))
+                (pastDirectives ? owned : staying).Add(trivia);
+        }
+
+        return (owned, staying);
+    }
+
+    public static bool IsDocumentationComment(SyntaxTrivia trivia) => trivia.Kind() is
+        SyntaxKind.SingleLineDocumentationCommentTrivia or SyntaxKind.MultiLineDocumentationCommentTrivia;
+
+    private static bool IsRegularComment(SyntaxTrivia trivia) =>
+        trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia;
+
+    /// <summary>
+    /// <paramref name="comments"/> of a member together with the indentation and line breaks that exist
+    /// only for them, so that removing the result leaves no empty line where a comment stood.
+    /// </summary>
+    public static IEnumerable<SyntaxTrivia> WithCommentLines(
+        MemberDeclarationSyntax member, IReadOnlySet<SyntaxTrivia> comments)
+    {
+        var leading = member.GetLeadingTrivia();
+        for (var index = 0; index < leading.Count; index++)
+        {
+            var comment = leading[index];
+            if (!comments.Contains(comment))
+                continue;
+            yield return comment;
+
+            var next = index + 1;
+            while (next < leading.Count && leading[next].IsKind(SyntaxKind.WhitespaceTrivia))
+                next++;
+            // A /// block ends its own line; any other comment may share its line with what follows.
+            var endsLine = comment.ToFullString().EndsWith('\n');
+            var breaksAfter = !endsLine && next < leading.Count && leading[next].IsKind(SyntaxKind.EndOfLineTrivia);
+            if ((endsLine || breaksAfter) && index > 0 && leading[index - 1].IsKind(SyntaxKind.WhitespaceTrivia))
+                yield return leading[index - 1];
+            if (endsLine)
+                continue;
+            for (var rest = index + 1; rest < next; rest++)
+                yield return leading[rest];
+            if (breaksAfter)
+                yield return leading[next];
+        }
+
+        // The line break after a trailing comment ends the member's own line and stays.
+        var trailing = member.GetTrailingTrivia();
+        for (var index = 0; index < trailing.Count; index++)
+        {
+            if (!comments.Contains(trailing[index]))
+                continue;
+            if (index > 0 && trailing[index - 1].IsKind(SyntaxKind.WhitespaceTrivia))
+                yield return trailing[index - 1];
+            yield return trailing[index];
+        }
+    }
+
     /// <summary>A disabled branch that holds imports (and comments) and no declaration or attribute.</summary>
     public static bool IsDisabledImportText(SyntaxTrivia trivia) =>
         trivia.IsKind(SyntaxKind.DisabledTextTrivia) && IsImportsOrComments(trivia) &&

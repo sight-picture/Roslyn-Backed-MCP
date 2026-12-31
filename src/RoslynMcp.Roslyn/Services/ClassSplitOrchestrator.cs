@@ -92,10 +92,16 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // via TriviaNormalizationHelper.RemoveOrphanIndentTrivia, which targets only
         // whitespace sandwiched between two end-of-line trivia tokens. Real indentation that
         // immediately precedes a token (i.e. inside preserved members) is never touched.
-        // A chain that travels with its member leaves the original, so it is taken off before the removal.
+        // A chain that travels with its member, and each comment that belongs to it, leaves the original,
+        // so both are taken off before the removal keeps the rest of the exterior trivia.
+        var comments = selectedMembers.ToDictionary(
+            member => member,
+            member => TriviaNormalizationHelper.ClassifyExteriorComments(member, travelling[member]));
         var removed = new SyntaxAnnotation();
         var marked = typeDeclaration.ReplaceNodes(selectedMembers, (member, _) =>
-            WithoutTrivia(member, travelling[member]).WithAdditionalAnnotations(removed));
+            WithoutTrivia(member, travelling[member],
+                    TriviaNormalizationHelper.WithCommentLines(member, comments[member].Owned))
+                .WithAdditionalAnnotations(removed));
         var partialAfterRemoval = marked.RemoveNodes(marked.GetAnnotatedNodes(removed),
             // A removed member can hold one half of a chain whose other half stays.
             SyntaxRemoveOptions.KeepExteriorTrivia | SyntaxRemoveOptions.KeepUnbalancedDirectives)
@@ -118,7 +124,8 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // compiler, so leaving them on the original is sufficient.
         var partialNewType = CreatePartialPart(typeDeclaration,
             SyntaxFactory.List(selectedMembers.Select(
-                member => KeepOwnConditionals(root, typeDeclaration, member, travelling[member]))));
+                member => KeepOwnConditionals(
+                    root, typeDeclaration, member, travelling[member], comments[member].Staying))));
         foreach (var containingType in containingTypes)
         {
             partialNewType = CreatePartialPart(containingType, SyntaxFactory.SingletonList<MemberDeclarationSyntax>(partialNewType))
@@ -187,9 +194,13 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         return declaration.WithModifiers(declaration.Modifiers.Add(partialToken));
     }
 
-    private static MemberDeclarationSyntax WithoutTrivia(MemberDeclarationSyntax member, IReadOnlyList<TextSpan> spans) =>
+    private static MemberDeclarationSyntax WithoutTrivia(
+        MemberDeclarationSyntax member, IReadOnlyList<TextSpan> spans, IEnumerable<SyntaxTrivia> others) =>
         member.ReplaceTrivia(
-            member.DescendantTrivia(descendIntoTrivia: true).Where(item => spans.Any(span => span.Contains(item.FullSpan))),
+            member.DescendantTrivia(descendIntoTrivia: true)
+                .Where(item => spans.Any(span => span.Contains(item.FullSpan)))
+                .Concat(others)
+                .Distinct(),
             static (_, _) => default);
 
     private enum DisabledOwner { Nobody, Member, Other, Unknown }
@@ -262,11 +273,11 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
     /// A selected member keeps the conditional chains that are its own and gains the ones that enclose it inside
     /// the type. A chain that ended before it travels only when it holds the member's attributes or documentation;
     /// one whose other half stays with the original does not.
-    /// Chains around the whole type wrap the new file instead.
+    /// Chains around the whole type wrap the new file instead. Comments that stay are left out.
     /// </summary>
     private static MemberDeclarationSyntax KeepOwnConditionals(
         CompilationUnitSyntax root, TypeDeclarationSyntax type, MemberDeclarationSyntax member,
-        IReadOnlyList<TextSpan> travelling)
+        IReadOnlyList<TextSpan> travelling, IReadOnlySet<SyntaxTrivia> staying)
     {
         var (before, after) = GetConditionalsAround(root, member);
         var typeLevel = GetConditionalsAround(root, type);
@@ -287,7 +298,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         var copy = member.ReplaceTrivia(
             trivia.Where(item =>
                 TriviaNormalizationHelper.IsBlockDirective(item) && !kept.Contains(item) ||
-                item.IsKind(SyntaxKind.DisabledTextTrivia) && !keptSpans.Any(span => span.Contains(item.FullSpan))),
+                item.IsKind(SyntaxKind.DisabledTextTrivia) && !keptSpans.Any(span => span.Contains(item.FullSpan)))
+                .Concat(TriviaNormalizationHelper.WithCommentLines(member, staying))
+                .Distinct(),
             static (_, _) => default);
         copy = copy.WithLeadingTrivia(before.Except(typeLevel.Before).Concat(copy.GetLeadingTrivia()));
         return copy.WithTrailingTrivia(copy.GetTrailingTrivia().Concat(after.Except(typeLevel.After)));
