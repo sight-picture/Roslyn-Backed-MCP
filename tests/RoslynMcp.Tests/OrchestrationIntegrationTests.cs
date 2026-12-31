@@ -825,7 +825,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         await workspace.LoadAsync(CancellationToken.None);
 
         // Attempting to extract IAnimalService again must produce a structured rejection.
-        var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
                 workspace.WorkspaceId,
                 sourceFilePath,
