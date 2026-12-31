@@ -307,10 +307,13 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
     [DataRow("alias-order-base")]
     [DataRow("alias-order-desired")]
     [DataRow("implicit-global")]
+    [DataRow("noncanonical-include")]
     public async Task Reloaded_ProjectReference_Metadata_Uses_Semantic_Alias_Equality(string shape)
     {
         var originalAliases = shape == "implicit-global" ? "" : shape == "alias-order-desired" ? "OriginalAlias" : "Alpha,Beta";
-        await using var workspace = await CreateReferenceWorkspaceAsync(true, originalAliases);
+        // Names the same project file as the canonical Include, in a spelling MSBuildWorkspace cannot match.
+        var contractsDirectory = shape == "noncanonical-include" ? "../SampleLib/../Contracts" : "../Contracts";
+        await using var workspace = await CreateReferenceWorkspaceAsync(true, originalAliases, contractsDirectory);
         var original = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
         var desiredAliases = shape == "alias-order-desired" ? "Alpha,Beta" : "DesiredAlias";
         var desired = Reference(original, "Contracts", desiredAliases, shape == "alias-order-desired");
@@ -427,25 +430,17 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         static XElement[] ContractEdges(XDocument document) => document.Descendants("ProjectReference")
             .Where(element => ((string?)element.Attribute("Include"))!.EndsWith("/Contracts.csproj", StringComparison.Ordinal))
             .ToArray();
-        if (literalEmbedSibling)
-        {
-            // MSBuildWorkspace cannot write per-framework sibling items itself, so this row stops at the rendered file.
-            var mutation = (await RoslynMcp.Roslyn.Services.ProjectReferenceMutationRenderer.PlanAsync(
-                WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId), modified, CancellationToken.None)).Single();
-            var rendered = ContractEdges(XDocument.Load(new MemoryStream(mutation.Modified)));
-            CollectionAssert.AreEqual(new[] { "DesiredAlias", "DesiredAlias" },
-                rendered.Select(element => (string?)element.Element("Aliases")).ToArray());
-            CollectionAssert.AreEqual(new[] { "true" },
-                rendered.Elements("EmbedInteropTypes").Select(element => element.Value).ToArray());
-            return;
-        }
         var result = await RefactoringService.ApplyRefactoringAsync(
             StoreReferencePreview(workspace, modified), "test_apply", CancellationToken.None);
 
         Assert.IsTrue(result.Success, result.Error);
-        var edge = ContractEdges(XDocument.Load(projectPath)).Single();
-        Assert.AreEqual("DesiredAlias", (string?)edge.Element("Aliases"));
-        Assert.AreEqual(shape == "overridden-literal" ? "false" : null, (string?)edge.Element("EmbedInteropTypes"),
+        CollectionAssert.AreEqual(Expected("DesiredAlias"), Actual());
+        var edges = ContractEdges(XDocument.Load(projectPath));
+        CollectionAssert.AreEqual(Enumerable.Repeat("DesiredAlias", literalEmbedSibling ? 2 : 1).ToArray(),
+            edges.Select(element => (string?)element.Element("Aliases")).ToArray());
+        CollectionAssert.AreEqual(
+            literalEmbedSibling ? ["true"] : shape == "overridden-literal" ? ["false"] : Array.Empty<string>(),
+            edges.Elements("EmbedInteropTypes").Select(element => element.Value).ToArray(),
             "A value set by an import must not be written into the item.");
         await workspace.ReloadAsync();
         CollectionAssert.AreEqual(Expected("DesiredAlias"), Actual());
@@ -521,7 +516,8 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(originalText, await File.ReadAllTextAsync(path));
     }
 
-    private static async Task<IsolatedWorkspaceScope> CreateReferenceWorkspaceAsync(bool includeContracts, string aliases = "OriginalAlias")
+    private static async Task<IsolatedWorkspaceScope> CreateReferenceWorkspaceAsync(
+        bool includeContracts, string aliases = "OriginalAlias", string contractsDirectory = "../Contracts")
     {
         var workspace = CreateIsolatedWorkspaceCopy();
         return await InitializeWithCleanupAsync(workspace, async (scope, ct) =>
@@ -542,7 +538,9 @@ public sealed class PreviewTokenCrossCouplingTests : IsolatedWorkspaceTestBase
             var references = new XElement("ItemGroup", ReferenceXml("OtherContracts", "OriginalOther", false));
             if (includeContracts)
             {
-                references.Add(ReferenceXml("Contracts", aliases, false));
+                var contracts = ReferenceXml("Contracts", aliases, false);
+                contracts.SetAttributeValue("Include", $"{contractsDirectory}/Contracts.csproj");
+                references.Add(contracts);
             }
             xml.Root!.Add(references);
             xml.Save(projectPath);

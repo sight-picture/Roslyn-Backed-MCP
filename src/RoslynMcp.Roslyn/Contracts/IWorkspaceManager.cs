@@ -170,6 +170,7 @@ public interface IWorkspaceManager : IWorkspaceReloader
 
     /// <summary>
     /// Attempts to apply a modified <see cref="Solution"/> back to the workspace.
+    /// Project-reference changes update the in-memory solution only; the caller persists the project file.
     /// </summary>
     /// <returns><see langword="true"/> if the changes were accepted; <see langword="false"/> if the workspace rejected them.</returns>
     bool TryApplyChanges(string workspaceId, Solution newSolution);
