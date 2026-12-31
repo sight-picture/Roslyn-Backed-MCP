@@ -473,8 +473,8 @@ internal sealed class DocumentSetPersistenceService
         DocumentSetPersistenceState persistenceState,
         CancellationToken ct)
     {
-        // MSBuildWorkspace must see the original references while it applies its change set.
-        // It rewrites project files (and may rewrite document files) itself. Before every effect
+        // The workspace applies reference changes in memory only; the planned project-file bytes are written below.
+        // MSBuildWorkspace rewrites project files (and may rewrite document files) itself. Before every effect
         // group each captured path is verified against the last state this operation recorded for
         // it; a mismatch marks the path foreign, and the read-back after the effect then never
         // adopts it. A change landing inside an effect's own window cannot be told apart from
