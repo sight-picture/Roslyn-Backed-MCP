@@ -148,8 +148,9 @@ internal static class MsBuildMetadataHelper
 
     /// <summary>
     /// Whether one <c>Compile</c> wildcard in an authored target matches all of <paramref name="paths"/>. Targets are
-    /// read, never run, so anything that needs a run to decide counts as no: a condition on the item or its group,
-    /// a property, item list or metadata reference, or a <c>Compile Remove</c> in any authored target.
+    /// read, never run, so anything that needs a run to decide counts as no: a condition on the item, its group or
+    /// its target, a target that is neither <c>BeforeCompile</c> nor hooked before it or <c>CoreCompile</c>, a
+    /// property, item list or metadata reference, or a <c>Compile Remove</c> in any authored target.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TargetWildcardCompiles(Project project, IReadOnlyList<string> paths)
@@ -161,16 +162,17 @@ internal static class MsBuildMetadataHelper
             .ToArray();
         var operations = project.Targets.Values
             .Where(target => !external.Any(root => target.FullPath.StartsWith(root, FileSystemPath.Comparison)))
-            .SelectMany(target => target.Children.OfType<ProjectItemGroupTaskInstance>())
-            .SelectMany(group => group.Items
-                .Where(item => string.Equals(item.ItemType, "Compile", StringComparison.OrdinalIgnoreCase))
-                .Select(item => (Group: group, Item: item)))
+            .SelectMany(target => target.Children.OfType<ProjectItemGroupTaskInstance>()
+                .SelectMany(group => group.Items
+                    .Where(item => string.Equals(item.ItemType, "Compile", StringComparison.OrdinalIgnoreCase))
+                    .Select(item => (Target: target, Group: group, Item: item))))
             .ToArray();
 
         return !operations.Any(operation => operation.Item.Remove.Length > 0)
             && operations.Any(operation =>
             {
-                if (operation.Group.Condition.Length > 0 || operation.Item.Condition.Length > 0)
+                if (!RunsOnEveryCompile(operation.Target)
+                    || operation.Group.Condition.Length > 0 || operation.Item.Condition.Length > 0)
                 {
                     return false;
                 }
@@ -181,6 +183,15 @@ internal static class MsBuildMetadataHelper
                 return include is not null && exclude is not null && paths.All(path =>
                     include.Any(glob => glob.IsMatch(path)) && !exclude.Any(glob => glob.IsMatch(path)));
             });
+
+        // A target reached any other way, such as through DependsOnTargets, may never run.
+        static bool RunsOnEveryCompile(ProjectTargetInstance target) =>
+            target.Condition.Length == 0
+            && (IsCompileHook(target.Name, "BeforeCompile")
+                || target.BeforeTargets.Split(';', StringSplitOptions.TrimEntries)
+                    .Any(name => IsCompileHook(name, "BeforeCompile") || IsCompileHook(name, "CoreCompile")));
+
+        static bool IsCompileHook(string name, string hook) => string.Equals(name, hook, StringComparison.OrdinalIgnoreCase);
 
         MSBuildGlob[]? Globs(string specification, string thisFileDirectory)
         {

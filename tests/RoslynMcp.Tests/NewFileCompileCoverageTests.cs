@@ -40,6 +40,8 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
     [DataRow("move_type_to_file", "target-glob-conditioned", "(A)")]
     [DataRow("move_type_to_file", "target-glob-beside-static-source", "(A)")]
     [DataRow("move_type_to_file", "target-glob-excluding", "(A)")]
+    [DataRow("move_type_to_file", "target-glob-in-conditioned-target", "(A)")]
+    [DataRow("move_type_to_file", "target-glob-reached-conditionally", "(A)")]
     [DataRow("move_type_to_file", "two-linked", "(A, B)")]
     [DataRow("move_type_to_file", "owned-and-linked", "(B)")]
     [DataRow("move_type_to_file", "conditional-head", "(A)")]
@@ -225,8 +227,9 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
                 files["A/A.csproj"] = WithTarget("<Compile Include=\"..\\Shared\\**\\*.cs\" Exclude=\"@(Compile)\" />");
                 break;
             case "target-glob-in-directory-targets":
-                files["Directory.Build.targets"] = "<Project>" + Target(
-                    "<Compile Include=\"$(MSBuildThisFileDirectory)Shared\\**\\*.cs\" />") + "</Project>";
+                // Overrides the SDK's BeforeCompile extension point instead of hooking it.
+                files["Directory.Build.targets"] = "<Project><Target Name=\"BeforeCompile\"><ItemGroup>" +
+                    "<Compile Include=\"$(MSBuildThisFileDirectory)Shared\\**\\*.cs\" /></ItemGroup></Target></Project>";
                 files["A/A.csproj"] = Project(string.Empty);
                 break;
             case "target-literal":
@@ -241,9 +244,9 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
                     "<Compile Include=\"..\\Shared\\**\\*.cs\" Condition=\"'%(Filename)' != 'Moved'\" />");
                 break;
             case "target-glob-beside-static-source":
-                // The source is compiled statically and the target never runs.
+                // The source is compiled statically, so no target is consulted.
                 files["A/A.csproj"] = Project(LinkShared).Replace("</Project>",
-                    "<Target Name=\"Unused\"><ItemGroup><Compile Include=\"..\\Shared\\**\\*.cs\" /></ItemGroup></Target></Project>");
+                    Target("<Compile Include=\"..\\Shared\\**\\*.cs\" />") + "</Project>");
                 break;
             case "target-glob-excluding":
                 files["A/A.csproj"] = WithTarget("<Compile Include=\"..\\Shared\\**\\*.cs\" Exclude=\"..\\Shared\\Mov*.cs\" />");
@@ -253,6 +256,19 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
                 files["A/A.csproj"] = WithTarget("<Compile Include=\"..\\Shared\\**\\*.cs\" />")
                     .Replace("<ItemGroup></ItemGroup>",
                         "<ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /></ItemGroup>");
+                break;
+            case "target-glob-in-conditioned-target":
+                // Only the net10.0 head runs the wildcard; the other head lists the source literally.
+                files["A/A.csproj"] = PerFrameworkTargets(
+                    "<Target Name=\"AddAll\" BeforeTargets=\"BeforeCompile\" Condition=\"'$(TargetFramework)' == 'net10.0'\">" +
+                    "<ItemGroup><Compile Include=\"..\\Shared\\**\\*.cs\" /></ItemGroup></Target>");
+                break;
+            case "target-glob-reached-conditionally":
+                // The wildcard target has no condition, but only a conditioned target calls it.
+                files["A/A.csproj"] = PerFrameworkTargets(
+                    "<Target Name=\"Hook\" BeforeTargets=\"BeforeCompile\" DependsOnTargets=\"AddAll\" " +
+                    "Condition=\"'$(TargetFramework)' == 'net10.0'\" />" +
+                    "<Target Name=\"AddAll\"><ItemGroup><Compile Include=\"..\\Shared\\**\\*.cs\" /></ItemGroup></Target>");
                 break;
             case "one-linked":
                 files["A/A.csproj"] = Project(LinkShared);
@@ -354,6 +370,13 @@ public sealed class NewFileCompileCoverageTests : IsolatedWorkspaceTestBase
 
     private static string WithTarget(string items) =>
         Project(string.Empty).Replace("</Project>", Target(items) + "</Project>");
+
+    private static string PerFrameworkTargets(string net10Targets) =>
+        Project(string.Empty, frameworks: "<TargetFrameworks>net10.0;netstandard2.0</TargetFrameworks>").Replace(
+            "</Project>",
+            net10Targets + "<Target Name=\"AddOne\" BeforeTargets=\"BeforeCompile\" " +
+            "Condition=\"'$(TargetFramework)' == 'netstandard2.0'\">" +
+            "<ItemGroup><Compile Include=\"..\\Shared\\Types.cs\" /></ItemGroup></Target></Project>");
 
     private static async Task RunDotnetAsync(string solutionPath, string verb, params string[] options)
     {
