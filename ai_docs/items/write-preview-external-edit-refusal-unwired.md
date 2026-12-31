@@ -19,3 +19,7 @@
 
 - Impact: previews compose against a drifted snapshot while docs promise a refusal, P2. Reach L2 (non-default stale policy). Origin pre-existing. Route: I5.
 - `rg EnsureFreshForWritePreview` at `b4e67070`: the definition, tests and an invalid-operation baseline entry; no `src` caller. `CHANGELOG.md:2290` records the wiring as a follow-up.
+
+## Notes
+
+### Size: L because the gate, watcher, manager, DTO docs and interface docs carry one staleness contract and change together.
