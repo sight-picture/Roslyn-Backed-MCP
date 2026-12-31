@@ -168,6 +168,124 @@ public sealed class ExternalEditStalenessTests : IsolatedWorkspaceTestBase
         await seen();
     }
 
+    /// <summary>A watched root holding an <c>src</c> directory, beside a directory outside it.</summary>
+    private static async Task WithDirectoryTreeAsync(
+        Action<string, string> arrange,
+        Func<FileWatcherService, string, RaisableWatcherFactory.RaisableWatcher, string, string, Task> body)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"roslyn-dir-move-{Guid.NewGuid():N}");
+        var root = Path.Combine(temp, "workspace");
+        var outside = Path.Combine(temp, "outside");
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        Directory.CreateDirectory(outside);
+        arrange(root, outside);
+        var factory = new RaisableWatcherFactory();
+        using var watcher = new FileWatcherService(NullLogger<FileWatcherService>.Instance, factory.Create);
+        var workspaceId = Guid.NewGuid().ToString("N");
+        try
+        {
+            watcher.Watch(workspaceId, Path.Combine(root, "Sample.slnx"));
+            await body(watcher, workspaceId, factory.Tree(root), root, outside);
+        }
+        finally
+        {
+            watcher.Unwatch(workspaceId);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static void WriteProbe(string directory, string name)
+    {
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, name), "// probe");
+    }
+
+    private static async Task AssertMarkedExternalEditAsync(FileWatcherService watcher, string workspaceId)
+    {
+        using var timeout = new CancellationTokenSource(WatcherFlushTimeoutMs);
+        await watcher.WaitForStaleAsync(workspaceId, timeout.Token);
+        Assert.AreEqual(StaleReasons.ExternalEdit, watcher.GetStaleReason(workspaceId));
+    }
+
+    [TestMethod]
+    [DataRow("rename")]
+    [DataRow("move-out")]
+    [DataRow("move-in")]
+    [DataRow("untracked")]
+    public async Task DirectoryMove_MarksStaleOnlyWhenTrackedFilesMove(string move)
+    {
+        await WithDirectoryTreeAsync(
+            (root, outside) => WriteProbe(
+                move == "move-in" ? Path.Combine(outside, "A") : Path.Combine(root, "src", "A"),
+                move == "untracked" ? "Notes.txt" : "X.cs"),
+            async (watcher, workspaceId, tree, root, outside) =>
+            {
+                var generation = watcher.CaptureBaseline(workspaceId, CancellationToken.None);
+                Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(workspaceId, generation));
+                Assert.IsFalse(watcher.IsStale(workspaceId), "Precondition: nothing changed since the watch.");
+
+                var source = Path.Combine(root, "src", "A");
+                var renamed = Path.Combine(root, "src", "B");
+                switch (move)
+                {
+                    case "move-out":
+                        Directory.Move(source, Path.Combine(outside, "A"));
+                        break;
+                    case "move-in":
+                        Directory.Move(Path.Combine(outside, "A"), renamed);
+                        break;
+                    default:
+                        Directory.Move(source, renamed);
+                        break;
+                }
+
+                if (move == "untracked")
+                {
+                    await FenceAsync(tree, root, "Fence1.txt");
+                    Assert.IsFalse(watcher.IsStale(workspaceId), "A directory without tracked files changes no input.");
+                    return;
+                }
+
+                await AssertMarkedExternalEditAsync(watcher, workspaceId);
+                var reload = watcher.CaptureBaseline(workspaceId, CancellationToken.None);
+                Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(workspaceId, reload),
+                    "A reload that read the moved tree must clear the flag.");
+            });
+    }
+
+    [TestMethod]
+    public async Task DirectoryRemovedWithoutBaseline_MarksStale()
+    {
+        await WithDirectoryTreeAsync(
+            (root, _) => WriteProbe(Path.Combine(root, "src", "A"), "X.cs"),
+            async (watcher, workspaceId, _, root, outside) =>
+            {
+                Directory.Move(Path.Combine(root, "src", "A"), Path.Combine(outside, "A"));
+                await AssertMarkedExternalEditAsync(watcher, workspaceId);
+            });
+    }
+
+    [TestMethod]
+    public async Task DirectoryRemovedAfterPendingCapture_KeepsStale()
+    {
+        await WithDirectoryTreeAsync(
+            (_, _) => { },
+            async (watcher, workspaceId, tree, root, outside) =>
+            {
+                watcher.CaptureBaseline(workspaceId, CancellationToken.None);
+                var added = Path.Combine(root, "src", "B");
+                WriteProbe(added, "Y.cs");
+                await FenceAsync(tree, root, "Fence1.txt");
+                var reload = watcher.CaptureBaseline(workspaceId, CancellationToken.None);
+
+                Directory.Move(added, Path.Combine(outside, "B"));
+                await FenceAsync(tree, root, "Fence2.txt");
+
+                Assert.IsFalse(watcher.ClearStaleIfLoadInputsUnchanged(workspaceId, reload),
+                    "Files only the pending reload captured are gone, so its clear must be refused.");
+            });
+    }
+
     [TestMethod]
     public async Task FailedOwnedEditorConfigWrite_TracksOnlyActualByteChanges()
     {

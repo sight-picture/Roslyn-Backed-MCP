@@ -166,6 +166,12 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// apply paths must coordinate their own watcher events when attribution matters.
 /// </para>
 /// <para>
+/// <strong>Directory events</strong>: moving a directory reports no event for the files inside it, so
+/// the tracked files it added (read from disk) or removed (read from the captures) are marked one by
+/// one. A directory without tracked files marks nothing. When those files cannot be known, the
+/// workspace is marked stale.
+/// </para>
+/// <para>
 /// <strong>Lost coverage</strong>: a watcher that raises <see cref="FileSystemWatcher.Error"/> may
 /// have dropped events. Every subscribed workspace is marked stale and cannot be cleared until a
 /// repeated <see cref="Watch"/> (a reload does this before reading disk) replaces its watchers. An
@@ -313,10 +319,15 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger)
         tree.IncludeSubdirectories = true;
         tree.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName;
         tree.Changed += (_, args) => MarkTreeChange(entry, args.FullPath);
-        tree.Created += (_, args) => MarkTreeChange(entry, args.FullPath);
+        tree.Created += (_, args) =>
+        {
+            MarkTreeChange(entry, args.FullPath);
+            MarkDirectoryArrived(entry, args.FullPath);
+        };
         tree.Deleted += (_, args) =>
         {
             MarkTreeChange(entry, args.FullPath);
+            MarkDirectoryGone(entry, args.FullPath);
             // Windows reports the file an overwriting rename replaced as Deleted; only a file that is
             // still absent means the workspace file is really gone.
             if (FileSystemPath.Comparer.Equals(args.FullPath, workspaceFilePath) && !File.Exists(workspaceFilePath))
@@ -326,6 +337,10 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger)
         {
             MarkTreeChange(entry, args.FullPath);
             MarkTreeChange(entry, args.OldFullPath);
+            MarkDirectoryArrived(entry, args.FullPath);
+            // A renamed file never was a directory that held tracked files.
+            if (!File.Exists(args.FullPath))
+                MarkDirectoryGone(entry, args.OldFullPath);
             if (FileSystemPath.Comparer.Equals(args.OldFullPath, workspacePath) ||
                 FileSystemPath.Comparer.Equals(args.OldFullPath, workspaceFilePath))
                 RaiseWorkspaceRootMissing(workspaceId);
@@ -517,6 +532,41 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger)
     {
         if (IsWatchedName(fullPath))
             MarkStaleIfRelevant(entry, fullPath, checkExcludedPaths: true);
+    }
+
+    /// <summary>Marks the tracked files that a directory appearing at <paramref name="path"/> added.</summary>
+    private static void MarkDirectoryArrived(WatcherEntry entry, string path)
+    {
+        try
+        {
+            // The watcher does not descend into directory links, so their files are not tracked.
+            if (!Directory.Exists(path) || ShouldIgnorePath(path, entry.RootDirectory) ||
+                new DirectoryInfo(path).LinkTarget is not null)
+            {
+                return;
+            }
+
+            if (!WatchedTreeSnapshot.TryListTrackedFiles(entry.RootDirectory, path, out var files))
+            {
+                entry.MarkStaleWithReason(StaleReasons.ExternalEdit);
+                return;
+            }
+
+            foreach (var file in files)
+                MarkStaleIfRelevant(entry, file, checkExcludedPaths: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Runs on a watcher callback thread, so nothing may escape.
+            entry.MarkStaleWithReason(StaleReasons.ExternalEdit);
+        }
+    }
+
+    /// <summary>Marks the tracked files that a directory leaving <paramref name="path"/> removed.</summary>
+    private static void MarkDirectoryGone(WatcherEntry entry, string path)
+    {
+        if (!ShouldIgnorePath(path, entry.RootDirectory))
+            entry.MarkCapturedFilesUnder(path);
     }
 
     private Subscription Subscribe(string directory, string workspaceId, WatcherEntry entry, int registration)
@@ -952,6 +1002,36 @@ public sealed class FileWatcherService(ILogger<FileWatcherService> logger)
                     RecordChange(path);
 
                 return true;
+            }
+        }
+
+        /// <summary>
+        /// Marks every file below <paramref name="directory"/> that the loaded workspace's capture or a
+        /// pending reload's capture holds. Without a complete answer the mark names no file, unless
+        /// the path itself has a watched name and so is already marked.
+        /// </summary>
+        public void MarkCapturedFilesUnder(string directory)
+        {
+            lock (_reasonLock)
+            {
+                var complete = _baseline is not null;
+                foreach (var snapshot in new[] { _baseline, _pendingBaseline })
+                {
+                    if (snapshot is null)
+                        continue;
+
+                    if (!snapshot.TryGetFilesUnder(directory, out var files))
+                    {
+                        complete = false;
+                        continue;
+                    }
+
+                    foreach (var file in files)
+                        RecordChange(file);
+                }
+
+                if (!complete && !IsWatchedName(directory))
+                    MarkStaleWithReason(StaleReasons.ExternalEdit);
             }
         }
 
