@@ -85,6 +85,7 @@ public sealed partial class ParameterObjectService : IParameterObjectService
 
         var callSites = await CollectCallSiteBindingsAsync(solution, method, groupedParameters, ct).ConfigureAwait(false);
         EnforceCrossProjectReferences(solution, methodProject, dtoProject, callSites);
+        await EnforceNoImplicitUsesAsync(solution, method, ct).ConfigureAwait(false);
 
         var defaultValueWarnings = await CollectDefaultValueWarningsAsync(
             solution, groupedParameters, callSites, ct).ConfigureAwait(false);
@@ -152,6 +153,17 @@ public sealed partial class ParameterObjectService : IParameterObjectService
             changes,
             Warnings: null,
             CallsiteUpdates: callsiteUpdates.Count == 0 ? null : callsiteUpdates);
+    }
+
+    private static async Task EnforceNoImplicitUsesAsync(Solution solution, IMethodSymbol method, CancellationToken ct)
+    {
+        var uses = await FindImplicitlyCalledAsync(solution, [method], ct).ConfigureAwait(false);
+        if (!uses.TryGetValue(method, out var site)) return;
+
+        throw ParameterObjectRefusals.InvalidOperation(
+            $"parameter_object_preview refuses: the compiler calls '{method.ToDisplayString()}' without an explicit call " +
+            $"({Path.GetFileName(site.SyntaxTree.FilePath)}:{site.SyntaxTree.GetLineSpan(site.Span, ct).StartLinePosition.Line + 1}). " +
+            "Rewrite that site as an explicit call first.");
     }
 
     /// <summary>

@@ -429,9 +429,7 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
             }
         }
         if (declarations.Count == 0) throw Refuse("The target has no editable source declaration.");
-        var affectedProjects = declarations.Keys.Select(id => id.ProjectId).ToHashSet();
-        foreach (var id in affectedProjects.ToArray())
-            affectedProjects.UnionWith(solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(id));
+        var affectedProjects = ChangeSignatureImplicitUses.AffectedProjects(solution, declarations.Keys);
         var implicitUses = await ChangeSignatureImplicitUses
             .CollectAsync(solution, declarations, affectedProjects, DeclarationTag, ct).ConfigureAwait(false);
 
