@@ -345,6 +345,48 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
         }
     }
 
+    // A block ahead of a member that disables only its attributes or docs is part of the member in the other
+    // configuration: it must leave the original with it. A null marker is a shape the preview cannot attribute.
+    [TestMethod]
+    [DataRow("#if !FEATURE\n[System.Obsolete]\n#endif\n", "Obsolete", "", "Obsolete")]
+    [DataRow("#if !FEATURE\n/// <summary>Elsewhere.</summary>\n#endif\n", "Elsewhere", "", "")]
+    [DataRow("#if !FEATURE\n/// <summary>Elsewhere.</summary>\n[System.Obsolete]\n#endif\n", "Elsewhere", "", "Obsolete")]
+    [DataRow("#if FEATURE\n#else\n[System.Obsolete]\n#endif\n", "Obsolete", "", "Obsolete")]
+    [DataRow("#if NONE\n[System.Obsolete]\n#elif !FEATURE\n[System.Diagnostics.Conditional(\"X\")]\n#endif\n", "Conditional", "", "Conditional")]
+    [DataRow("#if !FEATURE\n[System.Obsolete]\n#else\n[System.Diagnostics.Conditional(\"X\")]\n#endif\n", "Obsolete", "Conditional", "Obsolete")]
+    [DataRow("#if FEATURE\n/// <summary>Elsewhere.</summary>\n#endif\n", "Elsewhere", "", "")]
+    [DataRow("#if !FEATURE\n    public int Other() => 1;\n[System.Obsolete]\n#endif\n", null, "", "")]
+    [DataRow("#if !FEATURE\n    new\n#endif\n", null, "", "")]
+    public async Task Split_MovesAMembersDisabledAttributesAndDocsWithIt(
+        string block, string? marker, string attributes, string attributesWithoutSymbol)
+    {
+        var source = "namespace Plain\n{\npublic class Worker\n{\n    public int Stay() => 3;\n" + block +
+            "    public void Move() { }\n}\n}\n";
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", null));
+        var (json, newPath) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        if (marker is null)
+        {
+            Assert.AreEqual(string.Empty, preview.PreviewToken, json);
+            StringAssert.Contains(preview.GuidanceMessage, "'Move'");
+            return;
+        }
+
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var generated = await File.ReadAllTextAsync(newPath);
+        var original = await File.ReadAllTextAsync(workspace.GetPath("Contracts", "Worker.cs"));
+        StringAssert.Contains(generated, marker);
+        Assert.IsFalse(original.Contains(marker, StringComparison.Ordinal), original);
+        foreach (var (solution, expected) in new[] { (reloaded, attributes), (WithoutSymbol(reloaded, "Contracts", "FEATURE"), attributesWithoutSymbol) })
+        {
+            await AssertCompilesAsync(solution);
+            var compilation = await solution.Projects.Single(p => p.Name == "Contracts").GetCompilationAsync();
+            var move = compilation!.GetTypeByMetadataName("Plain.Worker")!.GetMembers("Move").Single();
+            Assert.AreEqual(expected, string.Join(',', move.GetAttributes().Select(a => a.AttributeClass!.Name.Replace("Attribute", ""))), generated);
+        }
+    }
+
     [TestMethod]
     [DataRow("file-level", "extern alias Lib;\n", "", "")]
     [DataRow("namespace-scoped", "", "    extern alias Lib;\n", "")]
