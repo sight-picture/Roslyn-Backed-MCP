@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
@@ -70,6 +71,20 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
             throw new InvalidOperationException($"Member(s) not found in '{typeName}': {string.Join(", ", missingNames)}");
         }
 
+        var travelling = new Dictionary<MemberDeclarationSyntax, IReadOnlyList<TextSpan>>();
+        foreach (var member in selectedMembers)
+        {
+            if (FindTravellingChains(member, (CSharpParseOptions)root.SyntaxTree.Options) is not { } chains)
+            {
+                return new RefactoringPreviewDto(string.Empty, description, [], null,
+                    GuidanceMessage: $"A conditional block ahead of '{GetMemberName(member)}' disables code that cannot be " +
+                        "attributed to that member alone or to the original type alone. Make the block hold only its " +
+                        "attributes and documentation, or only whole members, and preview again.");
+            }
+
+            travelling.Add(member, chains);
+        }
+
         // split-class-preview-orphan-indent:
         // SyntaxRemoveOptions.KeepExteriorTrivia preserves the leading whitespace of removed
         // members as orphan trivia, leaving lines that contain only indentation (e.g. four
@@ -77,7 +92,13 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // via TriviaNormalizationHelper.RemoveOrphanIndentTrivia, which targets only
         // whitespace sandwiched between two end-of-line trivia tokens. Real indentation that
         // immediately precedes a token (i.e. inside preserved members) is never touched.
-        var partialAfterRemoval = typeDeclaration.RemoveNodes(selectedMembers, SyntaxRemoveOptions.KeepExteriorTrivia)
+        // A chain that travels with its member leaves the original, so it is taken off before the removal.
+        var removed = new SyntaxAnnotation();
+        var marked = typeDeclaration.ReplaceNodes(selectedMembers, (member, _) =>
+            WithoutTrivia(member, travelling[member]).WithAdditionalAnnotations(removed));
+        var partialAfterRemoval = marked.RemoveNodes(marked.GetAnnotatedNodes(removed),
+            // A removed member can hold one half of a chain whose other half stays.
+            SyntaxRemoveOptions.KeepExteriorTrivia | SyntaxRemoveOptions.KeepUnbalancedDirectives)
             ?? throw new InvalidOperationException("Failed to remove the selected members from the original type.");
         var partialOriginal = EnsurePartial(TriviaNormalizationHelper.RemoveOrphanIndentTrivia(partialAfterRemoval));
         TypeDeclarationSyntax originalChild = typeDeclaration;
@@ -95,7 +116,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // minimal leading trivia (a leading newline so the partial sits below the namespace
         // header) and no attribute lists. Attributes on a partial class are merged by the
         // compiler, so leaving them on the original is sufficient.
-        var partialNewType = CreatePartialPart(typeDeclaration, SyntaxFactory.List(selectedMembers));
+        var partialNewType = CreatePartialPart(typeDeclaration,
+            SyntaxFactory.List(selectedMembers.Select(
+                member => KeepOwnConditionals(root, typeDeclaration, member, travelling[member]))));
         foreach (var containingType in containingTypes)
         {
             partialNewType = CreatePartialPart(containingType, SyntaxFactory.SingletonList<MemberDeclarationSyntax>(partialNewType))
@@ -155,6 +178,123 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         return declaration.WithModifiers(declaration.Modifiers.Add(partialToken));
     }
 
+    private static MemberDeclarationSyntax WithoutTrivia(MemberDeclarationSyntax member, IReadOnlyList<TextSpan> spans) =>
+        member.ReplaceTrivia(
+            member.DescendantTrivia(descendIntoTrivia: true).Where(item => spans.Any(span => span.Contains(item.FullSpan))),
+            static (_, _) => default);
+
+    private enum DisabledOwner { Nobody, Member, Other, Unknown }
+
+    /// <summary>
+    /// The chains ahead of a member that hold its attributes or documentation, in disabled text or in an active branch
+    /// that is over before the member's first token. They are part of the member in some configuration. Null when a
+    /// block also holds other code, or is one the member cannot take with it whole.
+    /// </summary>
+    private static IReadOnlyList<TextSpan>? FindTravellingChains(MemberDeclarationSyntax member, CSharpParseOptions options)
+    {
+        var leading = member.GetLeadingTrivia();
+        var chains = leading.Where(TriviaNormalizationHelper.IsBlockDirective)
+            .Select(item => ((DirectiveTriviaSyntax)item.GetStructure()!).GetRelatedDirectives())
+            .Where(chain => chain.All(part => member.FullSpan.Contains(part.FullSpan)))
+            .Select(chain => (Span: TextSpan.FromBounds(chain[0].FullSpan.Start, chain[^1].FullSpan.End),
+                EndsBeforeMember: chain[^1].SpanStart < member.SpanStart))
+            .Distinct().ToArray();
+        var outermost = chains.Where(chain => !chains.Any(other => other != chain && other.Span.Contains(chain.Span))).ToArray();
+
+        DisabledOwner OwnerOf(SyntaxTrivia item) =>
+            item.IsKind(SyntaxKind.DisabledTextTrivia) ? ClassifyDisabledText(item.ToFullString(), options)
+            : item.GetStructure() is DocumentationCommentTriviaSyntax ? DisabledOwner.Member
+            : DisabledOwner.Nobody;
+
+        // Disabled text of a chain that reaches past the member cannot travel.
+        if (leading.Any(item => item.IsKind(SyntaxKind.DisabledTextTrivia) &&
+                !outermost.Any(chain => chain.Span.Contains(item.FullSpan)) &&
+                OwnerOf(item) is DisabledOwner.Member or DisabledOwner.Unknown))
+        {
+            return null;
+        }
+
+        var travelling = new List<TextSpan>();
+        foreach (var (span, endsBeforeMember) in outermost)
+        {
+            var owners = leading.Where(item => span.Contains(item.FullSpan)).Select(OwnerOf).ToHashSet();
+            var foreign = owners.Contains(DisabledOwner.Other);
+            var own = owners.Contains(DisabledOwner.Member) || !endsBeforeMember;
+            if (owners.Contains(DisabledOwner.Unknown) || own && foreign)
+                return null;
+            if (own)
+                travelling.Add(span);
+        }
+
+        return travelling;
+    }
+
+    /// <summary>Whom a disabled block belongs to, read as if it were written among a type's members.</summary>
+    private static DisabledOwner ClassifyDisabledText(string text, CSharpParseOptions options)
+    {
+        var root = CSharpSyntaxTree.ParseText("class Holder {\n" + text + "\n}", options).GetCompilationUnitRoot();
+        if (root.Members is not [ClassDeclarationSyntax holder] || holder.CloseBraceToken.IsMissing)
+            return DisabledOwner.Unknown;
+        // Attribute lists with nothing after them parse as one incomplete member.
+        if (holder.Members is [IncompleteMemberSyntax { Type: null, Modifiers.Count: 0, AttributeLists.Count: > 0 } lone] &&
+            lone.AttributeLists.All(list => !list.CloseBracketToken.IsMissing))
+            return DisabledOwner.Member;
+        if (root.ContainsDiagnostics && root.GetDiagnostics().Any(item => item.Severity == DiagnosticSeverity.Error) ||
+            holder.Members.Any(member => member is IncompleteMemberSyntax))
+            return DisabledOwner.Unknown;
+        if (holder.Members.Count > 0)
+            return DisabledOwner.Other;
+        return text.Contains("///", StringComparison.Ordinal) || text.Contains("/**", StringComparison.Ordinal)
+            ? DisabledOwner.Member
+            : DisabledOwner.Nobody;
+    }
+
+    /// <summary>
+    /// A selected member keeps the conditional chains that are its own and gains the ones that enclose it inside
+    /// the type. A chain that ended before it travels only when it holds the member's attributes or documentation;
+    /// one whose other half stays with the original does not.
+    /// Chains around the whole type wrap the new file instead.
+    /// </summary>
+    private static MemberDeclarationSyntax KeepOwnConditionals(
+        CompilationUnitSyntax root, TypeDeclarationSyntax type, MemberDeclarationSyntax member,
+        IReadOnlyList<TextSpan> travelling)
+    {
+        var (before, after) = GetConditionalsAround(root, member);
+        var typeLevel = GetConditionalsAround(root, type);
+        var trivia = member.DescendantTrivia(descendIntoTrivia: true).ToArray();
+        var kept = new HashSet<SyntaxTrivia>();
+        var keptSpans = new List<TextSpan>();
+        foreach (var item in trivia.Where(TriviaNormalizationHelper.IsBlockDirective))
+        {
+            var chain = ((DirectiveTriviaSyntax)item.GetStructure()!).GetRelatedDirectives();
+            if (travelling.Any(span => span.Contains(item.FullSpan)) ||
+                chain.All(part => member.FullSpan.Contains(part.FullSpan)) && chain[^1].SpanStart > member.SpanStart)
+            {
+                kept.Add(item);
+                keptSpans.Add(TextSpan.FromBounds(chain[0].FullSpan.Start, chain[^1].FullSpan.End));
+            }
+        }
+
+        var copy = member.ReplaceTrivia(
+            trivia.Where(item =>
+                TriviaNormalizationHelper.IsBlockDirective(item) && !kept.Contains(item) ||
+                item.IsKind(SyntaxKind.DisabledTextTrivia) && !keptSpans.Any(span => span.Contains(item.FullSpan))),
+            static (_, _) => default);
+        copy = copy.WithLeadingTrivia(before.Except(typeLevel.Before).Concat(copy.GetLeadingTrivia()));
+        return copy.WithTrailingTrivia(copy.GetTrailingTrivia().Concat(after.Except(typeLevel.After)));
+    }
+
+    /// <summary>The conditional directives of the chains that open before <paramref name="node"/> and close after it.</summary>
+    private static (SyntaxTrivia[] Before, SyntaxTrivia[] After) GetConditionalsAround(
+        CompilationUnitSyntax root, MemberDeclarationSyntax node)
+    {
+        var (before, after) = MovedDeclarationFileWriter.GetSurroundingDirectives(root, node, [], default);
+        static SyntaxTrivia[] Conditionals(SyntaxTriviaList list) => list.Where(trivia => trivia.GetStructure() is
+            IfDirectiveTriviaSyntax or ElifDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or
+            EndIfDirectiveTriviaSyntax).ToArray();
+        return (Conditionals(before), Conditionals(after));
+    }
+
     private static TypeDeclarationSyntax CreatePartialPart(TypeDeclarationSyntax declaration, SyntaxList<MemberDeclarationSyntax> members)
     {
         var typeParameters = declaration.TypeParameterList;
@@ -168,13 +308,24 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
             .WithBaseList(null)
             .WithParameterList(null)
             .WithTypeParameterList(typeParameters)
+            // Parts may omit constraints, and the source's tokens can hold one half of a directive chain.
+            .WithConstraintClauses(default)
             .WithMembers(members)
-            .WithOpenBraceToken(declaration.OpenBraceToken.IsKind(SyntaxKind.OpenBraceToken)
-                ? declaration.OpenBraceToken : SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
-            .WithCloseBraceToken(declaration.CloseBraceToken.IsKind(SyntaxKind.CloseBraceToken)
-                ? declaration.CloseBraceToken : SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
+            .WithOpenBraceToken(CopyBrace(declaration.OpenBraceToken, SyntaxKind.OpenBraceToken))
+            .WithCloseBraceToken(CopyBrace(declaration.CloseBraceToken, SyntaxKind.CloseBraceToken))
             .WithSemicolonToken(default)
             .WithLeadingTrivia(SyntaxFactory.CarriageReturnLineFeed));
+    }
+
+    /// <summary>The source brace with its comments, without the directive trivia that stays with the original.</summary>
+    private static SyntaxToken CopyBrace(SyntaxToken brace, SyntaxKind kind)
+    {
+        if (!brace.IsKind(kind))
+            return SyntaxFactory.Token(kind);
+        static IEnumerable<SyntaxTrivia> WithoutConditionals(SyntaxTriviaList list) => list.Where(trivia =>
+            !TriviaNormalizationHelper.IsBlockDirective(trivia) && !trivia.IsKind(SyntaxKind.DisabledTextTrivia));
+        return brace.WithLeadingTrivia(WithoutConditionals(brace.LeadingTrivia))
+            .WithTrailingTrivia(WithoutConditionals(brace.TrailingTrivia));
     }
 
     private static CompilationUnitSyntax CreateCompilationUnit(CompilationUnitSyntax sourceRoot,
@@ -203,7 +354,7 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
 
         if (nsDecl is null)
         {
-            return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
+            return Guard(compilationUnit.WithMembers(
                 SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
                     TriviaNormalizationHelper.Prefix(declaration, importsTail))));
         }
@@ -234,8 +385,24 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
                     .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed))
                 .WithCloseBraceToken(closingBrace);
         }
-        return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, compilationUnit.WithMembers(
+        return Guard(compilationUnit.WithMembers(
             SyntaxFactory.SingletonList<MemberDeclarationSyntax>(
                 TriviaNormalizationHelper.Prefix(nsDecl, importsTail))));
+
+        // The conditionals around the source type, inside its namespace or around it, wrap the whole new file.
+        CompilationUnitSyntax Guard(CompilationUnitSyntax output)
+        {
+            var (before, after) = GetConditionalsAround(sourceRoot, sourceType);
+            if (before.Length > 0)
+            {
+                if (!output.ToFullString().EndsWith('\n'))
+                    after = [SyntaxFactory.CarriageReturnLineFeed, .. after];
+                output = output.WithEndOfFileToken(output.EndOfFileToken.WithLeadingTrivia(
+                    output.EndOfFileToken.LeadingTrivia.AddRange(after)));
+                output = output.WithLeadingTrivia(output.GetLeadingTrivia().InsertRange(0, before));
+            }
+
+            return TriviaNormalizationHelper.CarrySymbolDefinitions(sourceRoot, output);
+        }
     }
 }

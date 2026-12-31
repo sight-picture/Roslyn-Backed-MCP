@@ -561,7 +561,7 @@ internal static class MovedDeclarationFileWriter
             rewritten.CopyAnnotationsTo(replacements[original](rewritten))!);
     }
 
-    private static (SyntaxTriviaList Before, SyntaxTriviaList After) GetSurroundingDirectives(
+    internal static (SyntaxTriviaList Before, SyntaxTriviaList After) GetSurroundingDirectives(
         CompilationUnitSyntax root,
         MemberDeclarationSyntax member,
         Microsoft.CodeAnalysis.Text.TextSpan[] retainedSpans,

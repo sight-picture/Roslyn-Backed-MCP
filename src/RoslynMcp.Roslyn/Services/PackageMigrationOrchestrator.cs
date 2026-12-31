@@ -125,23 +125,25 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             return;
         }
 
-        // migrate-package-preview-misses-analyzer-only-references: capture asset-isolation
-        // metadata from the FIRST matching PackageReference (e.g. PrivateAssets, IncludeAssets,
-        // ExcludeAssets, VersionOverride — both child-element and attribute-form) so the
-        // replacement carries the same constraints. Pre-fix, an analyzer-only reference carrying
-        // `<PrivateAssets>all</PrivateAssets>` + `<IncludeAssets>analyzers; build</IncludeAssets>`
-        // was rewritten as a bare runtime dependency, silently dropping asset isolation.
+        // The replacement carries the first matching reference's metadata (attribute and child-element form), so an
+        // analyzer-only reference keeps its asset isolation. Its versions do not travel: newVersion is the only one.
+        // NuGet applies VersionOverride even without central management, so it survives only where it is rewritten.
         var firstReference = packageReferences[0];
         var preservedAttributes = firstReference.Attributes()
-            .Where(attr => !string.Equals(attr.Name.LocalName, "Include", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(attr.Name.LocalName, "Version", StringComparison.OrdinalIgnoreCase))
-            .Select(attr => new XAttribute(attr))
+            .Where(attr => !IsMetadata(attr.Name, "Include") && !IsMetadata(attr.Name, "Version")
+                && (usesCentralPackageManagement || !IsMetadata(attr.Name, "VersionOverride")))
+            .Select(attr => IsMetadata(attr.Name, "VersionOverride") ? new XAttribute(attr.Name, newVersion) : new XAttribute(attr))
             .ToArray();
         var preservedChildElements = firstReference.Elements()
-            .Select(child => new XElement(child))
+            .Where(child => !IsMetadata(child.Name, "Version")
+                && (usesCentralPackageManagement || !IsMetadata(child.Name, "VersionOverride")))
+            .Select(child =>
+            {
+                var copy = new XElement(child);
+                if (IsMetadata(copy.Name, "VersionOverride")) copy.Value = newVersion;
+                return copy;
+            })
             .ToArray();
-        var hasVersionOverrideChild = preservedChildElements.Any(child =>
-            string.Equals(child.Name.LocalName, "VersionOverride", StringComparison.OrdinalIgnoreCase));
 
         foreach (var packageReference in packageReferences)
         {
@@ -157,9 +159,7 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
         {
             var replacement = new XElement("PackageReference", new XAttribute("Include", newPackageId));
             // Non-CPM path adds Version directly; CPM path leaves the version to Directory.Packages.props.
-            // VersionOverride (CPM-only) is preserved as a child element below; do not add bare Version
-            // when the original carried VersionOverride so callers do not get conflicting versions.
-            if (!usesCentralPackageManagement && !hasVersionOverrideChild)
+            if (!usesCentralPackageManagement)
             {
                 replacement.Add(new XAttribute("Version", newVersion));
             }
@@ -183,6 +183,9 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
             edits.Add(new(new(projectFilePath, updatedContent, CompositeFileMutationMode.Edit), originalContent));
         }
     }
+
+    private static bool IsMetadata(XName name, string metadata) =>
+        string.Equals(name.LocalName, metadata, StringComparison.OrdinalIgnoreCase);
 
     private static async Task<bool> ReferencesAsync(string projectFilePath, string packageId, CancellationToken ct)
     {
