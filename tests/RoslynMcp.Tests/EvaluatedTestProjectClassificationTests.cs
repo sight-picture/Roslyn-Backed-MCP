@@ -365,6 +365,73 @@ public sealed class EvaluatedTestProjectClassificationTests : TestBase
         });
     }
 
+    [TestMethod]
+    [DataRow("imported xunit", "using Xunit;")]
+    [DataRow("imported nunit", "using NUnit.Framework;")]
+    [DataRow("imported property only", "using Microsoft.VisualStudio.TestTools.UnitTesting;")]
+    [DataRow("conditioned-out xunit, imported nunit", "using NUnit.Framework;")]
+    [DataRow("conditioned-out xunit only", "using Xunit;")]
+    public async Task ScaffoldPreview_EvaluatedTestProject_UsesReferencedFramework(string shape, string expectedUsing)
+    {
+        const string nunit = """<PackageReference Include="NUnit" Version="4.3.2" />""";
+        const string conditionedXunit = """<PackageReference Include="xunit" Version="2.9.3" Condition="'$(EnableTests)'=='true'" />""";
+        var fixture = shape switch
+        {
+            "imported xunit" => new ProjectSpec("App", Imported: $"<ItemGroup>{Xunit}</ItemGroup>"),
+            "imported nunit" => new ProjectSpec("App", Imported: $"<ItemGroup>{nunit}</ItemGroup>"),
+            "imported property only" => new ProjectSpec("App", Imported: "<PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>"),
+            "conditioned-out xunit, imported nunit" => new ProjectSpec("App", Items: conditionedXunit, Imported: $"<ItemGroup>{nunit}</ItemGroup>"),
+            "conditioned-out xunit only" => new ProjectSpec("App", Items: conditionedXunit),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+
+        await RunAsync([fixture with { Code = ScaffoldTarget }], async (workspaceId, _) =>
+        {
+            var preview = await ScaffoldingService.PreviewScaffoldTestAsync(
+                workspaceId, new ScaffoldTestDto("App", "Widget", ReferenceTestFile: string.Empty), CancellationToken.None);
+
+            StringAssert.Contains(preview.Changes.Single().UnifiedDiff, expectedUsing);
+        });
+    }
+
+    [TestMethod]
+    [DataRow("authored")]
+    [DataRow("imported")]
+    public async Task ScaffoldPreview_TUnitOnlyProject_StaysRefused(string shape)
+    {
+        var fixture = shape == "authored"
+            ? new ProjectSpec("App", Items: TUnit)
+            : new ProjectSpec("App", Imported: $"<PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup>{TUnit}</ItemGroup>");
+
+        await RunAsync([fixture with { Code = ScaffoldTarget }], async (workspaceId, _) =>
+        {
+            var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                ScaffoldingService.PreviewScaffoldTestAsync(
+                    workspaceId, new ScaffoldTestDto("App", "Widget", ReferenceTestFile: string.Empty), CancellationToken.None));
+
+            StringAssert.Contains(exception.Message, "does not appear to be a test project");
+        });
+    }
+
+    [TestMethod]
+    public async Task ScaffoldFirstTestFile_ImportedTestProject_UsesReferencedFramework()
+    {
+        var library = new ProjectSpec("Lib", Code: ScaffoldTarget);
+        var tests = new ProjectSpec("Lib.Tests",
+            Items: """<ProjectReference Include="../Lib/Lib.csproj" />""",
+            Imported: $"<ItemGroup>{Xunit}</ItemGroup>");
+
+        await RunAsync([library, tests], async (workspaceId, _) =>
+        {
+            var preview = await ScaffoldingService.PreviewScaffoldFirstTestFileAsync(
+                workspaceId, new ScaffoldFirstTestFileDto("Sample.Widget"), CancellationToken.None);
+
+            StringAssert.Contains(preview.Changes.Single().UnifiedDiff, "using Xunit;");
+        });
+    }
+
+    private const string ScaffoldTarget = "namespace Sample; public sealed class Widget { public int Get() => 1; }";
+
     private static Task RunAsync(ProjectSpec[] fixtures, Func<string, string, Task> assert, bool nativeOptIn = true) =>
         WithRootAsync(fixtures, async (root, solutionPath) =>
         {
