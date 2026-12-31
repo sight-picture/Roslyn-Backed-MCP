@@ -219,7 +219,7 @@ public sealed class EditSyntaxCheckParseOptionsTests : IsolatedWorkspaceTestBase
         await using var workspace = await ArrangeAsync("#if PROJECT_DEFINE\n}\n#endif\npublic class ParseTarget { }\n", Define);
         var target = workspace.GetPath("SampleLib", "ParseTarget.cs");
         var before = await File.ReadAllBytesAsync(target);
-        var suppression = new SuppressionService(EditorConfigService, NewEditService(), WorkspaceManager, CompileCheckService);
+        var suppression = new SuppressionService(EditorConfigService, NewEditService(), WorkspaceManager, CompileCheckService, DiagnosticService);
 
         var result = await suppression.AddPragmaWarningDisableAsync(
             workspace.WorkspaceId, target, 4, "CS0168", CancellationToken.None);

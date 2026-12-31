@@ -21,7 +21,7 @@ public sealed class ChangeTrackerTests : IsolatedWorkspaceTestBase
     public static void ClassCleanup() => DisposeServices();
 
     private static SuppressionService CreateSuppressionService() =>
-        new SuppressionService(EditorConfigService, EditService, WorkspaceManager, CompileCheckService);
+        new SuppressionService(EditorConfigService, EditService, WorkspaceManager, CompileCheckService, DiagnosticService);
 
     [TestMethod]
     public void RecordChange_IsolatesEachSubscriberFailureInRegistrationOrder()

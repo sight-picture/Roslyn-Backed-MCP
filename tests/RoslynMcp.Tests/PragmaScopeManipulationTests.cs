@@ -29,7 +29,7 @@ public sealed class PragmaScopeManipulationTests : IsolatedWorkspaceTestBase
     public static void ClassCleanup() => _scope?.Dispose();
 
     private static SuppressionService CreateService() =>
-        new SuppressionService(EditorConfigService, EditService, WorkspaceManager, CompileCheckService);
+        new SuppressionService(EditorConfigService, EditService, WorkspaceManager, CompileCheckService, DiagnosticService);
 
     // ------------------------------------------------------------------
     // Canonical misaligned-pair scenario. The fixture is deliberately CS0219-rich (unused
@@ -393,6 +393,41 @@ public sealed class PragmaScopeManipulationTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(result.Suppresses, "No pair → structurally not suppressing.");
         Assert.IsTrue(result.DiagnosticFiresAtLine == true,
             $"Compiler should report CS0219 at line 7. DiagnosticFiresAtLine={result.DiagnosticFiresAtLine}");
+    }
+
+    // ------------------------------------------------------------------
+    // Analyzer ids are confirmed through the loaded analyzers, not only the compiler.
+    // ------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow("CA1822", 7, true)]
+    [DataRow("CA1822", 5, false)]
+    [DataRow("ZZ9999", 7, null)]
+    public async Task Verify_DiagnosticFiresAtLine_Covers_Analyzer_Ids(string diagnosticId, int line, bool? fires)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        await File.WriteAllTextAsync(
+            workspace.GetPath("SampleLib", ".editorconfig"), "[*.cs]\ndotnet_diagnostic.CA1822.severity = warning\n");
+        var filePath = workspace.GetPath("SampleLib", "Pragma_Analyzer.cs");
+        await File.WriteAllTextAsync(filePath, """
+            namespace SampleLib.PragmaFixture;
+
+            public class AnalyzerSite
+            {
+                private int _value;
+                public int Uses() => _value++;
+                public int Static() => 1;
+            #pragma warning disable CA1822
+            #pragma warning restore CA1822
+            }
+            """);
+        await workspace.LoadAsync();
+
+        var result = await CreateService().VerifyPragmaSuppressesAsync(
+            workspace.WorkspaceId, filePath, line, diagnosticId, CancellationToken.None);
+
+        Assert.AreEqual(fires, result.DiagnosticFiresAtLine, result.DiagnosticFiresAtLineUnavailableReason);
+        Assert.AreEqual(fires is null ? "confirmation-failed" : null, result.DiagnosticFiresAtLineUnavailableReason);
     }
 
     // ------------------------------------------------------------------
