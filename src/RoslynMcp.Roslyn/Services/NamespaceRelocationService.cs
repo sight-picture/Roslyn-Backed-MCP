@@ -170,6 +170,12 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         {
             return WorkspaceWritePath.RefusedPreview();
         }
+        if (isRelocating && NewDocumentCompileCoverage.Refusal(
+                _workspace, workspaceId, solution, sourceFilePath, [resolvedDestinationPath],
+                sourceProject.FilePath, ct) is { } uncovered)
+        {
+            return uncovered;
+        }
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, published, ct).ConfigureAwait(false);
         var description = isRelocating
             ? $"Change namespace of '{typeName}' from '{fromNamespace}' to '{toNamespace}' (file -> {Path.GetFileName(resolvedDestinationPath)})"

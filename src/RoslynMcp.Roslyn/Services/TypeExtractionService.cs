@@ -237,6 +237,13 @@ public sealed class TypeExtractionService : ITypeExtractionService
             return WorkspaceWritePath.RefusedPreview();
         }
 
+        if (NewDocumentCompileCoverage.Refusal(
+                _workspace, workspaceId, solution, sourceDocument.FilePath!, [resolvedTargetPath],
+                sourceDocument.Project.FilePath, ct) is { } uncovered)
+        {
+            return uncovered;
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,

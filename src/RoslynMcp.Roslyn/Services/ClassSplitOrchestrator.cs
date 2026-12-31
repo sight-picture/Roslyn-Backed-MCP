@@ -152,6 +152,15 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // Refuses, before a token exists, a diff that cannot show every write.
         var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
 
+        // apply_composite writes files only, so no project gains a Compile item.
+        // An occupied destination is left to the store below, which refuses it for that reason.
+        if (NewDocumentCompileCoverage.Refusal(
+                _workspace, workspaceId, solution, document.FilePath!, File.Exists(newFilePath) ? [] : [Path.GetFullPath(newFilePath)],
+                solutionWriterProjectPath: null, ct) is { } uncovered)
+        {
+            return uncovered;
+        }
+
         var token = _compositePreviewStore.Store(workspaceId, _workspace.GetCurrentVersion(workspaceId), description,
             edits.Select(edit => edit.Mutation).ToArray());
         return new RefactoringPreviewDto(token, description, changes, null);

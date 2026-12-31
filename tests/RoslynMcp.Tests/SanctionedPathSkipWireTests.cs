@@ -302,7 +302,14 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
         var source = workspace.GetPath("SampleLib", "Pair.cs");
         await File.WriteAllTextAsync(source,
             "namespace SampleLib;\n\npublic class PairFirst { }\n\npublic class PairSecond { }\n");
-        var target = Path.Combine(CreateOutsideDirectory(), "PairSecond.cs");
+        var outside = CreateOutsideDirectory();
+        var target = Path.Combine(outside, "PairSecond.cs");
+        // The move previews only when the project compiles the destination.
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var project = XDocument.Load(projectPath);
+        project.Root!.Add(new XElement("ItemGroup",
+            new XElement("Compile", new XAttribute("Include", Path.Combine(outside, "**", "*.cs")))));
+        project.Save(projectPath);
         var previous = SecurityOptionsSnapshot.Value;
         SecurityOptionsSnapshot.Value = new SecurityOptions { SanctionedRoots = [workspace.RootPath] };
         try
@@ -315,6 +322,7 @@ public sealed class SanctionedPathSkipWireTests : IsolatedWorkspaceTestBase
                 ["targetFilePath"] = target,
             });
             Assert.IsFalse(preview.IsError, preview.Raw);
+            Assert.AreNotEqual(string.Empty, preview.Payload["previewToken"]!.GetValue<string>(), preview.Raw);
 
             var applied = await session.CallAsync("apply_with_verify", new()
             {

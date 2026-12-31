@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Microsoft.Build.Evaluation;
+using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Exceptions;
 using Microsoft.CodeAnalysis.MSBuild;
 using RoslynMcp.Core.Services;
@@ -85,6 +86,53 @@ internal static class MsBuildMetadataHelper
         MsBuildInitializer.EnsureInitialized();
         return EvaluateProjectMetadataForTargetFrameworkCore(
             projectFilePath, baseGlobalProperties, targetFramework, shared, propertyNames);
+    }
+
+    /// <summary>
+    /// Whether the evaluated <c>Compile</c> items of <paramref name="projectFilePath"/> would include every one of
+    /// <paramref name="filePaths"/> once those files exist. The project is evaluated against a file system that
+    /// already holds them, so every evaluation-time route to an item counts and nothing is written.
+    /// </summary>
+    internal static bool CompileItemsWouldInclude(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        IReadOnlyList<string> filePaths)
+    {
+        MsBuildInitializer.EnsureInitialized();
+        return CompileItemsWouldIncludeCore(projectFilePath, globalProperties, filePaths);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CompileItemsWouldIncludeCore(
+        string projectFilePath,
+        IReadOnlyDictionary<string, string> globalProperties,
+        IReadOnlyList<string> filePaths)
+    {
+        var globals = new Dictionary<string, string>(globalProperties);
+        using var projectCollection = new ProjectCollection(globals);
+        try
+        {
+            var project = Project.FromFile(projectFilePath, new Microsoft.Build.Definition.ProjectOptions
+            {
+                GlobalProperties = globals,
+                ProjectCollection = projectCollection,
+                // A file system is accepted only on a shared context; this one lives for this evaluation alone.
+                EvaluationContext = EvaluationContext.Create(
+                    EvaluationContext.SharingPolicy.Shared, new PendingFilesFileSystem(filePaths)),
+            });
+            var included = project.GetItems("Compile")
+                .Select(item => Path.GetFullPath(item.EvaluatedInclude, project.DirectoryPath))
+                .ToHashSet(FileSystemPath.Comparer);
+            return filePaths.All(filePath => included.Contains(Path.GetFullPath(filePath)));
+        }
+        catch (InvalidProjectFileException ex)
+        {
+            throw InvalidOperationErrors.Internal($"MSBuild could not evaluate '{projectFilePath}': {ex.Message}", ex);
+        }
+        finally
+        {
+            projectCollection.UnloadAllProjects();
+        }
     }
 
     /// <summary>Evaluates one MSBuild property expression in an empty in-memory project.</summary>
