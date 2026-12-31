@@ -1353,11 +1353,36 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
             throw new InvalidOperationException($"Workspace '{workspaceId}' is not loaded.");
         }
 
-        WorkspacePhysicalPathGuard.EnsureChangedDocumentPathsArePhysical(session.Workspace.CurrentSolution, newSolution);
-        var result = session.Workspace.TryApplyChanges(newSolution);
+        var workspace = session.Workspace;
+        WorkspacePhysicalPathGuard.EnsureChangedDocumentPathsArePhysical(workspace.CurrentSolution, newSolution);
+        var referenceChanges = newSolution.GetChanges(workspace.CurrentSolution).GetProjectChanges()
+            .Where(change => change.GetAddedProjectReferences().Any() || change.GetRemovedProjectReferences().Any())
+            .ToList();
+        // MSBuildWorkspace would edit the project file for a reference change, and its item lookup throws for
+        // per-framework or non-canonical Include items. Keep references out of its change set and update memory below.
+        var (removeReference, addReference) = WorkspaceLoadFinalizer.GetInMemoryProjectReferenceMutators();
+        var documentSolution = referenceChanges.Aggregate(newSolution, (solution, change) =>
+            solution.WithProjectReferences(change.ProjectId, change.OldProject.AllProjectReferences));
+        var result = workspace.TryApplyChanges(documentSolution);
         if (result)
         {
-            session.DocumentPaths = WorkspaceLoadFinalizer.BuildDocumentPathIndex(session.Workspace.CurrentSolution);
+            // Every removal precedes every addition, so no addition is cycle-checked against an edge being removed.
+            foreach (var change in referenceChanges)
+            {
+                foreach (var reference in change.GetRemovedProjectReferences())
+                {
+                    removeReference(workspace, change.ProjectId, reference);
+                }
+            }
+            foreach (var change in referenceChanges)
+            {
+                foreach (var reference in change.GetAddedProjectReferences())
+                {
+                    addReference(workspace, change.ProjectId, reference);
+                }
+            }
+
+            session.DocumentPaths = WorkspaceLoadFinalizer.BuildDocumentPathIndex(workspace.CurrentSolution);
             session.IncrementVersion();
             // workspace-stale-after-external-edit-feedback: attribute the pending watcher fire
             // (MSBuildWorkspace.TryApplyChanges writes .cs/.csproj files to disk on its way
