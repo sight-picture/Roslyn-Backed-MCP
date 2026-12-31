@@ -6,6 +6,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
@@ -61,6 +63,7 @@ internal static class AnalyzerReferenceIsolation
             Path.Combine(processDirectory, ProcessOwnerFileName),
             FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
     }, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly ShadowCopyStore s_processStore = new(s_processShadowRoot);
     private static readonly ConcurrentDictionary<string, Lazy<ShadowCopyAnalyzerAssemblyLoader>> s_externalLoaders =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -77,6 +80,11 @@ internal static class AnalyzerReferenceIsolation
     /// not per-workspace, so disposing an old lease after a reload can never race the new
     /// lease's files. On the non-Windows and reflection-unavailable early returns an empty
     /// no-op lease is returned so callers never need null checks.
+    /// An analyzer may also depend on an analyzer reference in another directory; its loader
+    /// resolves those from the references of the projects that list it (see
+    /// <see cref="FindSiblingDependencies"/>). A process-owned loader can therefore load a
+    /// workspace-owned sibling, which then stays in memory after the workspace closes (from a
+    /// shadow copy, so the workspace file is not locked).
     /// </summary>
     public static AnalyzerShadowLoaderLease RetargetFileReferencesToShadowLoader(
         Solution solution,
@@ -99,6 +107,10 @@ internal static class AnalyzerReferenceIsolation
         var workspaceRoots = GetWorkspaceRoots(solution, workspaceId, logger);
         var leaseId = Guid.NewGuid().ToString("N");
         var shadowRoot = Path.Combine(GetWorkspaceShadowDirectory(workspaceId), leaseId);
+        var leaseStore = new ShadowCopyStore(shadowRoot);
+        var availablePaths = GetAvailableAnalyzerPaths(solution);
+        var metadata = new Dictionary<string, (AssemblyName? Name, IReadOnlyList<string> References)>(
+            StringComparer.OrdinalIgnoreCase);
         var loaders = new Dictionary<string, ShadowCopyAnalyzerAssemblyLoader>(StringComparer.OrdinalIgnoreCase);
         var retargeted = 0;
         var externalReferences = 0;
@@ -127,20 +139,24 @@ internal static class AnalyzerReferenceIsolation
                         continue;
                     }
 
+                    // A loader's sibling set is fixed at creation and is part of its key, so a
+                    // shared loader never gains assemblies from another project or workspace.
+                    var siblings = FindSiblingDependencies(analyzerPath, availablePaths[reference], metadata);
+
                     // Process-wide Roslyn caches can retain external analyzer types across workspace
                     // closes. Their ALC must remain non-collectible, while its file mapping must be
                     // moved away from the package source path.
                     if (!IsUnderAnyRoot(analyzerPath, workspaceRoots))
                     {
-                        var directory = Path.GetDirectoryName(analyzerPath)!;
-                        var processLoader = s_externalLoaders.GetOrAdd(directory, path =>
+                        var key = BuildLoaderKey(Path.GetDirectoryName(analyzerPath)!, siblings);
+                        var processLoader = s_externalLoaders.GetOrAdd(key, unused =>
                             new Lazy<ShadowCopyAnalyzerAssemblyLoader>(() =>
                             {
                                 // Hold the marker before creating any copy. The stale-root sweeper in
                                 // another host can then distinguish this live process from an exit.
                                 _ = s_processOwner.Value;
                                 return ShadowCopyAnalyzerAssemblyLoader.Create(
-                                    analyzerPath, s_processShadowRoot, logger, isCollectible: false);
+                                    analyzerPath, s_processStore, siblings, logger, isCollectible: false);
                             },
                                 LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                         processLoader.AddDependencyLocation(analyzerPath);
@@ -150,11 +166,12 @@ internal static class AnalyzerReferenceIsolation
                     }
 
                     ownerMarker ??= AnalyzerShadowLoaderLease.AcquireOwnerMarker(shadowRoot);
-                    if (!loaders.TryGetValue(analyzerPath, out var loader))
+                    var leaseKey = BuildLoaderKey(analyzerPath, siblings);
+                    if (!loaders.TryGetValue(leaseKey, out var loader))
                     {
                         loader = ShadowCopyAnalyzerAssemblyLoader.Create(
-                            analyzerPath, shadowRoot, logger, isCollectible: true);
-                        loaders[analyzerPath] = loader;
+                            analyzerPath, leaseStore, siblings, logger, isCollectible: true);
+                        loaders[leaseKey] = loader;
                     }
 
                     AssemblyLoaderField.SetValue(reference, loader);
@@ -182,6 +199,139 @@ internal static class AnalyzerReferenceIsolation
             AnalyzerShadowLoaderLease.AbandonUnownedMarker(ownerMarker, shadowRoot, logger);
             throw;
         }
+    }
+
+    /// <summary>
+    /// The analyzer files each reference may resolve dependencies from: those of its project. An
+    /// instance shared by several projects gets their intersection.
+    /// </summary>
+    private static Dictionary<AnalyzerFileReference, HashSet<string>> GetAvailableAnalyzerPaths(Solution solution)
+    {
+        var available = new Dictionary<AnalyzerFileReference, HashSet<string>>(ReferenceEqualityComparer.Instance);
+        foreach (var project in solution.Projects)
+        {
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in project.AnalyzerReferences.OfType<AnalyzerFileReference>())
+            {
+                if (TryGetExistingFullPath(reference.FullPath, out var path))
+                {
+                    paths.Add(path);
+                }
+            }
+
+            foreach (var reference in project.AnalyzerReferences.OfType<AnalyzerFileReference>())
+            {
+                if (available.TryGetValue(reference, out var shared))
+                {
+                    shared.IntersectWith(paths);
+                }
+                else
+                {
+                    available[reference] = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+                }
+            }
+        }
+
+        return available;
+    }
+
+    /// <summary>
+    /// The analyzer files outside <paramref name="analyzerPath"/>'s directory that its metadata
+    /// references reach, directly or transitively. A name present in that directory resolves
+    /// there first, so it never pulls in a sibling.
+    /// </summary>
+    private static IReadOnlyList<(string Path, AssemblyName Name)> FindSiblingDependencies(
+        string analyzerPath,
+        IReadOnlyCollection<string> availablePaths,
+        Dictionary<string, (AssemblyName? Name, IReadOnlyList<string> References)> metadata)
+    {
+        var directory = Path.GetDirectoryName(analyzerPath)!;
+        var outside = availablePaths
+            .Where(path => !string.Equals(Path.GetDirectoryName(path), directory, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (outside.Count == 0)
+        {
+            return [];
+        }
+
+        (AssemblyName? Name, IReadOnlyList<string> References) Read(string path)
+        {
+            if (!metadata.TryGetValue(path, out var entry))
+            {
+                metadata[path] = entry = ReadAssemblyMetadata(path);
+            }
+
+            return entry;
+        }
+
+        var siblings = new List<(string Path, AssemblyName Name)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { analyzerPath };
+        var pending = new Stack<string>([analyzerPath]);
+        while (pending.TryPop(out var current))
+        {
+            foreach (var name in Read(current).References)
+            {
+                var local = Path.Combine(directory, name + ".dll");
+                if (File.Exists(local))
+                {
+                    if (visited.Add(local))
+                    {
+                        pending.Push(local);
+                    }
+
+                    continue;
+                }
+
+                foreach (var candidate in outside)
+                {
+                    if (Read(candidate).Name is { } candidateName &&
+                        string.Equals(candidateName.Name, name, StringComparison.OrdinalIgnoreCase) &&
+                        visited.Add(candidate))
+                    {
+                        siblings.Add((candidate, candidateName));
+                        pending.Push(candidate);
+                    }
+                }
+            }
+        }
+
+        siblings.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Path, right.Path));
+        return siblings;
+    }
+
+    /// <summary>An unreadable or non-assembly file has no name and no references.</summary>
+    private static (AssemblyName? Name, IReadOnlyList<string> References) ReadAssemblyMetadata(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var image = new PEReader(stream);
+            if (!image.HasMetadata)
+            {
+                return (null, []);
+            }
+
+            var reader = image.GetMetadataReader();
+            return (
+                reader.IsAssembly ? reader.GetAssemblyDefinition().GetAssemblyName() : null,
+                reader.AssemblyReferences
+                    .Select(handle => reader.GetString(reader.GetAssemblyReference(handle).Name))
+                    .ToList());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return (null, []);
+        }
+    }
+
+    /// <summary>A rebuilt sibling changes the key, so it gets a new loader.</summary>
+    private static string BuildLoaderKey(string location, IReadOnlyList<(string Path, AssemblyName Name)> siblings) =>
+        string.Join('\0', siblings.Select(sibling => BuildFileIdentity(sibling.Path)).Prepend(location));
+
+    private static string BuildFileIdentity(string fullPath)
+    {
+        var info = new FileInfo(fullPath);
+        return $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
     }
 
     internal static string GetWorkspaceShadowDirectory(string workspaceId) =>
@@ -822,31 +972,73 @@ internal static class AnalyzerReferenceIsolation
         }
     }
 
+    /// <summary>
+    /// One shadow root and the copies made into it. Every loader over a root must share its
+    /// store: a second copy of the same file would overwrite a mapped assembly.
+    /// </summary>
+    internal sealed class ShadowCopyStore(string shadowRoot)
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, string> _copiesByIdentity = new(StringComparer.OrdinalIgnoreCase);
+
+        public string Copy(string fullPath)
+        {
+            var identity = BuildFileIdentity(fullPath);
+            lock (_gate)
+            {
+                if (_copiesByIdentity.TryGetValue(identity, out var existing))
+                {
+                    return existing;
+                }
+
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16];
+                var targetDirectory = Path.Combine(shadowRoot, hash);
+                Directory.CreateDirectory(targetDirectory);
+
+                var targetPath = Path.Combine(targetDirectory, Path.GetFileName(fullPath));
+                // The gate serializes writers within this process. Overwrite also repairs a
+                // partial copy left by an interrupted prior attempt for this identity.
+                File.Copy(fullPath, targetPath, overwrite: true);
+                _copiesByIdentity[identity] = targetPath;
+                return targetPath;
+            }
+        }
+    }
+
     internal sealed class ShadowCopyAnalyzerAssemblyLoader : IAnalyzerAssemblyLoader
     {
-        private readonly string _shadowRoot;
+        private readonly ShadowCopyStore _store;
+        private readonly IReadOnlyList<(string Path, AssemblyName Name)> _siblings;
         private readonly ILogger _logger;
         private readonly bool _isCollectible;
         private readonly object _loadGate = new();
         private readonly ConcurrentDictionary<string, string> _dependenciesByName = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, Assembly> _assembliesByIdentity = new(StringComparer.OrdinalIgnoreCase);
-        private readonly ConcurrentDictionary<string, string> _shadowCopiesByIdentity = new(StringComparer.OrdinalIgnoreCase);
 
         // Tracks every context this loader constructed. Collectible lease contexts are unloaded
         // at disposal; process-owned external contexts remain alive with their shared loader.
         private readonly ConcurrentBag<ShadowAnalyzerLoadContext> _contexts = [];
 
-        private ShadowCopyAnalyzerAssemblyLoader(string shadowRoot, ILogger logger, bool isCollectible)
+        private ShadowCopyAnalyzerAssemblyLoader(
+            ShadowCopyStore store,
+            IReadOnlyList<(string Path, AssemblyName Name)> siblings,
+            ILogger logger,
+            bool isCollectible)
         {
-            _shadowRoot = shadowRoot;
+            _store = store;
+            _siblings = siblings;
             _logger = logger;
             _isCollectible = isCollectible;
         }
 
         public static ShadowCopyAnalyzerAssemblyLoader Create(
-            string analyzerPath, string shadowRoot, ILogger logger, bool isCollectible)
+            string analyzerPath,
+            ShadowCopyStore store,
+            IReadOnlyList<(string Path, AssemblyName Name)> siblings,
+            ILogger logger,
+            bool isCollectible)
         {
-            var loader = new ShadowCopyAnalyzerAssemblyLoader(shadowRoot, logger, isCollectible);
+            var loader = new ShadowCopyAnalyzerAssemblyLoader(store, siblings, logger, isCollectible);
             loader.RegisterAnalyzerDirectory(analyzerPath);
             return loader;
         }
@@ -878,7 +1070,6 @@ internal static class AnalyzerReferenceIsolation
 
             _contexts.Clear();
             _assembliesByIdentity.Clear();
-            _shadowCopiesByIdentity.Clear();
             _dependenciesByName.Clear();
         }
 
@@ -914,7 +1105,7 @@ internal static class AnalyzerReferenceIsolation
 
                 var context = new ShadowAnalyzerLoadContext(this);
                 _contexts.Add(context);
-                loaded = context.LoadFromAssemblyPath(ShadowCopy(normalized));
+                loaded = context.LoadFromAssemblyPath(_store.Copy(normalized));
                 _assembliesByIdentity[identity] = loaded;
                 return loaded;
             }
@@ -953,35 +1144,6 @@ internal static class AnalyzerReferenceIsolation
             return true;
         }
 
-        private string ShadowCopy(string fullPath)
-        {
-            var identity = BuildFileIdentity(fullPath);
-            lock (_loadGate)
-            {
-                if (_shadowCopiesByIdentity.TryGetValue(identity, out var existing))
-                {
-                    return existing;
-                }
-
-                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16];
-                var targetDirectory = Path.Combine(_shadowRoot, hash);
-                Directory.CreateDirectory(targetDirectory);
-
-                var targetPath = Path.Combine(targetDirectory, Path.GetFileName(fullPath));
-                // The gate serializes writers within this process. Overwrite also repairs a
-                // partial copy left by an interrupted prior attempt for this identity.
-                File.Copy(fullPath, targetPath, overwrite: true);
-                _shadowCopiesByIdentity[identity] = targetPath;
-                return targetPath;
-            }
-        }
-
-        private static string BuildFileIdentity(string fullPath)
-        {
-            var info = new FileInfo(fullPath);
-            return $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-        }
-
         private static string? TryGetAssemblySimpleName(string fullPath)
         {
             try
@@ -994,6 +1156,22 @@ internal static class AnalyzerReferenceIsolation
             }
         }
 
+        /// <summary>The lowest sibling that satisfies the requested identity.</summary>
+        private bool TryResolveSibling(AssemblyName assemblyName, out string dependencyPath)
+        {
+            var requestedToken = assemblyName.GetPublicKeyToken() ?? [];
+            dependencyPath = _siblings
+                .Where(sibling =>
+                    string.Equals(sibling.Name.Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase) &&
+                    requestedToken.AsSpan().SequenceEqual(sibling.Name.GetPublicKeyToken() ?? []) &&
+                    (assemblyName.Version is null || sibling.Name.Version >= assemblyName.Version) &&
+                    File.Exists(sibling.Path))
+                .OrderBy(sibling => sibling.Name.Version)
+                .Select(sibling => sibling.Path)
+                .FirstOrDefault() ?? string.Empty;
+            return dependencyPath.Length > 0;
+        }
+
         private Assembly? Resolve(AssemblyLoadContext context, AssemblyName assemblyName)
         {
             foreach (var loaded in AssemblyLoadContext.Default.Assemblies)
@@ -1004,14 +1182,15 @@ internal static class AnalyzerReferenceIsolation
                 }
             }
 
-            if (!TryResolveDependency(assemblyName, out var dependencyPath))
+            if (!TryResolveDependency(assemblyName, out var dependencyPath) &&
+                !TryResolveSibling(assemblyName, out dependencyPath))
             {
                 return null;
             }
 
             try
             {
-                return context.LoadFromAssemblyPath(ShadowCopy(dependencyPath));
+                return context.LoadFromAssemblyPath(_store.Copy(dependencyPath));
             }
             catch (IOException ex)
             {
