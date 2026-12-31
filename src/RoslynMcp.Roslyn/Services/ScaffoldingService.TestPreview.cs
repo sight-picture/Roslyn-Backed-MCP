@@ -19,8 +19,11 @@ public sealed partial class ScaffoldingService
         ITestNameSuggestionProvider? testNameSuggestionProvider = null)
     {
         var project = ResolveProject(workspaceId, request.TestProjectName);
-        ValidateIsTestProject(project);
-        var framework = ResolveTestFramework(request.TestFramework, project.FilePath);
+        // One snapshot per call, shared by validation, framework detection and the scaffolder.
+        var solution = _workspace.GetCurrentSolution(workspaceId);
+        var evaluatedPackageNames = ReadEvaluatedPackageNames(solution, project.FilePath, ct);
+        ValidateIsTestProject(project, _workspace.GetStatus(workspaceId).Projects, evaluatedPackageNames);
+        var framework = ResolveTestFramework(request.TestFramework, project.FilePath, evaluatedPackageNames);
 
         var scaffolder = new SingleTestScaffolder(
             _workspace,
@@ -28,7 +31,7 @@ public sealed partial class ScaffoldingService
             _validatePath,
             _exceptionReporter);
         return await scaffolder
-            .PreviewAsync(project, framework, workspaceId, request, ct, testNameSuggestionProvider)
+            .PreviewAsync(project, solution, framework, workspaceId, request, ct, testNameSuggestionProvider)
             .ConfigureAwait(false);
     }
 }

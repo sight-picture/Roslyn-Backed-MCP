@@ -141,8 +141,7 @@ public sealed class TypeMoveService : ITypeMoveService
         newFileRoot = TriviaNormalizationHelper.NormalizeUsingToMemberSeparator(newFileRoot);
 
         // Remove the type from the source file
-        var updatedSourceRoot = sourceRoot.RemoveNode(typeDecl, SyntaxRemoveOptions.KeepLeadingTrivia)
-            ?? throw InvalidOperationErrors.Internal("Removing a type unexpectedly removed its compilation unit.");
+        var updatedSourceRoot = MovedDeclarationFileWriter.RemoveDeclaration(sourceRoot, typeDecl);
 
         // Apply changes to solution
         var newSolution = sourceDocument.Project.Solution.WithDocumentSyntaxRoot(sourceDocument.Id, updatedSourceRoot);

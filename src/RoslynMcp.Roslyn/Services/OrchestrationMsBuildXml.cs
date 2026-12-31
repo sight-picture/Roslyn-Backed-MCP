@@ -202,7 +202,7 @@ internal static class OrchestrationMsBuildXml
         return utf8.GetString(stream.ToArray());
     }
 
-    private static void RemoveNodeAndAdjacentWhitespace(XNode node)
+    internal static void RemoveNodeAndAdjacentWhitespace(XNode node)
     {
         if (node.PreviousNode is XText leading && string.IsNullOrWhiteSpace(leading.Value))
         {

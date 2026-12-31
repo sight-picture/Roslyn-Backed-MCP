@@ -114,7 +114,7 @@ public sealed class DeadCodeService : IDeadCodeService
         {
             if (fieldDeclaration.Declaration.Variables.Count == 1)
             {
-                return root.RemoveNode(fieldDeclaration, SyntaxRemoveOptions.KeepExteriorTrivia);
+                return RemoveWithDocumentation(root, fieldDeclaration);
             }
 
             var updatedField = fieldDeclaration.RemoveNode(variableDeclarator, SyntaxRemoveOptions.KeepExteriorTrivia);
@@ -122,6 +122,21 @@ public sealed class DeadCodeService : IDeadCodeService
         }
 
         var member = targetNode.FirstAncestorOrSelf<MemberDeclarationSyntax>();
-        return member is null ? null : root.RemoveNode(member, SyntaxRemoveOptions.KeepExteriorTrivia);
+        return member is null ? null : RemoveWithDocumentation(root, member);
+    }
+
+    /// <summary>
+    /// Removes a member with its documentation, which would otherwise document whatever follows it.
+    /// Its other exterior trivia stays: a deletion has no destination to take a comment to.
+    /// </summary>
+    private static SyntaxNode? RemoveWithDocumentation(SyntaxNode root, MemberDeclarationSyntax member)
+    {
+        var documentation = member.GetLeadingTrivia()
+            .Where(TriviaNormalizationHelper.IsDocumentationComment).ToHashSet();
+        var target = new SyntaxAnnotation();
+        var marked = root.ReplaceNode(member, member
+            .ReplaceTrivia(TriviaNormalizationHelper.WithCommentLines(member, documentation), static (_, _) => default)
+            .WithAdditionalAnnotations(target));
+        return marked.RemoveNode(marked.GetAnnotatedNodes(target).Single(), SyntaxRemoveOptions.KeepExteriorTrivia);
     }
 }

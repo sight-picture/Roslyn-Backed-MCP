@@ -247,7 +247,7 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/BatchTestScaffolder.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.BatchTestScaffolder.CreateBatchScaffoldContext(System.String,RoslynMcp.Core.Models.ScaffoldTestBatchDto)",
+    "Member": "M:RoslynMcp.Roslyn.Services.BatchTestScaffolder.CreateBatchScaffoldContext(System.String,RoslynMcp.Core.Models.ScaffoldTestBatchDto,System.Threading.CancellationToken)",
     "Fingerprint": "3C0D6F2451264AFCD7AD66E3D7536F45951B28C3A91E250D8E2FA7E8E9FEFD55",
     "Count": 1
   },
@@ -1135,13 +1135,13 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/ScaffoldingService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ScaffoldingService.ResolveTestFramework(System.String,System.String)",
+    "Member": "M:RoslynMcp.Roslyn.Services.ScaffoldingService.ResolveTestFramework(System.String,System.String,System.Lazy{System.Collections.Generic.IReadOnlySet{System.String}})",
     "Fingerprint": "5996D8006DFF0E6CE776337F11DD2AABE174CBFD8358B07351C118D14468760D",
     "Count": 1
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/ScaffoldingService.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.ScaffoldingService.ValidateIsTestProject(RoslynMcp.Core.Models.ProjectStatusDto)",
+    "Member": "M:RoslynMcp.Roslyn.Services.ScaffoldingService.ValidateIsTestProject(RoslynMcp.Core.Models.ProjectStatusDto,System.Collections.Generic.IReadOnlyList{RoslynMcp.Core.Models.ProjectStatusDto},System.Lazy{System.Collections.Generic.IReadOnlySet{System.String}})",
     "Fingerprint": "55C7E881DEDE27897DDEE111FFF31D76ACBAB81DA85EC6B68C548C602E5117D6",
     "Count": 1
   },
@@ -1177,7 +1177,7 @@
   },
   {
     "Path": "src/RoslynMcp.Roslyn/Services/SingleTestScaffolder.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.SingleTestScaffolder.PreviewAsync(RoslynMcp.Core.Models.ProjectStatusDto,System.String,System.String,RoslynMcp.Core.Models.ScaffoldTestDto,System.Threading.CancellationToken,RoslynMcp.Core.Services.ITestNameSuggestionProvider)",
+    "Member": "M:RoslynMcp.Roslyn.Services.SingleTestScaffolder.PreviewAsync(RoslynMcp.Core.Models.ProjectStatusDto,Microsoft.CodeAnalysis.Solution,System.String,System.String,RoslynMcp.Core.Models.ScaffoldTestDto,System.Threading.CancellationToken,RoslynMcp.Core.Services.ITestNameSuggestionProvider)",
     "Fingerprint": "3C0D6F2451264AFCD7AD66E3D7536F45951B28C3A91E250D8E2FA7E8E9FEFD55",
     "Count": 1
   },

@@ -25,7 +25,7 @@ public static class DeadCodeTools
     [McpServerTool(Name = "remove_dead_code_preview", ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false),
      McpToolMetadata("dead-code", "stable", true, false,
         "Preview removing unused symbols by handle."),
-     Description("Preview removing unused symbols by handle; keeps exterior trivia. removeEmptyFiles spares files with a type, member, global using, assembly/module attribute or #if-disabled text (UX-005).")]
+     Description("Preview removing unused symbols by handle, with their doc comments. removeEmptyFiles spares files with a type, member, global using, assembly/module attribute or #if-disabled text (UX-005).")]
     public static Task<string> PreviewRemoveDeadCode(
         IWorkspaceExecutionGate gate,
         IDeadCodeService deadCodeService,
