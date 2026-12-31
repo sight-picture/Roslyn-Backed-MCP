@@ -269,6 +269,8 @@
 | `interface-extraction-duplicated-namespace-accessibility-helpers` | Medium | — | **Share DeriveTargetNamespace and GetAccessibilityToken** — copy-duplicated in CrossProjectRefactoringService.cs:386-392 and InterfaceExtractionService, as is the interface-file assembly flow (AddDocument, nullable apply, base list). [type: refactor] [source: PR 2006 Close four remediated Highs and file follow-up r] | M | items/interface-extraction-duplicated-namespace-accessibility-helpers.md |
 | `rename-preview-comparison-cost` | Medium | — | **Speed up the rename behaviour comparison** — rename_preview of a high-fan-out symbol takes about ten times longer warm than before. [type: perf] [source: remediation 2026-12-30] | M | items/rename-preview-comparison-cost.md |
 | `out-of-memory-reported-as-retryable-internal-error` | Medium | — | **Name out-of-memory failures** — they surface as a generic InternalError that advises retrying. [type: bug] [source: remediation 2026-12-30] | M | items/out-of-memory-reported-as-retryable-internal-error.md |
+| `position-lookup-by-line-and-symbol-name` | Medium | — | **Resolve a position from file, line and symbol name** — accept a lookup with no column when the name is unambiguous on the line. [type: feature] [source: retro-20261231] | M | items/position-lookup-by-line-and-symbol-name.md |
+| `relative-filepath-resolved-against-server-cwd` | Medium | — | **Resolve relative file paths against the solution folder** — they resolve against the server working directory and fail as not in the workspace. [type: bug] [source: retro-20261231] | M | items/relative-filepath-resolved-against-server-cwd.md |
 
 ## Low
 
@@ -573,6 +575,7 @@
 | `extract-method-valid-by-reference-selections-throw` | Low | — | **Accept by-reference-expressible selections** — extract_method still throws for a conditional ref write or two written ref/out parameters. [type: bug] [source: PR 2420] | S | items/extract-method-valid-by-reference-selections-throw.md |
 | `split-service-default-struct-facade-throws` | Low | — | **`default` of a split struct throws** — forwarded methods hit a partition that was never created. [type: bug] [source: 2026-12-29 remediation plan review] | S | items/split-service-default-struct-facade-throws.md |
 | `roslyn-5-13-upgrade-unignore` | Low | — | **BLOCKED: Features 5.13.0 not on nuget.org** — take Roslyn 5.13.0 and clear the Dependabot ignores. [type: chore] [source: operator 2026-12-30, PR 2491] | S | items/roslyn-5-13-upgrade-unignore.md |
+| `go-to-definition-metadata-symbol-reported-not-found` | Low | — | **Say when a definition lives in metadata** — go_to_definition reports a valid referenced-assembly symbol as not found. Weaker evidence: 1 session. [type: bug] [source: retro-20261231] | M | items/go-to-definition-metadata-symbol-reported-not-found.md |
 
 ## Defer
 

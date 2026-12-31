@@ -125,7 +125,7 @@ Frontmatter (YAML):
 |---|---|
 | `generated_at` | ISO-8601 UTC |
 | `window` | `"last N days (<start> → <end>)"` |
-| `host_repo`, `host_repo_path` | slug and absolute path of this repo |
+| `host_repo` | slug of this repo (no path; see [Privacy](#privacy-required)) |
 | `sources_scanned` | harnesses with a status other than `absent` |
 | `source_status` | `{harness: status}` from `summary.json` |
 | `sources_degraded`, `sources_degraded_reason` | bool; reason string or null |
