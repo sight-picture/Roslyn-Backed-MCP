@@ -44,7 +44,7 @@ This directory is the canonical AI-facing documentation tree. Use this file to f
 | `procedures/deep-review-command-reference.md` | Shell commands for import, rollup, compare, and batch review workflows |
 | `prompts/profile-large-solution.md` | Runbook for collecting 50+ project Roslyn MCP profiling evidence |
 | `prompts/stress-test-external-repo.md` | Performance and correctness stress-test protocol for large external solutions |
-| `prompts/roslyn-mcp-multisession-retro.md` | Cross-repo retrospective prompt that scans Claude Code and Codex session transcripts for Roslyn MCP issues, missing-tool gaps, and recommendations |
+| `prompts/roslyn-mcp-multisession-retro.md` | Cross-repo retrospective prompt that extracts Claude Code, Codex, Antigravity, Cursor and Grok session transcripts (`eng/extract-roslyn-mcp-calls.py`) for Roslyn MCP issues, missing-tool gaps, and recommendations |
 | `prompts/backlog-sweep-addenda.md` | Repo-specific backlog-sweep addenda read by global scripts and gated by `eng/verify-ai-docs.ps1`; historical filename retained (the `/backlog-remediate` engine was retired 2026-10-19) |
 
 ## Reports And Archive
