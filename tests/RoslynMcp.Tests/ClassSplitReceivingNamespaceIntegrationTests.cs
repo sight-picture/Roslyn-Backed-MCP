@@ -305,6 +305,47 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
     }
 
     [TestMethod]
+    [DataRow("whole-file-guard", false)]
+    [DataRow("type-guard", false)]
+    [DataRow("member-guard", false)]
+    [DataRow("disabled-block-before-member", true)]
+    [DataRow("guarded-type-attribute", true)]
+    [DataRow("guarded-member-attribute", true)]
+    [DataRow("guarded-base-list-before-constraints", true)]
+    public async Task Split_KeepsConditionalGuardsOnTheNewPart(string shape, bool movedWithoutSymbol)
+    {
+        const string Head = "public class Worker\n{\n    public int Stay() => 3;\n";
+        const string Move = "    public int Move() => 7;\n";
+        var source = "namespace Plain\n{\n" + shape switch
+        {
+            "type-guard" => "#if FEATURE\n" + SplitType + "#endif\n",
+            "member-guard" => Head + "#if FEATURE\n" + Move + "#endif\n}\n",
+            "disabled-block-before-member" => Head + "#if !FEATURE\n    public int Other() => 1;\n#endif\n" + Move + "}\n",
+            "guarded-type-attribute" => "#if FEATURE\n[System.Serializable]\n#endif\n" + SplitType,
+            "guarded-member-attribute" => Head + "#if FEATURE\n    [System.Obsolete]\n#endif\n" + Move + "}\n",
+            "guarded-base-list-before-constraints" => "public interface IMarker { }\npublic class Worker<T>\n#if FEATURE\n    : IMarker\n#endif\n" +
+                "    where T : class\n{\n    public int Stay() => 3;\n" + Move + "}\n",
+            _ => SplitType,
+        } + "}\n";
+        if (shape == "whole-file-guard")
+            source = "#if FEATURE\n" + source + "#endif\n";
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", null));
+        var (json, newPath) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), json);
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        var generated = await File.ReadAllTextAsync(newPath);
+        var name = shape == "guarded-base-list-before-constraints" ? "Plain.Worker`1" : "Plain.Worker";
+        foreach (var (solution, moved) in new[] { (reloaded, true), (WithoutSymbol(reloaded, "Contracts", "FEATURE"), movedWithoutSymbol) })
+        {
+            await AssertCompilesAsync(solution);
+            var compilation = await solution.Projects.Single(p => p.Name == "Contracts").GetCompilationAsync();
+            Assert.AreEqual(moved, compilation!.GetTypeByMetadataName(name)?.GetMembers("Move").Length == 1, generated);
+        }
+    }
+
+    [TestMethod]
     [DataRow("file-level", "extern alias Lib;\n", "", "")]
     [DataRow("namespace-scoped", "", "    extern alias Lib;\n", "")]
     [DataRow("guarded-before-using", "", "#if FEATURE\n    extern alias Lib;\n#endif\n    using System;\n", "")]
