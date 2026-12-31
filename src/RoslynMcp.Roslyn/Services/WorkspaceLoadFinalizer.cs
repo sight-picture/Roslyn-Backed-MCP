@@ -92,6 +92,17 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
             ?.CreateDelegate<Action<Workspace, ProjectId, ProjectReference>>();
 
     /// <summary>
+    /// The protected <see cref="Workspace"/> mutators that change a project reference in memory,
+    /// without writing the project file. Throws when the loaded Roslyn assembly lacks them.
+    /// </summary>
+    internal static (Action<Workspace, ProjectId, ProjectReference> Remove,
+        Action<Workspace, ProjectId, ProjectReference> Add) GetInMemoryProjectReferenceMutators() =>
+        s_removeProjectReferenceInMemory is { } remove && s_addProjectReferenceInMemory is { } add
+            ? (remove, add)
+            : throw InvalidOperationErrors.Internal(
+                "Workspace.OnProjectReferenceRemoved/Added(ProjectId, ProjectReference) is unavailable on the loaded Microsoft.CodeAnalysis.Workspaces assembly.");
+
+    /// <summary>
     /// MSBuildWorkspace builds project references without <c>EmbedInteropTypes</c>. Restores the
     /// evaluated value in memory; <see cref="Workspace.TryApplyChanges(Solution)"/> would rewrite project files.
     /// </summary>
@@ -100,12 +111,7 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
         ILogger logger,
         MsBuildMetadataHelper.SharedEvaluation evaluation)
     {
-        if (s_removeProjectReferenceInMemory is null || s_addProjectReferenceInMemory is null)
-        {
-            throw InvalidOperationErrors.Internal(
-                "Workspace.OnProjectReferenceRemoved/Added(ProjectId, ProjectReference) is unavailable on the loaded Microsoft.CodeAnalysis.Workspaces assembly.");
-        }
-
+        var (removeReference, addReference) = GetInMemoryProjectReferenceMutators();
         var solution = workspace.CurrentSolution;
         foreach (var project in solution.Projects)
         {
@@ -123,9 +129,9 @@ internal class WorkspaceLoadFinalizer(RestoreStalenessDetector restoreStalenessD
 
             // Re-add every reference so the corrected ones keep their position.
             foreach (var reference in references)
-                s_removeProjectReferenceInMemory(workspace, project.Id, reference);
+                removeReference(workspace, project.Id, reference);
             foreach (var reference in corrected)
-                s_addProjectReferenceInMemory(workspace, project.Id, reference);
+                addReference(workspace, project.Id, reference);
         }
     }
 
