@@ -269,6 +269,7 @@
 | `interface-extraction-duplicated-namespace-accessibility-helpers` | Medium | — | **Share DeriveTargetNamespace and GetAccessibilityToken** — copy-duplicated in CrossProjectRefactoringService.cs:386-392 and InterfaceExtractionService, as is the interface-file assembly flow (AddDocument, nullable apply, base list). [type: refactor] [source: PR 2006 Close four remediated Highs and file follow-up r] | M | items/interface-extraction-duplicated-namespace-accessibility-helpers.md |
 | `rename-preview-comparison-cost` | Medium | — | **Speed up the rename behaviour comparison** — rename_preview of a high-fan-out symbol takes about ten times longer warm than before. [type: perf] [source: remediation 2026-12-30] | M | items/rename-preview-comparison-cost.md |
 | `out-of-memory-reported-as-retryable-internal-error` | Medium | — | **Name out-of-memory failures** — they surface as a generic InternalError that advises retrying. [type: bug] [source: remediation 2026-12-30] | M | items/out-of-memory-reported-as-retryable-internal-error.md |
+| `find-references-symbolhandle-not-found` | Medium | — | **Resolve symbolHandle returned by symbol_search in find_references** — fix KeyNotFoundException when find_references receives a valid symbolHandle from the same workspace [type: bug] [source: tradewise-remediate-20261231] | S | items/find-references-symbolhandle-not-found.md |
 
 ## Low
 
