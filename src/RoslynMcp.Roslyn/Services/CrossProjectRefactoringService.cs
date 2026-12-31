@@ -213,7 +213,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var (updatedSolution, afterRepin) = await BuildExtractInterfaceSolutionAsync(workspaceId, solution, filePath, typeName,
-            interfaceName, targetProjectName, "extract_interface_cross_project_preview", ct).ConfigureAwait(false);
+            interfaceName, targetProjectName, "extract_interface_cross_project_preview", static (_, _) => { }, ct).ConfigureAwait(false);
         var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
         updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, afterRepin, updatedSolution,
             InterfaceLinkedDocumentReconciler.ResolveGeneratedInterfaceProjectId(solution, updatedSolution, resolvedInterfaceName),
@@ -225,13 +225,18 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         return new RefactoringPreviewDto(token, description, changes, null);
     }
 
+    /// <param name="refuseSourceType">
+    /// Called with the source type and the interface's type parameters, which only the projection decides, before the
+    /// name is checked against existing types: a caller's own refusal for that shape wins over the generic conflict.
+    /// </param>
     /// <returns>
     /// The solution, and the same solution just after the re-pin (before the base list): documents that differ between the two
     /// are the ones this route edited in one copy only, the ones a linked-copy reconciliation has to propagate.
     /// </returns>
     internal async Task<(Solution Solution, Solution AfterRepin)> BuildExtractInterfaceSolutionAsync(
         string workspaceId, Solution solution, string filePath, string typeName,
-        string? interfaceName, string? targetProjectName, string toolName, CancellationToken ct)
+        string? interfaceName, string? targetProjectName, string toolName,
+        Action<INamedTypeSymbol, InterfaceTypeParameters> refuseSourceType, CancellationToken ct)
     {
         var sourceDocument = SymbolResolver.FindDocument(solution, filePath)
             ?? throw new PublicInvalidOperationException(
@@ -272,6 +277,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (interfaceRoot, referencedTypes, typeParameters) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, semanticModel, ct);
+        refuseSourceType(typeSymbol, typeParameters);
         // Only the projected contract decides the arity, and a name is taken per arity.
         await DetectExistingTypeConflictAsync(
             workspaceId, _compilationCache, solution, namespaceName, typeParameters.MetadataName(resolvedInterfaceName), ct).ConfigureAwait(false);

@@ -10,7 +10,9 @@ namespace RoslynMcp.Roslyn.Services;
 /// Verifies bindings that a parameter-list edit can change without any compiler diagnostic: a
 /// reference spelled like a removed or added parameter, the <c>Deconstruct</c> method that a
 /// deconstruction or positional pattern selects (a record's synthesized one included), and the
-/// <c>Length</c>/<c>Count</c> property behind an index or list pattern. A node the edit removed has
+/// <c>Length</c>/<c>Count</c> property behind an index or list pattern. A positional pattern that reads
+/// through <c>ITuple</c> counts too, because an edit can switch it to a record's synthesized
+/// <c>Deconstruct</c>, which <see cref="ChangeSignatureImplicitUses"/> cannot mark. A node the edit removed has
 /// nothing left to verify. A late-bound read of a removed positional property cannot be verified, so it is refused.
 /// </summary>
 internal sealed class ChangeSignatureRetainedBindings
@@ -166,6 +168,7 @@ internal sealed class ChangeSignatureRetainedBindings
         var uses = pattern?.DescendantsAndSelf().Select(part => part switch
         {
             IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol method } => DeconstructIdentity(method, methodIdentity),
+            IRecursivePatternOperation { DeconstructSymbol: ITypeSymbol } => "ituple",
             IListPatternOperation list => SymbolIdentity(list.LengthSymbol, methodIdentity),
             _ => null,
         }).ToArray();

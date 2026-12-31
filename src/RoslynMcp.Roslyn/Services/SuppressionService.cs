@@ -16,6 +16,7 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
     private readonly IEditService _editService;
     private readonly IWorkspaceManager? _workspace;
     private readonly ICompileCheckService? _compileCheck;
+    private readonly IDiagnosticService? _diagnostics;
     private readonly ILogger<SuppressionService> _logger;
     private const string ConfirmationServiceUnavailableReason = "confirmation-service-unavailable";
     private const string WorkspaceNotLoadedReason = "workspace-not-loaded";
@@ -24,24 +25,24 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
     private const string LineEndingReadPhase = "line-ending-read";
 
     /// <summary>
-    /// Constructs a <see cref="SuppressionService"/>. The <paramref name="workspace"/> and
-    /// <paramref name="compileCheck"/> dependencies are optional: when either is <c>null</c>
-    /// the structural pragma-scope operations (<c>AddPragmaWarningDisableAsync</c>,
-    /// <c>WidenPragmaScopeAsync</c>, and the directive-scan portion of
-    /// <c>VerifyPragmaSuppressesAsync</c>) continue to work, but the fire-site confirmation
-    /// inside <c>VerifyPragmaSuppressesAsync</c> — which replays the live compilation to
-    /// confirm the target diagnostic is actually reported at the target line — degrades to
-    /// <c>null</c> in the <see cref="PragmaVerifyResultDto.DiagnosticFiresAtLine"/> field
-    /// with a stable reason in <see cref="PragmaVerifyResultDto.DiagnosticFiresAtLineUnavailableReason"/>.
-    /// Production DI supplies all four dependencies; stub-driven unit tests that exercise
-    /// only the editorconfig and edit-service wiring can omit the workspace pair.
+    /// Structural-only construction: the pragma-scope operations and the directive scan of
+    /// <c>VerifyPragmaSuppressesAsync</c> work, and fire-site confirmation reports <c>null</c> in
+    /// <see cref="PragmaVerifyResultDto.DiagnosticFiresAtLine"/> with a stable reason in
+    /// <see cref="PragmaVerifyResultDto.DiagnosticFiresAtLineUnavailableReason"/>.
     /// </summary>
+    public SuppressionService(IEditorConfigService editorConfig, IEditService editService)
+        : this(editorConfig, editService, null, null, null, NullLogger<SuppressionService>.Instance)
+    {
+    }
+
+    /// <summary>Construction with fire-site confirmation, which needs all three workspace services.</summary>
     public SuppressionService(
         IEditorConfigService editorConfig,
         IEditService editService,
-        IWorkspaceManager? workspace = null,
-        ICompileCheckService? compileCheck = null)
-        : this(editorConfig, editService, workspace, compileCheck, NullLogger<SuppressionService>.Instance)
+        IWorkspaceManager workspace,
+        ICompileCheckService compileCheck,
+        IDiagnosticService diagnostics)
+        : this(editorConfig, editService, workspace, compileCheck, diagnostics, NullLogger<SuppressionService>.Instance)
     {
     }
 
@@ -50,12 +51,14 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
         IEditService editService,
         IWorkspaceManager? workspace,
         ICompileCheckService? compileCheck,
+        IDiagnosticService? diagnostics,
         ILogger<SuppressionService> logger)
     {
         _editorConfig = editorConfig;
         _editService = editService;
         _workspace = workspace;
         _compileCheck = compileCheck;
+        _diagnostics = diagnostics;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -782,7 +785,7 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
     private async Task<DiagnosticFireConfirmation> TryConfirmDiagnosticFiresAsync(
         string workspaceId, string filePath, int line, string diagnosticId, CancellationToken ct)
     {
-        if (_workspace is null || _compileCheck is null)
+        if (_workspace is null || _compileCheck is null || _diagnostics is null)
         {
             return new DiagnosticFireConfirmation(null, ConfirmationServiceUnavailableReason);
         }
@@ -798,18 +801,30 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
         {
             var options = new CompileCheckOptions(FileFilter: filePath, SeverityFilter: null, Limit: int.MaxValue);
             var result = await _compileCheck.CheckAsync(workspaceId, options, ct).ConfigureAwait(false);
-            foreach (var diag in result.Diagnostics)
-            {
-                if (!string.Equals(diag.Id, diagnosticId, StringComparison.OrdinalIgnoreCase)) continue;
-                if (diag.Location?.StartLine == line) return new DiagnosticFireConfirmation(true, null);
-                // Allow multi-line spans — treat "line in range" as a hit.
-                if (diag.Location?.StartLine is int s && diag.Location?.EndLine is int e && line >= s && line <= e)
-                {
-                    return new DiagnosticFireConfirmation(true, null);
-                }
-            }
+            if (result.Diagnostics.Any(diagnostic => ReportsAt(diagnostic, diagnosticId, line)))
+                return new DiagnosticFireConfirmation(true, null);
             // No match means "does not fire" only when the owning project actually compiled.
-            return CompilationVerification.IsFullyEvaluated(result)
+            if (!CompilationVerification.IsFullyEvaluated(result))
+                return new DiagnosticFireConfirmation(null, ConfirmationFailedReason);
+            if (IsCompilerId(diagnosticId))
+                return new DiagnosticFireConfirmation(false, null);
+
+            // The compile check runs no analyzers, so any other id is asked of the owning projects' analyzers.
+            var solution = _workspace.GetCurrentSolution(workspaceId);
+            var owners = solution.GetDocumentIdsWithFilePath(Path.GetFullPath(filePath))
+                .Select(id => solution.GetProject(id.ProjectId)!)
+                .ToArray();
+            foreach (var owner in owners)
+            {
+                var analyzed = await _diagnostics
+                    .GetDiagnosticsAsync(workspaceId, owner.Name, filePath, null, diagnosticId, ct)
+                    .ConfigureAwait(false);
+                if (analyzed.AnalyzerDiagnostics.Any(diagnostic => ReportsAt(diagnostic, diagnosticId, line)))
+                    return new DiagnosticFireConfirmation(true, null);
+            }
+
+            // Silence proves nothing unless a loaded analyzer could have reported the id.
+            return result.Readiness != "analyzer-limited" && owners.Any(owner => SupportsId(owner, diagnosticId))
                 ? new DiagnosticFireConfirmation(false, null)
                 : new DiagnosticFireConfirmation(null, ConfirmationFailedReason);
         }
@@ -824,6 +839,22 @@ public sealed class SuppressionService : ISuppressionService, IPinnedSuppression
             return new DiagnosticFireConfirmation(null, ConfirmationFailedReason);
         }
     }
+
+    private static bool ReportsAt(DiagnosticDto diagnostic, string diagnosticId, int line) =>
+        string.Equals(diagnostic.Id, diagnosticId, StringComparison.OrdinalIgnoreCase) &&
+        // A multi-line span counts as a hit on every line it covers.
+        (diagnostic.Location?.StartLine == line ||
+         diagnostic.Location is { StartLine: var start, EndLine: var end } && line >= start && line <= end);
+
+    private static bool IsCompilerId(string diagnosticId) =>
+        diagnosticId.Length > 2 && diagnosticId.StartsWith("CS", StringComparison.OrdinalIgnoreCase) &&
+        diagnosticId.AsSpan(2).IndexOfAnyExceptInRange('0', '9') < 0;
+
+    private static bool SupportsId(Project project, string diagnosticId) =>
+        project.AnalyzerReferences
+            .SelectMany(reference => reference.GetAnalyzers(project.Language))
+            .SelectMany(analyzer => analyzer.SupportedDiagnostics)
+            .Any(descriptor => string.Equals(descriptor.Id, diagnosticId, StringComparison.OrdinalIgnoreCase));
 
     private readonly record struct DiagnosticFireConfirmation(bool? FiresAtLine, string? UnavailableReason);
 

@@ -825,7 +825,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         await workspace.LoadAsync(CancellationToken.None);
 
         // Attempting to extract IAnimalService again must produce a structured rejection.
-        var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
                 workspace.WorkspaceId,
                 sourceFilePath,
@@ -835,10 +835,67 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
                 updateDiRegistrations: false,
                 CancellationToken.None));
 
-        StringAssert.Contains(ex.Message, "already implements interface 'IAnimalService'",
+        StringAssert.Contains(ex.Message, "already implements an interface with the requested name and arity (project 'Contracts')",
             $"extract_and_wire_interface_preview must report the duplicate interface. Actual message: {ex.Message}");
+        // "AnimalService" is also the tail of "IAnimalService", so this covers the type and interface names.
+        Assert.IsFalse(ex.Message.Contains("AnimalService", StringComparison.Ordinal),
+            $"the refusal must not echo caller input. Actual message: {ex.Message}");
         StringAssert.Contains(ex.Message, "extract_interface_cross_project_preview",
             $"rejection message must point at extract_interface_cross_project_preview. Actual message: {ex.Message}");
+    }
+
+    [TestMethod]
+    public async Task Extract_And_Wire_Interface_Preview_Allows_A_Same_Named_Interface_Of_Another_Arity()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        File.WriteAllText(workspace.GetPath("Contracts", "IAnimalServiceOfT.cs"),
+            "namespace Contracts;\n\npublic interface IAnimalService<T> { }\n");
+        InjectProjectReference(workspace.GetPath("SampleLib", "SampleLib.csproj"), "..\\Contracts\\Contracts.csproj");
+        var sourceFilePath = workspace.GetPath("SampleLib", "AnimalService.cs");
+        File.WriteAllText(sourceFilePath,
+            "using Contracts;\n\nnamespace SampleLib;\n\npublic class AnimalService : IAnimalService<int>\n{\n    public int Count() => 0;\n}\n");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
+            workspace.WorkspaceId, sourceFilePath, "AnimalService", "IAnimalService", "Contracts",
+            updateDiRegistrations: false, CancellationToken.None);
+
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), preview.Description);
+    }
+
+    [TestMethod]
+    [DataRow(true, "<PackageReference Include=\"Legacy.Package\" VersionOverride=\"1.2.0\" />", "VersionOverride")]
+    [DataRow(true, "<PackageReference Include=\"Legacy.Package\"><VersionOverride>1.2.0</VersionOverride></PackageReference>", "VersionOverride")]
+    [DataRow(false, "<PackageReference Include=\"Legacy.Package\" VersionOverride=\"1.2.0\"><Version>1.0.0</Version></PackageReference>", "Version")]
+    public async Task Migrate_Package_Preview_Leaves_NewVersion_As_The_Only_Version_On_The_Replacement(
+        bool central, string reference, string expectedName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var projectXml = XDocument.Load(projectPath);
+        if (!central)
+        {
+            projectXml.Root!.Add(new XElement("PropertyGroup", new XElement("ManagePackageVersionsCentrally", "false")));
+        }
+
+        projectXml.Root!.Add(new XElement("ItemGroup", XElement.Parse(reference)));
+        projectXml.Save(projectPath);
+        InjectCentralPackageVersion(workspace.GetPath("Directory.Packages.props"), "Legacy.Package", "1.0.0");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await PackageMigrationOrchestrator.PreviewMigratePackageAsync(
+            workspace.WorkspaceId, "Legacy.Package", "Modern.Package", "2.5.0", CancellationToken.None);
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var replacement = XDocument.Load(projectPath).Descendants("PackageReference")
+            .Single(element => (string?)element.Attribute("Include") == "Modern.Package");
+        var versions = replacement.Attributes().Select(a => (Name: a.Name.LocalName, a.Value))
+            .Concat(replacement.Elements().Select(e => (Name: e.Name.LocalName, e.Value)))
+            .Where(metadata => metadata.Name is "Version" or "VersionOverride")
+            .ToArray();
+        CollectionAssert.AreEqual(new[] { (expectedName, "2.5.0") }, versions, replacement.ToString());
     }
 
     private static void InjectPackageReference(string projectFilePath, string packageId)

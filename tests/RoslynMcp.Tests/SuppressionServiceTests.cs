@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
@@ -77,7 +78,7 @@ public sealed class SuppressionServiceTests
         var editor = new StubEditorConfig();
         var edits = new StubEditService();
         var loggerError = Assert.ThrowsExactly<ArgumentNullException>(() =>
-            new SuppressionService(editor, edits, null, null, null!));
+            new SuppressionService(editor, edits, null, null, null, null!));
         Assert.AreEqual("logger", loggerError.ParamName);
         var sut = new SuppressionService(editor, edits);
         var addError = await Assert.ThrowsExactlyAsync<ArgumentNullException>(() =>
@@ -496,6 +497,7 @@ public sealed class SuppressionServiceTests
             edits,
             workspace: null,
             compileCheck: null,
+            diagnostics: null,
             logger: logger);
 
         var result = await sut.AddPragmaWarningDisableAsync(
@@ -558,7 +560,8 @@ public sealed class SuppressionServiceTests
                 new StubEditorConfig(),
                 new StubEditService(),
                 new StubWorkspaceManager(false, workspace.CurrentSolution),
-                compileCheck);
+                compileCheck,
+                new StubDiagnosticService());
 
             var result = await sut.VerifyPragmaSuppressesAsync("missing", filePath, 6, "CS0219", CancellationToken.None)
                 .ConfigureAwait(false);
@@ -604,7 +607,8 @@ public sealed class SuppressionServiceTests
                 new StubEditorConfig(),
                 new StubEditService(),
                 new StubWorkspaceManager(true, workspace.CurrentSolution),
-                compileCheck);
+                compileCheck,
+                new StubDiagnosticService());
 
             var result = await sut.VerifyPragmaSuppressesAsync("ws", filePath, 6, "CS0219", CancellationToken.None)
                 .ConfigureAwait(false);
@@ -655,7 +659,8 @@ public sealed class SuppressionServiceTests
                 new StubEditorConfig(),
                 new StubEditService(),
                 new StubWorkspaceManager(true, workspace.CurrentSolution),
-                compileCheck);
+                compileCheck,
+                new StubDiagnosticService());
 
             var result = await sut.VerifyPragmaSuppressesAsync("ws", filePath, diagnosticLine, "CS0219", CancellationToken.None)
                 .ConfigureAwait(false);
@@ -735,7 +740,8 @@ public sealed class SuppressionServiceTests
                 new StubEditorConfig(),
                 new StubEditService(),
                 new StubWorkspaceManager(true, workspace.CurrentSolution),
-                compileCheck);
+                compileCheck,
+                new StubDiagnosticService());
 
             var result = await sut.VerifyPragmaSuppressesAsync("ws", filePath, 6, "CS0219", CancellationToken.None)
                 .ConfigureAwait(false);
@@ -875,7 +881,8 @@ public sealed class SuppressionServiceTests
         try
         {
             var sut = new SuppressionService(new StubEditorConfig(), new ApplyToDiskEditService(),
-                new StubWorkspaceManager(loaded, workspace.CurrentSolution));
+                new StubWorkspaceManager(loaded, workspace.CurrentSolution),
+                compileCheck: null, diagnostics: null, NullLogger<SuppressionService>.Instance);
             var result = await sut.VerifyPragmaSuppressesAsync("ws", path, 4, "CS0168", CancellationToken.None);
             Assert.IsTrue(result.Suppresses);
             Assert.AreEqual(2, result.DisableLine);
@@ -901,7 +908,8 @@ public sealed class SuppressionServiceTests
                     .AddDocument(DocumentId.CreateNewId(projectId), "Target.cs", Microsoft.CodeAnalysis.Text.SourceText.From(source), filePath: path);
             }
             var sut = new SuppressionService(new StubEditorConfig(), new ApplyToDiskEditService(),
-                new StubWorkspaceManager(true, solution));
+                new StubWorkspaceManager(true, solution),
+                compileCheck: null, diagnostics: null, NullLogger<SuppressionService>.Instance);
             await assertion(sut, path);
         }
         finally { File.Delete(path); }
@@ -1010,6 +1018,17 @@ public sealed class SuppressionServiceTests
 
         public Task<RefactoringPreviewDto> PreviewMultiFileTextEditsAsync(
             string workspaceId, IReadOnlyList<FileEditsDto> fileEdits, CancellationToken ct, bool skipSyntaxCheck = false) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class StubDiagnosticService : IDiagnosticService
+    {
+        public Task<DiagnosticsResultDto> GetDiagnosticsAsync(
+            string workspaceId, string? projectFilter, string? fileFilter, string? severityFilter, string? diagnosticIdFilter, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<DiagnosticDetailsDto?> GetDiagnosticDetailsAsync(
+            string workspaceId, string diagnosticId, string filePath, int line, int column, CancellationToken ct) =>
             throw new NotSupportedException();
     }
 

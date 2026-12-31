@@ -21,11 +21,13 @@ namespace RoslynMcp.Core.Models;
 /// </param>
 /// <param name="Reason">Human-readable diagnosis suitable for a terse tool response (why it does / does not cover).</param>
 /// <param name="DiagnosticFiresAtLine">
-/// <c>true</c> when the current in-memory compilation reports an actual diagnostic with the
-/// given id at <paramref name="Line"/>, confirming the fire site is real. <c>false</c> when
-/// the diagnostic does not fire there (either because it is already suppressed by the pair or
-/// because the caller gave a stale line). <c>null</c> when the workspace lookup was skipped
-/// or failed — in which case the caller has only the structural answer in <paramref name="Suppresses"/>.
+/// <c>true</c> when the current in-memory compilation or a loaded analyzer of an owning project
+/// reports a diagnostic with the given id at <paramref name="Line"/>, confirming the fire site is
+/// real. <c>false</c> when it does not fire there (already suppressed by the pair, a stale line, or
+/// an analyzer result at Hidden severity, which is not reported). <c>null</c> when the workspace
+/// lookup was skipped or failed, or when the id is not a compiler (<c>CS</c>) id and no analyzer
+/// loaded for an owning project can be shown to report it (none lists it, or analyzer build output
+/// is missing) — the caller then has only the structural answer in <paramref name="Suppresses"/>.
 /// </param>
 public sealed record PragmaVerifyResultDto(
     bool Suppresses,

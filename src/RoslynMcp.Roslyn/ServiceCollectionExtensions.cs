@@ -126,6 +126,7 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IEditService>(),
             sp.GetRequiredService<IWorkspaceManager>(),
             sp.GetRequiredService<ICompileCheckService>(),
+            sp.GetRequiredService<IDiagnosticService>(),
             sp.GetRequiredService<ILogger<SuppressionService>>()));
         services.AddSingleton<ISuppressionService>(sp => sp.GetRequiredService<SuppressionService>());
         services.AddSingleton<IPinnedSuppressionWriteService>(sp => sp.GetRequiredService<SuppressionService>());

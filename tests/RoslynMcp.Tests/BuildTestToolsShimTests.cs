@@ -80,7 +80,8 @@ public sealed class BuildTestToolsShimTests : SharedWorkspaceTestBase
             EditorConfigService,
             EditService,
             WorkspaceManager,
-            CompileCheckService);
+            CompileCheckService,
+            DiagnosticService);
 
         var programPath = FindDocumentPath("Program.cs");
         await using var services = new ServiceCollection()

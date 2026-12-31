@@ -39,11 +39,11 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
         IdentifierValidation.ThrowIfInvalidPublicIdentifier(resolvedInterfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var currentSolution = _workspace.GetCurrentSolution(workspaceId);
 
-        await DetectDuplicateInterfaceAsync(currentSolution, filePath, typeName, resolvedInterfaceName, ct).ConfigureAwait(false);
-
         var (modifiedSolution, afterRepin) = await _crossProjectRefactoringService.BuildExtractInterfaceSolutionAsync(
             workspaceId, currentSolution, filePath, typeName, resolvedInterfaceName, targetProjectName,
-            "extract_and_wire_interface_preview", ct).ConfigureAwait(false);
+            "extract_and_wire_interface_preview",
+            (type, typeParameters) => ThrowIfAlreadyImplemented(currentSolution, type, resolvedInterfaceName, typeParameters.Arity),
+            ct).ConfigureAwait(false);
         var generatedInterface = await ResolveGeneratedInterfaceAsync(currentSolution, modifiedSolution, resolvedInterfaceName, ct).ConfigureAwait(false);
         modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, afterRepin, modifiedSolution,
             generatedInterface.DocumentId.ProjectId,
@@ -119,65 +119,28 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
     }
 
     /// <summary>
-    /// Detects whether the target type already implements an interface with the same simple name
-    /// as <paramref name="resolvedInterfaceName"/> (across any project). When found, throws with
-    /// a structured message that directs the caller to use
-    /// <c>extract_interface_cross_project_preview</c> instead.
+    /// Refuses when the source type already implements an interface with the generated name and arity (across any
+    /// project), and directs the caller to <c>extract_interface_cross_project_preview</c> instead.
     /// </summary>
-    private static async Task DetectDuplicateInterfaceAsync(
-        Solution solution,
-        string filePath,
-        string typeName,
-        string resolvedInterfaceName,
-        CancellationToken ct)
+    private static void ThrowIfAlreadyImplemented(Solution solution, INamedTypeSymbol type, string interfaceName, int arity)
     {
-        var sourceDocument = SymbolResolver.FindDocument(solution, filePath);
-        if (sourceDocument is null)
+        var existingInterface = type.Interfaces.FirstOrDefault(iface =>
+            string.Equals(iface.Name, interfaceName, StringComparison.Ordinal) && iface.Arity == arity);
+        if (existingInterface is null)
         {
             return;
         }
 
-        var sourceRoot = await sourceDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax;
-        if (sourceRoot is null)
-        {
-            return;
-        }
+        var existingProject = solution.Projects.FirstOrDefault(project =>
+            project.Id == existingInterface.ContainingAssembly?.Locations
+                .Select(loc => solution.GetDocument(loc.SourceTree)?.Project.Id)
+                .FirstOrDefault(id => id is not null));
 
-        var typeDeclaration = sourceRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, typeName, StringComparison.Ordinal));
-        if (typeDeclaration is null)
-        {
-            return;
-        }
-
-        var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false);
-        if (semanticModel is null)
-        {
-            return;
-        }
-
-        var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration, ct) as INamedTypeSymbol;
-        if (typeSymbol is null)
-        {
-            return;
-        }
-
-        var existingInterface = typeSymbol.Interfaces.FirstOrDefault(iface =>
-            string.Equals(iface.Name, resolvedInterfaceName, StringComparison.Ordinal));
-
-        if (existingInterface is not null)
-        {
-            var existingProject = solution.Projects.FirstOrDefault(project =>
-                project.Id == existingInterface.ContainingAssembly?.Locations
-                    .Select(loc => solution.GetDocument(loc.SourceTree)?.Project.Id)
-                    .FirstOrDefault(id => id is not null));
-
-            var projectHint = existingProject is not null ? $" (project '{existingProject.Name}')" : string.Empty;
-            throw new InvalidOperationException(
-                $"Type '{typeName}' already implements interface '{resolvedInterfaceName}'{projectHint}. " +
-                $"extract_and_wire_interface_preview cannot create a duplicate. " +
-                $"If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
-        }
+        var projectHint = existingProject is not null ? $" (project '{existingProject.Name}')" : string.Empty;
+        throw new PublicInvalidOperationException(
+            $"The selected type already implements an interface with the requested name and arity{projectHint}. " +
+            "extract_and_wire_interface_preview cannot create a duplicate. " +
+            "If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
     }
 
     private static async Task<INamedTypeSymbol> ResolveImplementationSymbolAsync(

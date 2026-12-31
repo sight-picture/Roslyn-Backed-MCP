@@ -383,6 +383,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var declarations = new Dictionary<DocumentId, Dictionary<SyntaxNode, SyntaxAnnotation>>();
         var retainedBindings = new ChangeSignatureRetainedBindings();
         var positionalRecord = false;
+        var slotsShift = false;
+        var memberNames = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var symbol in related)
         {
             foreach (var reference in symbol.DeclaringSyntaxReferences)
@@ -401,10 +403,14 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                 var key = declarationKeys.TryGetValue(identity, out var existingKey)
                     ? existingKey : document.Id.Id.ToString("N") + ":" + declaration.SpanStart;
                 declarationKeys[identity] = key;
+                memberNames[key] = symbol.MethodKind == MethodKind.Constructor ? symbol.ContainingType.Name : symbol.Name;
                 if (!declarations.TryGetValue(document.Id, out var entries))
                     declarations[document.Id] = entries = [];
                 entries[declaration] = new SyntaxAnnotation(DeclarationTag, key);
                 var updatedList = updateDeclaration(list);
+                var updatedNames = updatedList.Parameters.Select(p => p.Identifier.ValueText).ToList();
+                slotsShift |= list.Parameters.Select((p, index) => updatedNames.IndexOf(p.Identifier.ValueText) is var moved
+                    && moved >= 0 && moved != index).Any(shifts => shifts);
                 var positional = symbol.ContainingType.IsRecord && declaration is TypeDeclarationSyntax;
                 positionalRecord |= positional;
                 retainedBindings.Track(list, updatedList, positional ? symbol.ContainingType : null);
@@ -426,7 +432,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var affectedProjects = declarations.Keys.Select(id => id.ProjectId).ToHashSet();
         foreach (var id in affectedProjects.ToArray())
             affectedProjects.UnionWith(solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(id));
-
+        var implicitUses = await ChangeSignatureImplicitUses
+            .CollectAsync(solution, declarations, affectedProjects, DeclarationTag, ct).ConfigureAwait(false);
 
         var originalDiagnostics = new Dictionary<ProjectId, ImmutableArray<Diagnostic>>();
         var diagnosticEvidence = new Dictionary<ProjectId, List<DiagnosticEvidence>>();
@@ -504,6 +511,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
                     .Where(attribute => attribute.SyntaxTree == root.SyntaxTree))
                     AddAnnotation(annotations, selector, new SyntaxAnnotation(ChangeSignatureStructConstruction.OriginalOnlyAttributeTag));
             }
+
+            foreach (var (node, annotation) in implicitUses.Sites(document.Id))
+                AddAnnotation(annotations, node, annotation);
 
             // Bound scans cover constructors and primary-base calls that FindCallers omits.
             foreach (var node in root.DescendantNodes())
@@ -770,6 +780,8 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         var warnings = await ValidateCandidateAsync(solution, candidate, affectedProjects, evidence, declarationKeys, diagnosticEvidence, ct).ConfigureAwait(false);
         // Otherwise after diagnostics and call bindings, so an edit those already refuse keeps its message.
         if (!positionalRecord) await VerifyRetainedAsync().ConfigureAwait(false);
+        await implicitUses.VerifyAsync(candidate, declarations.Keys.Concat(changedDocuments), slotsShift,
+            key => memberNames[key], ct).ConfigureAwait(false);
         // Drop verification-only annotations and unchanged document versions from the public preview.
         var accumulator = solution;
         var fileEdits = new List<(string FilePath, string Before, string After)>();
@@ -1058,10 +1070,11 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
     {
         var annotations = root.DescendantNodesAndSelf()
             .Where(n => n.HasAnnotations(DeclarationTag) || n.HasAnnotations(BindingTag) || n.HasAnnotations(ArgumentTag)
-                || n.HasAnnotations(ChangeSignatureRetainedBindings.Tag))
+                || n.HasAnnotations(ChangeSignatureRetainedBindings.Tag) || n.HasAnnotations(ChangeSignatureImplicitUses.Tag))
             .ToDictionary(n => (n.RawKind, n.Span), n => n.GetAnnotations(DeclarationTag)
                 .Concat(n.GetAnnotations(BindingTag)).Concat(n.GetAnnotations(ArgumentTag))
-                .Concat(n.GetAnnotations(ChangeSignatureRetainedBindings.Tag)).ToArray());
+                .Concat(n.GetAnnotations(ChangeSignatureRetainedBindings.Tag))
+                .Concat(n.GetAnnotations(ChangeSignatureImplicitUses.Tag)).ToArray());
         var tokenAnnotations = TokenIdentityKeys(root).Where(pair => pair.Token.HasAnnotations(DiagnosticTag))
             .ToDictionary(pair => pair.Key, pair => pair.Token.GetAnnotations(DiagnosticTag).ToArray());
         var parsed = CSharpSyntaxTree.ParseText(root.ToFullString(),
