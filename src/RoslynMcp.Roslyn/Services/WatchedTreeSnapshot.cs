@@ -107,32 +107,15 @@ internal sealed class WatchedTreeSnapshot
     {
         // Stamped before the enumeration, so a change during it moves the stamp.
         var state = ReadDirectoryState(directory);
-        var options = new EnumerationOptions
-        {
-            // The defaults skip hidden and system files, which the watchers report.
-            AttributesToSkip = 0,
-            IgnoreInaccessible = false,
-        };
         try
         {
-            var entries = new FileSystemEnumerable<(string Path, bool IsDirectory, bool IsLink)>(
-                directory,
-                static (ref FileSystemEntry entry) =>
-                    (entry.ToFullPath(), entry.IsDirectory, entry.IsDirectory && IsDirectoryLink(ref entry)),
-                options);
-            foreach (var (path, isDirectory, isLink) in entries)
+            foreach (var (path, isDirectory) in EnumerateTracked(rootDirectory, directory))
             {
                 ct.ThrowIfCancellationRequested();
                 if (isDirectory)
-                {
-                    if (!isLink && !FileWatcherService.ShouldIgnorePath(path, rootDirectory))
-                        pending.Push(path);
-                }
-                else if (FileWatcherService.IsWatchedName(path) &&
-                         !FileWatcherService.ShouldIgnorePath(path, rootDirectory))
-                {
+                    pending.Push(path);
+                else
                     _files[path] = ReadFileState(path);
-                }
             }
 
             _directories[directory] = state;
@@ -146,6 +129,88 @@ internal sealed class WatchedTreeSnapshot
         {
             _unreadableDirectories.Add(directory);
         }
+    }
+
+    /// <summary>
+    /// The watched files directly in <paramref name="directory"/> and the subdirectories the watchers
+    /// descend into. Exclusions are relative to <paramref name="rootDirectory"/>, the workspace root.
+    /// </summary>
+    private static IEnumerable<(string Path, bool IsDirectory)> EnumerateTracked(
+        string rootDirectory, string directory)
+    {
+        var options = new EnumerationOptions
+        {
+            // The defaults skip hidden and system files, which the watchers report.
+            AttributesToSkip = 0,
+            IgnoreInaccessible = false,
+        };
+        var entries = new FileSystemEnumerable<(string Path, bool IsDirectory, bool IsLink)>(
+            directory,
+            static (ref FileSystemEntry entry) =>
+                (entry.ToFullPath(), entry.IsDirectory, entry.IsDirectory && IsDirectoryLink(ref entry)),
+            options);
+        foreach (var (path, isDirectory, isLink) in entries)
+        {
+            if (isDirectory ? isLink : !FileWatcherService.IsWatchedName(path))
+                continue;
+
+            if (!FileWatcherService.ShouldIgnorePath(path, rootDirectory))
+                yield return (path, isDirectory);
+        }
+    }
+
+    /// <summary>Lists, by name only, the tracked files below a directory of the watched tree.</summary>
+    /// <returns><see langword="false"/> when a directory could not be read.</returns>
+    internal static bool TryListTrackedFiles(string rootDirectory, string directory, out List<string> files)
+    {
+        files = [];
+        var pending = new Stack<string>();
+        pending.Push(directory);
+        while (pending.TryPop(out var current))
+        {
+            try
+            {
+                foreach (var (path, isDirectory) in EnumerateTracked(rootDirectory, current))
+                {
+                    if (isDirectory)
+                        pending.Push(path);
+                    else
+                        files.Add(path);
+                }
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Removed or renamed since it was reported, so there is nothing to list here.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>The captured files below <paramref name="directory"/>.</summary>
+    /// <returns>
+    /// <see langword="false"/> when a directory at, above or below it could not be read, so the
+    /// captured files may not be all of them.
+    /// </returns>
+    internal bool TryGetFilesUnder(string directory, out IReadOnlyList<string> files)
+    {
+        files = [];
+        if (_unreadableDirectories.Any(unreadable =>
+                FileSystemPath.Comparer.Equals(unreadable, directory) ||
+                FileSystemPath.IsStrictDescendant(unreadable, directory) ||
+                FileSystemPath.IsStrictDescendant(directory, unreadable)))
+        {
+            return false;
+        }
+
+        if (_directories.ContainsKey(directory))
+            files = [.. _files.Keys.Where(file => FileSystemPath.IsStrictDescendant(directory, file))];
+
+        return true;
     }
 
     /// <summary>
