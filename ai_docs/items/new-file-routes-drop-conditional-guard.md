@@ -1,6 +1,6 @@
 # new-file-routes-drop-conditional-guard — Keep the enclosing #if on files extract_type and split_service create
 
-**row:** `new-file-routes-drop-conditional-guard` · **pri:** `Medium` · **size:** `M` · **verified:** `ede86ab2942c7ad622d02fdb8522c6436f90c733` · **deps:** `split-class-new-part-drops-enclosing-conditional`
+**row:** `new-file-routes-drop-conditional-guard` · **pri:** `Medium` · **size:** `M` · **verified:** `ede86ab2942c7ad622d02fdb8522c6436f90c733`
 
 ## Anchors
 
