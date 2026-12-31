@@ -1,5 +1,8 @@
+using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -45,6 +48,54 @@ public sealed partial class ParameterObjectService
 
         return await HasViablePairAsync(solution, method, project, candidates,
             contexts, typeName, parameterName, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The first site, per method, where the compiler calls it without an explicit call. Caller discovery does not
+    /// report such a use, so a rewrite would leave it unbound or bound to another member. One probe covers all methods.
+    /// </summary>
+    internal static async Task<IReadOnlyDictionary<IMethodSymbol, SyntaxNode>> FindImplicitlyCalledAsync(
+        Solution solution, IReadOnlyList<IMethodSymbol> methods, CancellationToken ct)
+    {
+        var declarations = new Dictionary<DocumentId, List<(SyntaxNode Node, string Key)>>();
+        for (var index = 0; index < methods.Count; index++)
+        {
+            var key = index.ToString(CultureInfo.InvariantCulture);
+            foreach (var reference in methods[index].DeclaringSyntaxReferences)
+            {
+                if (await reference.GetSyntaxAsync(ct).ConfigureAwait(false) is not MethodDeclarationSyntax declaration
+                    || solution.GetDocument(declaration.SyntaxTree) is not { } document)
+                    continue;
+
+                // Every project compiling the file has its own method: another target framework or a linked owner.
+                var owners = solution.Projects.SelectMany(project => project.Documents).Where(owner =>
+                    owner.Id == document.Id
+                    || document.FilePath is not null && FileSystemPath.Comparer.Equals(owner.FilePath, document.FilePath));
+                foreach (var owner in owners)
+                {
+                    var root = await owner.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+                    if (root?.FindToken(declaration.Identifier.SpanStart).Parent is not MethodDeclarationSyntax own
+                        || own.Identifier.Span != declaration.Identifier.Span)
+                        continue;
+
+                    if (!declarations.TryGetValue(owner.Id, out var entries))
+                        declarations[owner.Id] = entries = [];
+                    entries.Add((own, key));
+                }
+            }
+        }
+
+        var sites = new Dictionary<IMethodSymbol, SyntaxNode>(SymbolEqualityComparer.Default);
+        if (declarations.Count == 0) return sites;
+
+        var projects = ChangeSignatureImplicitUses.AffectedProjects(solution, declarations.Keys);
+        foreach (var (key, site) in await ChangeSignatureImplicitUses
+            .FindUsesAsync(solution, declarations, projects, ct).ConfigureAwait(false))
+        {
+            sites.TryAdd(methods[int.Parse(key, CultureInfo.InvariantCulture)], site);
+        }
+
+        return sites;
     }
 
     private static async Task<bool> IsParameterViableAsync(

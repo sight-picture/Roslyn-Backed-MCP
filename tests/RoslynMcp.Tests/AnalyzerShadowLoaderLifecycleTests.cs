@@ -291,6 +291,122 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
         }
     }
 
+    [TestMethod]
+    [DataRow(false, true, DisplayName = "external, dependency listed first")]
+    [DataRow(false, false, DisplayName = "external, consumer listed first")]
+    [DataRow(true, false, DisplayName = "workspace-owned, consumer listed first")]
+    public async Task CompileCheck_GeneratorDependencyInSiblingAnalyzerDirectory_Succeeds(
+        bool workspaceOwned, bool dependencyFirst)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Analyzer shadow-file isolation is Windows-specific.");
+            return;
+        }
+
+        var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        var solutionPath = TestFixtureFileSystem.CreateSampleSolutionCopy(
+            repoRoot, Path.Combine(repoRoot, "samples", "SampleSolution", "SampleSolution.slnx"));
+        var copiedRoot = Path.GetDirectoryName(solutionPath)!;
+        var projectDirectory = Path.Combine(copiedRoot, "SampleLib");
+        var packageRoot = workspaceOwned
+            ? Path.Combine(projectDirectory, "package")
+            : Path.Combine(TestTempRoot.Current, "sibling-generator-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var (dependencyPath, consumerPath) = EmitSiblingGeneratorPair(packageRoot);
+            string[] analyzers = dependencyFirst ? [dependencyPath, consumerPath] : [consumerPath, dependencyPath];
+            var projectPath = Path.Combine(projectDirectory, "SampleLib.csproj");
+            var project = XDocument.Load(projectPath);
+            project.Root!.Add(new XElement("ItemGroup",
+                analyzers.Select(path => new XElement("Analyzer", new XAttribute("Include", path)))));
+            project.Save(projectPath);
+            File.WriteAllText(Path.Combine(projectDirectory, "SiblingGeneratorProbe.cs"), """
+                internal static class SiblingGeneratorProbe
+                {
+                    public static object[] Create() => [new GeneratedByDependency(), new GeneratedByConsumer()];
+                }
+                """);
+
+            MsBuildInitializer.EnsureInitialized();
+            using var manager = new WorkspaceManager(
+                NullLogger<WorkspaceManager>.Instance,
+                new PreviewStore(),
+                new FileWatcherService(NullLogger<FileWatcherService>.Instance),
+                new WorkspaceManagerOptions { MaxConcurrentWorkspaces = 4 },
+                cacheStore: null,
+                sessionLoader: new WorkspaceSessionLoader());
+            var status = await manager.LoadAsync(solutionPath, CancellationToken.None);
+            try
+            {
+                var service = new CompileCheckService(manager, NullLogger<CompileCheckService>.Instance);
+                var result = await service.CheckAsync(
+                    status.WorkspaceId, new CompileCheckOptions(ProjectFilter: "SampleLib"), CancellationToken.None);
+
+                var diagnostics = string.Join("; ", result.Diagnostics.Select(d => $"{d.Id}: {d.Message}"));
+                Assert.IsTrue(result.Success, diagnostics);
+                Assert.IsFalse(
+                    result.Diagnostics.Any(d => d.Id is "CS8032" or "CS8033" or "CS8034" or "CS8784" or "CS8785"),
+                    diagnostics);
+            }
+            finally
+            {
+                manager.Close(status.WorkspaceId);
+            }
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(packageRoot);
+            TestFixtureFileSystem.DeleteDirectoryIfExists(copiedRoot);
+        }
+    }
+
+    [TestMethod]
+    public void Retarget_SiblingDependency_IsVisibleOnlyToProjectsThatListIt()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Analyzer shadow-file isolation is Windows-specific.");
+            return;
+        }
+
+        var root = Path.Combine(TestTempRoot.Current, "sibling-isolation-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var (dependencyPath, consumerPath) = EmitSiblingGeneratorPair(Path.Combine(root, "package"));
+            using var adhoc = new AdhocWorkspace();
+            var project = adhoc.AddProject(ProjectInfo.Create(
+                ProjectId.CreateNewId(), VersionStamp.Create(), "IsolationProbe", "IsolationProbe",
+                LanguageNames.CSharp, filePath: Path.Combine(root, "project", "IsolationProbe.csproj")));
+
+            AnalyzerFileReference Retarget(string workspaceId, params string[] analyzerPaths)
+            {
+                var references = analyzerPaths
+                    .Select(path => new AnalyzerFileReference(path, StubAnalyzerAssemblyLoader.Instance))
+                    .ToArray();
+                using var lease = AnalyzerReferenceIsolation.RetargetFileReferencesToShadowLoader(
+                    project.Solution.AddAnalyzerReferences(project.Id, references), workspaceId, NullLogger.Instance);
+                return references[0];
+            }
+
+            var listed = Retarget("sibling-listed-probe", consumerPath, dependencyPath);
+            var unlisted = Retarget("sibling-unlisted-probe", consumerPath);
+
+            static Exception? RunGenerator(AnalyzerFileReference reference) => CSharpGeneratorDriver
+                .Create(reference.GetGenerators(LanguageNames.CSharp).ToArray())
+                .RunGenerators(CSharpCompilation.Create("SiblingIsolationProbe"))
+                .GetRunResult().Results.Single().Exception;
+
+            Assert.IsInstanceOfType<FileNotFoundException>(RunGenerator(unlisted),
+                "A project that does not list the dependency must not resolve it from another project's set.");
+            Assert.IsNull(RunGenerator(listed), "The project that lists the dependency must still resolve it.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
+        }
+    }
+
     private static string InjectExternalGenerator(string copiedRoot, string packageRoot)
     {
         const string source = """
@@ -588,7 +704,8 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
             [MetadataReference.CreateFromFile(dependencyPath)]);
 
         var loader = AnalyzerReferenceIsolation.ShadowCopyAnalyzerAssemblyLoader.Create(
-            analyzerPath, shadowRoot, NullLogger.Instance, isCollectible: true);
+            analyzerPath, new AnalyzerReferenceIsolation.ShadowCopyStore(shadowRoot), [],
+            NullLogger.Instance, isCollectible: true);
         System.Runtime.Loader.AssemblyLoadContext? loadContext = null;
         try
         {
@@ -613,6 +730,47 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
             }
+        }
+    }
+
+    [TestMethod]
+    public void ShadowLoaders_SharingAStore_LoadTheSameFile()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Overwriting a mapped assembly fails only on Windows.");
+            return;
+        }
+
+        var root = Path.Combine(TestTempRoot.Current, "shared-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var analyzerPath = Path.Combine(root, _fixtureDependencyAssemblyName + ".dll");
+        EmitFixtureAssembly(analyzerPath, _fixtureDependencyAssemblyName, "public static class SharedStoreMarker { }");
+        var store = new AnalyzerReferenceIsolation.ShadowCopyStore(Path.Combine(root, "shadow"));
+        var loaders = Enumerable.Range(0, 2)
+            .Select(_ => AnalyzerReferenceIsolation.ShadowCopyAnalyzerAssemblyLoader.Create(
+                analyzerPath, store, [], NullLogger.Instance, isCollectible: true))
+            .ToArray();
+        try
+        {
+            var locations = loaders.Select(loader => loader.LoadFromPath(analyzerPath).Location).ToArray();
+
+            Assert.AreEqual(locations[0], locations[1], "Loaders over one root must reuse the first copy.");
+        }
+        finally
+        {
+            foreach (var loader in loaders)
+            {
+                loader.UnloadAndRelease();
+            }
+
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            TestFixtureFileSystem.DeleteDirectoryIfExists(root);
         }
     }
 
@@ -880,6 +1038,53 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
         var emit = compilation.Emit(stream);
         Assert.IsTrue(emit.Success,
             $"Fixture assembly compilation must succeed. Diagnostics: {string.Join("; ", emit.Diagnostics)}");
+    }
+
+    /// <summary>
+    /// A generator in <c>dotnet/cs/</c> that reads a static member of a generator assembly in
+    /// <c>dotnet/</c>, the layout of the Windows Forms analyzer pack.
+    /// </summary>
+    private static (string DependencyPath, string ConsumerPath) EmitSiblingGeneratorPair(string packageRoot)
+    {
+        var dependencyDirectory = Path.Combine(packageRoot, "analyzers", "dotnet");
+        var consumerDirectory = Path.Combine(dependencyDirectory, "cs");
+        Directory.CreateDirectory(consumerDirectory);
+        MetadataReference compilerApi = MetadataReference.CreateFromFile(typeof(ISourceGenerator).Assembly.Location);
+
+        var dependencyPath = Path.Combine(dependencyDirectory, "SiblingDependency.dll");
+        EmitFixtureAssembly(dependencyPath, "SiblingDependency", """
+            using Microsoft.CodeAnalysis;
+
+            public static class SiblingDependencyNames
+            {
+                public static string ConsumerType = "GeneratedByConsumer";
+            }
+
+            [Generator]
+            public sealed class SiblingDependencyGenerator : ISourceGenerator
+            {
+                public void Initialize(GeneratorInitializationContext context) { }
+                public void Execute(GeneratorExecutionContext context) =>
+                    context.AddSource("SiblingDependency.g.cs", "public class GeneratedByDependency { }");
+            }
+            """, [compilerApi]);
+
+        var consumerPath = Path.Combine(consumerDirectory, "SiblingConsumer.dll");
+        EmitFixtureAssembly(consumerPath, "SiblingConsumer", """
+            using Microsoft.CodeAnalysis;
+
+            [Generator]
+            public sealed class SiblingConsumerGenerator : ISourceGenerator
+            {
+                private string _typeName = "";
+                public void Initialize(GeneratorInitializationContext context) =>
+                    _typeName = SiblingDependencyNames.ConsumerType;
+                public void Execute(GeneratorExecutionContext context) =>
+                    context.AddSource("SiblingConsumer.g.cs", "public class " + _typeName + " { }");
+            }
+            """, [compilerApi, MetadataReference.CreateFromFile(dependencyPath)]);
+
+        return (dependencyPath, consumerPath);
     }
 
     /// <summary>File watcher whose stale flag the test controls; everything else forwards to the real watcher.</summary>

@@ -90,6 +90,7 @@ public sealed class RefactoringSuggestionService : IRefactoringSuggestionService
         // High parameter count → introduce parameter object
         var solution = _workspace.GetCurrentSolution(workspaceId);
         var parameterTargets = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var parameterCandidates = new List<(ComplexityMetricsDto Metric, IMethodSymbol? Groupable)>();
         foreach (var metric in complexityResults.Where(m => m.ParameterCount >= 7))
         {
             var measuredMethod = await ResolveMeasuredMethodAsync(solution, metric, ct).ConfigureAwait(false);
@@ -97,8 +98,17 @@ public sealed class RefactoringSuggestionService : IRefactoringSuggestionService
             if (target is not null && !parameterTargets.Add(target)) continue;
 
             var m = target is null ? metric : WithImplementationLocation(metric, target, ct);
-            var supportsParameterObject = target is not null
+            var groupable = target is not null
                 && await ParameterObjectService.HasViableParameterGroupAsync(solution, target, ct).ConfigureAwait(false);
+            parameterCandidates.Add((m, groupable ? target : null));
+        }
+
+        var implicitlyCalled = await FindImplicitlyCalledTargetsAsync(
+            solution, parameterCandidates.Select(candidate => candidate.Groupable).OfType<IMethodSymbol>().ToList(), ct)
+            .ConfigureAwait(false);
+        foreach (var (m, groupable) in parameterCandidates)
+        {
+            var supportsParameterObject = groupable is not null && !implicitlyCalled.Contains(groupable);
             var guidance = supportsParameterObject
                 ? "Consider introducing a parameter object."
                 : "Review the declaration and dispatch contract, then introduce a parameter object manually.";
@@ -153,6 +163,23 @@ public sealed class RefactoringSuggestionService : IRefactoringSuggestionService
         _logger.LogDebug("Generated {Count} refactoring suggestions for workspace {WorkspaceId}", sorted.Count, workspaceId);
 
         return sorted;
+    }
+
+    // The targets parameter_object_preview would refuse for a compiler-chosen use. A probe that cannot
+    // check the solution rules out every target, as the preview would.
+    private async Task<IReadOnlySet<IMethodSymbol>> FindImplicitlyCalledTargetsAsync(
+        Solution solution, IReadOnlyList<IMethodSymbol> targets, CancellationToken ct)
+    {
+        try
+        {
+            var sites = await ParameterObjectService.FindImplicitlyCalledAsync(solution, targets, ct).ConfigureAwait(false);
+            return sites.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        }
+        catch (PublicInvalidOperationException exception)
+        {
+            _logger.LogWarning(exception, "Compiler-chosen uses could not be checked; parameter-object guidance stays manual.");
+            return targets.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        }
     }
 
     private static async Task<IMethodSymbol?> ResolveMeasuredMethodAsync(

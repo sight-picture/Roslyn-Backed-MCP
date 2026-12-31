@@ -1158,6 +1158,161 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
     }
 
     [TestMethod]
+    [DataRow(
+        """
+        namespace SampleLib;
+
+        [System.Runtime.CompilerServices.InterpolatedStringHandler]
+        public ref struct POHandler
+        {
+            public POHandler(int literalLength, int formattedCount) { }
+            public void AppendLiteral(string text) { }
+            public void AppendFormatted(int value, string? format) { }
+            public void AppendFormatted(object value, int alignment = 0, string? format = null) { }
+        }
+
+        public static class POImplicitFixture
+        {
+            private static void Log(POHandler handler) { }
+            public static void Run(int x) => Log($"{x:N2}");
+        }
+        """, 8, 17, "value,format", "without an explicit call (POImplicitFixture.cs:15)",
+        DisplayName = "interpolated string handler")]
+    [DataRow(
+        """
+        namespace SampleLib;
+
+        public class POImplicitSequence
+        {
+            public int Length => 10;
+            public POImplicitSequence Slice(int start, int length) => this;
+        }
+
+        public static class POImplicitFixture
+        {
+            public static POImplicitSequence Run(POImplicitSequence value) => value[1..3];
+        }
+        """, 6, 31, "start,length", "without an explicit call (POImplicitFixture.cs:11)",
+        DisplayName = "range")]
+    [DataRow(
+        """
+        using System;
+
+        namespace SampleLib;
+
+        public class POImplicitSource
+        {
+            public POImplicitSource GroupBy(Func<int, int> key, Func<int, int> element) => this;
+        }
+
+        public static class POImplicitFixture
+        {
+            public static POImplicitSource Run() => from x in new POImplicitSource() group x + 1 by x;
+        }
+        """, 7, 29, "key,element", "without an explicit call (POImplicitFixture.cs:12)",
+        DisplayName = "query")]
+    [DataRow(
+        """
+        namespace SampleLib;
+
+        public class POImplicitSequence
+        {
+            public int Length => 3;
+            public int this[int index] => index;
+            public POImplicitSequence Slice(int start, int length) => this;
+        }
+
+        public static class POImplicitFixture
+        {
+            public static bool Run(POImplicitSequence value) => value is [_, .. var rest];
+        }
+        """, 7, 31, "start,length", "without an explicit call (POImplicitFixture.cs:12)",
+        DisplayName = "list pattern")]
+    [DataRow(
+        """
+        namespace SampleLib;
+
+        public class POImplicitBag : System.Collections.IEnumerable
+        {
+            public void Add(int key, int value) { }
+            public System.Collections.IEnumerator GetEnumerator() => null!;
+        }
+
+        public static class POImplicitFixture
+        {
+            public static POImplicitBag Run() => new() { { 1, 2 } };
+        }
+        """, 5, 17, "key,value", "is referenced without a direct invocation",
+        DisplayName = "collection initializer Add")]
+    [DataRow(
+        """
+        namespace SampleLib;
+
+        public class POImplicitPair
+        {
+            public void Deconstruct(out int first, out int second) { first = 1; second = 2; }
+        }
+
+        public static class POImplicitFixture
+        {
+            public static int Run() { var (first, second) = new POImplicitPair(); return first + second; }
+        }
+        """, 5, 17, "first,second", "parameter 'first' has by-ref kind 'Out'",
+        DisplayName = "implicit Deconstruct")]
+    public async Task CompilerChosenUse_RefusesPreview(
+        string source, int line, int column, string parameterNames, string expectedMessage)
+    {
+        var (workspaceId, fixturePath, _) = await SetupSingleProjectFixtureAsync(source, "POImplicitFixture.cs");
+
+        var refusal = await Assert.ThrowsAsync<Exception>(() =>
+            Services.ParameterObjectService.PreviewParameterObjectAsync(
+                workspaceId,
+                SymbolLocator.BySource(fixturePath, line, column),
+                new ParameterObjectPreviewRequest([.. parameterNames.Split(',')], "GroupedArgs"),
+                CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "parameter_object_preview refuses");
+        StringAssert.Contains(refusal.Message, expectedMessage);
+    }
+
+    [TestMethod]
+    public async Task CompilerChosenUse_InReferencingProject_RefusesPreview()
+    {
+        var solutionPath = CreateSampleSolutionCopy();
+        var root = Path.GetDirectoryName(solutionPath)!;
+        var libFile = Path.Combine(root, "SampleLib", "POCrossImplicit.cs");
+        await File.WriteAllTextAsync(libFile,
+            """
+            namespace SampleLib;
+
+            public class POCrossImplicit
+            {
+                public int Length => 10;
+                public POCrossImplicit Slice(int start, int length) => this;
+            }
+            """);
+        await File.WriteAllTextAsync(Path.Combine(root, "SampleApp", "POCrossImplicitUse.cs"),
+            """
+            namespace SampleApp;
+
+            public static class POCrossImplicitUse
+            {
+                public static SampleLib.POCrossImplicit Run(SampleLib.POCrossImplicit value) => value[1..3];
+            }
+            """);
+        var workspaceId = (await Services.WorkspaceManager.LoadAsync(solutionPath, CancellationToken.None)).WorkspaceId;
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
+            Services.ParameterObjectService.PreviewParameterObjectAsync(
+                workspaceId,
+                SymbolLocator.BySource(libFile, line: 6, column: 28),
+                new ParameterObjectPreviewRequest(["start", "length"], "SliceArgs"),
+                CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "without an explicit call (POCrossImplicitUse.cs:5)");
+    }
+
+    [TestMethod]
     public async Task ApplyWithVerify_RedeemsPreviewAndWritesChangesToDisk()
     {
         var (workspaceId, fixturePath, fixtureDir) = await SetupSingleProjectFixtureAsync(
