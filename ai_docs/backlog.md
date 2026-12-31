@@ -281,6 +281,7 @@
 | `sibling-preview-tokens-dropped-after-auto-reload` | Medium | — | **Check whether a second preview token survives applying the first in the hosted server** — Reproduce through the execution gate; a source trace says apply plus auto-reload drops it. [type: bug] [source: remediation 2026-12-31] | M | items/sibling-preview-tokens-dropped-after-auto-reload.md |
 | `parameter-object-implicit-use-rebinding` | Medium | — | **Check whether parameter_object_preview lets a compiler-chosen use rebind** — Reproduce first; then reuse the change-signature implicit-use check. [type: bug] [source: remediation 2026-12-31] | S | items/parameter-object-implicit-use-rebinding.md |
 | `split-class-new-part-drops-nullable-pragma` | Medium | — | **Carry preceding #nullable and #pragma warning state to the file split_class creates** — Moved members can compile under a different nullable or warning context. [type: bug] [source: remediation 2026-12-31] | M | items/split-class-new-part-drops-nullable-pragma.md |
+| `new-file-coverage-ignores-target-added-compile-items` | Medium | — | **Allow new-file previews when a build target adds the Compile item** — Evaluation runs no targets, so the move is refused although the build would compile the file. [type: bug] [source: PR 2522 review] | S | items/new-file-coverage-ignores-target-added-compile-items.md |
 
 ## Low
 
