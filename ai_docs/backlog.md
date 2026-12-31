@@ -276,6 +276,7 @@
 | `split-class-duplicates-moved-member-doc-comment` | Medium | — | **Move a member doc comment with the member in split_class instead of copying it** — The /// comment also stays behind on the next token of the original. [type: bug] [source: remediation 2026-12-31] | S | items/split-class-duplicates-moved-member-doc-comment.md |
 | `project-reference-mutation-default-items-off-gaps` | Medium | — | **Check project-reference mutation with default compile items off** — Literal Compile path compare may duplicate items; multi-target preview may refuse only at apply. [type: bug] [source: remediation 2026-12-31] | S | items/project-reference-mutation-default-items-off-gaps.md |
 | `scaffolding-tunit-rendering` | Medium | scaffolding-test-project-evaluated-detection | **Scaffold TUnit tests in TUnit projects** — add testFramework=tunit and a TUnit renderer. [type: feature] [source: remediation 2026-12-31] | L | items/scaffolding-tunit-rendering.md |
+| `new-file-preview-ignores-target-compile-remove` | Medium | new-file-coverage-ignores-target-added-compile-items | **Refuse new-file previews whose path a build target removes from Compile** — Evaluated items alone decide coverage, so the build omits the new file. [type: bug] [source: newfile-coverage plan review] | S | items/new-file-preview-ignores-target-compile-remove.md |
 
 ## Low
 
