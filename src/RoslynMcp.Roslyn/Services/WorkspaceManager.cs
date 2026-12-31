@@ -1366,7 +1366,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         var result = workspace.TryApplyChanges(documentSolution);
         if (result)
         {
-            // All removals precede all additions, so a reversed edge never looks like a cycle.
+            // Every removal precedes every addition, so no addition is cycle-checked against an edge being removed.
             foreach (var change in referenceChanges)
             {
                 foreach (var reference in change.GetRemovedProjectReferences())
