@@ -861,6 +861,40 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), preview.Description);
     }
 
+    [TestMethod]
+    [DataRow(true, "<PackageReference Include=\"Legacy.Package\" VersionOverride=\"1.2.0\" />", "VersionOverride")]
+    [DataRow(true, "<PackageReference Include=\"Legacy.Package\"><VersionOverride>1.2.0</VersionOverride></PackageReference>", "VersionOverride")]
+    [DataRow(false, "<PackageReference Include=\"Legacy.Package\" VersionOverride=\"1.2.0\"><Version>1.0.0</Version></PackageReference>", "Version")]
+    public async Task Migrate_Package_Preview_Leaves_NewVersion_As_The_Only_Version_On_The_Replacement(
+        bool central, string reference, string expectedName)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var projectXml = XDocument.Load(projectPath);
+        if (!central)
+        {
+            projectXml.Root!.Add(new XElement("PropertyGroup", new XElement("ManagePackageVersionsCentrally", "false")));
+        }
+
+        projectXml.Root!.Add(new XElement("ItemGroup", XElement.Parse(reference)));
+        projectXml.Save(projectPath);
+        InjectCentralPackageVersion(workspace.GetPath("Directory.Packages.props"), "Legacy.Package", "1.0.0");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await PackageMigrationOrchestrator.PreviewMigratePackageAsync(
+            workspace.WorkspaceId, "Legacy.Package", "Modern.Package", "2.5.0", CancellationToken.None);
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var replacement = XDocument.Load(projectPath).Descendants("PackageReference")
+            .Single(element => (string?)element.Attribute("Include") == "Modern.Package");
+        var versions = replacement.Attributes().Select(a => (Name: a.Name.LocalName, a.Value))
+            .Concat(replacement.Elements().Select(e => (Name: e.Name.LocalName, e.Value)))
+            .Where(metadata => metadata.Name is "Version" or "VersionOverride")
+            .ToArray();
+        CollectionAssert.AreEqual(new[] { (expectedName, "2.5.0") }, versions, replacement.ToString());
+    }
+
     private static void InjectPackageReference(string projectFilePath, string packageId)
     {
         var projectXml = XDocument.Load(projectFilePath, LoadOptions.PreserveWhitespace);
