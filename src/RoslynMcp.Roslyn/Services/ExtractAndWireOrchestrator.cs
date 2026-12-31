@@ -138,9 +138,9 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
 
         var projectHint = existingProject is not null ? $" (project '{existingProject.Name}')" : string.Empty;
         throw new PublicInvalidOperationException(
-            $"Type '{type.Name}' already implements interface '{interfaceName}'{projectHint}. " +
-            $"extract_and_wire_interface_preview cannot create a duplicate. " +
-            $"If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
+            $"The selected type already implements an interface with the requested name and arity{projectHint}. " +
+            "extract_and_wire_interface_preview cannot create a duplicate. " +
+            "If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
     }
 
     private static async Task<INamedTypeSymbol> ResolveImplementationSymbolAsync(

@@ -835,8 +835,11 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
                 updateDiRegistrations: false,
                 CancellationToken.None));
 
-        StringAssert.Contains(ex.Message, "already implements interface 'IAnimalService'",
+        StringAssert.Contains(ex.Message, "already implements an interface with the requested name and arity (project 'Contracts')",
             $"extract_and_wire_interface_preview must report the duplicate interface. Actual message: {ex.Message}");
+        // "AnimalService" is also the tail of "IAnimalService", so this covers the type and interface names.
+        Assert.IsFalse(ex.Message.Contains("AnimalService", StringComparison.Ordinal),
+            $"the refusal must not echo caller input. Actual message: {ex.Message}");
         StringAssert.Contains(ex.Message, "extract_interface_cross_project_preview",
             $"rejection message must point at extract_interface_cross_project_preview. Actual message: {ex.Message}");
     }
