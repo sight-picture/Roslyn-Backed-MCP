@@ -323,7 +323,11 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         // ItemGroup, so each PackageReference must be on its own indented line.
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var sampleLibProject = workspace.GetPath("SampleLib", "SampleLib.csproj");
-        InjectPackageReference(sampleLibProject, "Legacy.Package");
+        var projectText = await File.ReadAllTextAsync(sampleLibProject, CancellationToken.None);
+        await File.WriteAllTextAsync(sampleLibProject, projectText.Replace(
+            "</Project>",
+            "  <ItemGroup>\n    <PackageReference Include=\"Legacy.Package\" />\n  </ItemGroup>\n</Project>",
+            StringComparison.Ordinal), CancellationToken.None);
         InjectCentralPackageVersion(workspace.GetPath("Directory.Packages.props"), "Legacy.Package", "1.0.0");
         await workspace.LoadAsync(CancellationToken.None);
 
@@ -896,6 +900,260 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
             .Where(metadata => metadata.Name is "Version" or "VersionOverride")
             .ToArray();
         CollectionAssert.AreEqual(new[] { (expectedName, "2.5.0") }, versions, replacement.ToString());
+    }
+
+    [TestMethod]
+    // Release group holds the only other new reference in most rows, so it never covers an unconditional old one.
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Legacy.Package" Version="1.0.0" PrivateAssets="all" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="1.1.0" Condition="'$(OS)'=='Windows_NT'" ExcludeAssets="build" />
+          <PackageReference Update="Legacy.Package" Version="1.2.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" PrivateAssets="all" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" Condition="'$(OS)'=='Windows_NT'" ExcludeAssets="build" />
+          <PackageReference Update="Modern.Package" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Update="Modern.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, null, DisplayName = "conditioned includes and updates are renamed in place")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+          <PackageReference Update="Modern.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "new reference under another condition does not cover")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(TargetFramework)'=='net9.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "covered update is left alone")]
+    [DataRow(false, "Modern.Package", """
+        <Choose>
+          <When Condition="'$(TargetFramework)'=='net10.0'">
+            <ItemGroup>
+              <PackageReference Include="Legacy.Package" Version="1.0.0" />
+            </ItemGroup>
+          </When>
+          <Otherwise>
+            <ItemGroup>
+              <PackageReference Include="Modern.Package" Version="2.5.0" />
+            </ItemGroup>
+          </Otherwise>
+        </Choose>
+        """, """
+        <Choose>
+          <When Condition="'$(TargetFramework)'=='net10.0'">
+            <ItemGroup>
+              <PackageReference Include="Modern.Package" Version="2.5.0" />
+            </ItemGroup>
+          </When>
+          <Otherwise>
+            <ItemGroup>
+              <PackageReference Include="Modern.Package" Version="2.5.0" />
+            </ItemGroup>
+          </Otherwise>
+        </Choose>
+        """, "different condition", DisplayName = "Otherwise does not cover When")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup>
+          <PackageReference Include="Modern.Package" Version="2.0.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        """, """
+        <ItemGroup>
+          <PackageReference Include="Modern.Package" Version="2.0.0" />
+        </ItemGroup>
+        """, "Removed 'Legacy.Package' only", DisplayName = "covered include is removed")]
+    [DataRow(false, "Legacy.Package", """
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="1.0.0" PrivateAssets="all" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
+          <PackageReference Include="Legacy.Package" Version="2.5.0" PrivateAssets="all" />
+        </ItemGroup>
+        """, null, DisplayName = "same id is a version bump")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, """
+        <ItemGroup>
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Update="Modern.Package" PrivateAssets="all" />
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "update of a renamed include follows it")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        <ItemGroup>
+          <PackageReference Update="Legacy.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup>
+          <PackageReference Update="Modern.Package" PrivateAssets="all" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "uncovered update is renamed when its include is removed")]
+    [DataRow(true, "Legacy.Package", """
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" />
+          <PackageReference Include="Other.Package" />
+        </ItemGroup>
+        """, """
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" />
+          <PackageReference Include="Other.Package" />
+        </ItemGroup>
+        """, null, DisplayName = "same id central bump keeps the declaration")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+          <PackageReference Remove="Legacy.Package" />
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, """
+        <ItemGroup>
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+          <PackageReference Remove="Modern.Package" />
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "remove follows the renamed include")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+          <PackageReference Remove="Legacy.Package" />
+        </ItemGroup>
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        """, """
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+          <PackageReference Remove="Legacy.Package" />
+        </ItemGroup>
+        <ItemGroup>
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        """, "different condition", DisplayName = "remove ahead of the include is untouched")]
+    [DataRow(false, "Modern.Package", """
+        <ItemGroup Condition="'$(Configuration)'=='Release'">
+          <PackageReference Include="Modern.Package" Version="2.5.0" />
+        </ItemGroup>
+        <ItemGroup>
+          <PackageReference Include="Legacy.Package" Version="1.0.0" />
+        </ItemGroup>
+        <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+          <PackageReference Remove="Legacy.Package" />
+        </ItemGroup>
+        """, null, null, DisplayName = "remove after both references is refused")]
+    public async Task Migrate_Package_Preview_Renames_Old_Items_In_Place(
+        bool central, string newPackageId, string before, string? after, string? warningFragment)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var projectPath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var propsPath = workspace.GetPath("Directory.Packages.props");
+        XDocument Project(string body) => XDocument.Parse(
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework>" +
+            (central ? "" : "<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>") +
+            "</PropertyGroup>" + body + "</Project>");
+        await File.WriteAllTextAsync(projectPath, Project(before).ToString(), CancellationToken.None);
+        if (central)
+        {
+            var props = XDocument.Load(propsPath);
+            props.Root!.Add(new XElement("ItemGroup", new XElement("PackageVersion",
+                new XAttribute("Include", "Legacy.Package"), new XAttribute("Version", "1.0.0"), new XAttribute("Label", "keep"))));
+            props.Save(propsPath);
+        }
+
+        await workspace.LoadAsync(CancellationToken.None);
+        Task<RefactoringPreviewDto> PreviewAsync() => PackageMigrationOrchestrator.PreviewMigratePackageAsync(
+            workspace.WorkspaceId, "Legacy.Package", newPackageId, "2.5.0", CancellationToken.None);
+
+        if (after is null)
+        {
+            var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(PreviewAsync);
+            StringAssert.Contains(refusal.Message, "cannot be migrated safely");
+            return;
+        }
+
+        var preview = await PreviewAsync();
+        var applyResult = await CompositeApplyOrchestrator.ApplyCompositeAsync(preview.PreviewToken, CompositeAdmission.AdmitAll, CancellationToken.None);
+        Assert.IsTrue(applyResult.Success, applyResult.Error);
+
+        var actual = XDocument.Load(projectPath);
+        Assert.IsTrue(XNode.DeepEquals(actual, Project(after)), actual.ToString());
+        if (warningFragment is null)
+        {
+            Assert.IsNull(preview.Warnings, string.Join(" | ", preview.Warnings ?? []));
+        }
+        else
+        {
+            StringAssert.Contains(string.Join(" | ", preview.Warnings ?? []), warningFragment);
+        }
+
+        if (central)
+        {
+            var declaration = XDocument.Load(propsPath).Descendants("PackageVersion")
+                .Single(element => (string?)element.Attribute("Include") == newPackageId);
+            Assert.AreEqual("2.5.0", (string?)declaration.Attribute("Version"));
+            Assert.AreEqual("keep", (string?)declaration.Attribute("Label"), declaration.ToString());
+        }
     }
 
     private static void InjectPackageReference(string projectFilePath, string packageId)
