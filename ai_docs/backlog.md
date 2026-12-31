@@ -271,6 +271,7 @@
 | `out-of-memory-reported-as-retryable-internal-error` | Medium | — | **Name out-of-memory failures** — they surface as a generic InternalError that advises retrying. [type: bug] [source: remediation 2026-12-30] | M | items/out-of-memory-reported-as-retryable-internal-error.md |
 | `position-lookup-by-line-and-symbol-name` | Medium | — | **Resolve a position from file, line and symbol name** — accept a lookup with no column when the name is unambiguous on the line. [type: feature] [source: retro-20261231] | M | items/position-lookup-by-line-and-symbol-name.md |
 | `relative-filepath-resolved-against-server-cwd` | Medium | — | **Resolve relative file paths against the solution folder** — they resolve against the server working directory and fail as not in the workspace. [type: bug] [source: retro-20261231] | M | items/relative-filepath-resolved-against-server-cwd.md |
+| `find-references-symbolhandle-not-found` | Medium | — | **Resolve symbolHandle returned by symbol_search in find_references** — fix KeyNotFoundException when find_references receives a valid symbolHandle from the same workspace [type: bug] [source: tradewise-remediate-20261231] | S | items/find-references-symbolhandle-not-found.md |
 
 ## Low
 
