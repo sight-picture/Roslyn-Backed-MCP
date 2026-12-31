@@ -841,6 +841,26 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
             $"rejection message must point at extract_interface_cross_project_preview. Actual message: {ex.Message}");
     }
 
+    [TestMethod]
+    public async Task Extract_And_Wire_Interface_Preview_Allows_A_Same_Named_Interface_Of_Another_Arity()
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        AddProjectToCopiedSolution(workspace.RootPath, "Contracts", "net10.0");
+        File.WriteAllText(workspace.GetPath("Contracts", "IAnimalServiceOfT.cs"),
+            "namespace Contracts;\n\npublic interface IAnimalService<T> { }\n");
+        InjectProjectReference(workspace.GetPath("SampleLib", "SampleLib.csproj"), "..\\Contracts\\Contracts.csproj");
+        var sourceFilePath = workspace.GetPath("SampleLib", "AnimalService.cs");
+        File.WriteAllText(sourceFilePath,
+            "using Contracts;\n\nnamespace SampleLib;\n\npublic class AnimalService : IAnimalService<int>\n{\n    public int Count() => 0;\n}\n");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await ExtractAndWireOrchestrator.PreviewExtractAndWireInterfaceAsync(
+            workspace.WorkspaceId, sourceFilePath, "AnimalService", "IAnimalService", "Contracts",
+            updateDiRegistrations: false, CancellationToken.None);
+
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), preview.Description);
+    }
+
     private static void InjectPackageReference(string projectFilePath, string packageId)
     {
         var projectXml = XDocument.Load(projectFilePath, LoadOptions.PreserveWhitespace);
