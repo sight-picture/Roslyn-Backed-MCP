@@ -281,7 +281,6 @@
 | `sibling-preview-tokens-dropped-after-auto-reload` | Medium | — | **Check whether a second preview token survives applying the first in the hosted server** — Reproduce through the execution gate; a source trace says apply plus auto-reload drops it. [type: bug] [source: remediation 2026-12-31] | M | items/sibling-preview-tokens-dropped-after-auto-reload.md |
 | `parameter-object-implicit-use-rebinding` | Medium | — | **Check whether parameter_object_preview lets a compiler-chosen use rebind** — Reproduce first; then reuse the change-signature implicit-use check. [type: bug] [source: remediation 2026-12-31] | S | items/parameter-object-implicit-use-rebinding.md |
 | `split-class-new-part-drops-nullable-pragma` | Medium | — | **Carry preceding #nullable and #pragma warning state to the file split_class creates** — Moved members can compile under a different nullable or warning context. [type: bug] [source: remediation 2026-12-31] | M | items/split-class-new-part-drops-nullable-pragma.md |
-| `change-signature-budget-benchmarks-red` | Medium | — | **Fix the stale project count that fails the change-signature budget benchmarks** — Asserts 9 completed projects; the solution has 10. CI skips Benchmark tests. [type: bug] [source: remediation 2026-12-31] | S | items/change-signature-budget-benchmarks-red.md |
 
 ## Low
 
