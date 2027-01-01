@@ -1,10 +1,10 @@
 # shared-expression-verifier-compiles-tree-not-text — Verify the shared-expression projection from reparsed text
 
-**row:** `shared-expression-verifier-compiles-tree-not-text` · **pri:** `Medium` · **size:** `M` · **verified:** `5a8f8bda0928a4113ad2ffcf011a1067f00583b8`
+**row:** `shared-expression-verifier-compiles-tree-not-text` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Helpers/SharedExpressionProjectionVerifier.cs` — `VerifyNoIntroducedErrorsAsync`.
+- `src/RoslynMcp.Roslyn/Helpers/SharedExpressionProjectionVerifier.cs` — `VerifyNoIntroducedDiagnosticsAsync`.
 - `src/RoslynMcp.Roslyn/Services/ExtractMethodService.cs:986`
 
 ## Acceptance

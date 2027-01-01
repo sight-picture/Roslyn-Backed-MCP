@@ -275,6 +275,8 @@
 | `preview-compile-delta-skips-linking-projects` | Medium | — | **Include projects that link a changed file in the preview compile delta** — only the source project and its dependents are compiled. [type: bug] [source: 2027-01-01 remediation] | S | items/preview-compile-delta-skips-linking-projects.md |
 | `preview-token-survives-non-lowering-undo` | Medium | — | **Revoke preview tokens on every undo that rewrites files** — partial or owned-file restore and a failed recovery reload do not lower the workspace version, so nothing is revoked. [type: bug] [source: PR 2541 review] | S | items/preview-token-survives-non-lowering-undo.md |
 | `extract-type-late-bound-untraced-type-value` | Medium | — | **Refuse late-bound lookups on a locally traced source type** — `var t = GetType(); t.GetProperties()` and `typeof` locals still preview. [type: bug] [source: PR 2540] | M | items/extract-type-late-bound-untraced-type-value.md |
+| `extract-type-field-keyword-refused` | Medium | — | **Let extract_type move a property that uses the C# 14 `field` keyword** — it is refused because the compiler backing field reads as a member left behind. [type: bug] [source: PR 2546 review] | M | items/extract-type-field-keyword-refused.md |
+| `scaffold-test-class-attribute-usings-trimmed` | Medium | — | **Keep the usings that carried class attributes need** — the scaffolder copies sibling class attributes but trims usings by base list and constructor only. [type: bug] [source: leftover review] | S | items/scaffold-test-class-attribute-usings-trimmed.md |
 
 ## Low
 
