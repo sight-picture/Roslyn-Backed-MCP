@@ -943,6 +943,34 @@ public sealed class CompositeApplyOrchestratorTests
         Assert.AreEqual("competitor", await File.ReadAllTextAsync(destination));
     }
 
+    /// <summary>
+    /// A composite that moves the applied text into a new file leaves the source as it was before the apply,
+    /// so after the undo the source looks "already applied". It must be refused, not create the file.
+    /// </summary>
+    [TestMethod]
+    public async Task ApplyComposite_CreateFromUndoneContent_IsRefusedAfterUndo()
+    {
+        const string workspaceId = "ws-1";
+        var workspace = new RecordingWorkspaceManager();
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
+        var source = Path.Combine(_tempDir, "source.cs");
+        var destination = Path.Combine(_tempDir, "moved.cs");
+        await File.WriteAllTextAsync(source, "original + member");
+        undoService.PublishApplied(workspaceId, "add member", preApplySolution: null,
+            [new FileSnapshotDto(source, "original")]);
+        var store = new CompositePreviewStore();
+        var token = store.Store(workspaceId, 1, "move member",
+            [new(source, "original", CompositeFileMutationMode.Edit),
+             new(destination, "member", CompositeFileMutationMode.Create)]);
+        Assert.IsTrue(await undoService.RevertAsync(workspaceId));
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store);
+
+        await Assert.ThrowsExactlyAsync<PreviewSourceChangedException>(() =>
+            orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None));
+
+        Assert.IsFalse(File.Exists(destination), "The undone member must not be written into a new file.");
+    }
+
     [TestMethod]
     public async Task ApplyComposite_FailureBeforeAnyWrite_RevertTargetsPreviousApply()
     {
