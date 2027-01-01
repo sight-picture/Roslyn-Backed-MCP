@@ -44,6 +44,10 @@ public sealed class TypeExtractionLateBoundTests : TypeExtractionTestBase
         "using System.Reflection;\nusing SampleLib;\npublic static class Probe { public static object? Read() => "
         + expression + "; }\n");
 
+    // A retained private nested type that a moved method looks up on its own instance.
+    private static Case MovedLookup(string lookup, string named) =>
+        new(Src($"private class Inner {{ }}\npublic object? Probe() => {lookup};"), ["Probe"], named);
+
     private static readonly Dictionary<string, Case> Refused = new()
     {
         ["typeof-source"] = new(Src($"{StaticCompute}\npublic object? Probe() => typeof(Src).GetMethod(\"Compute\", BindingFlags.NonPublic | BindingFlags.Static);"),
@@ -54,6 +58,16 @@ public sealed class TypeExtractionLateBoundTests : TypeExtractionTestBase
             ["Compute"], "Compute"),
         ["conditional-gettype"] = new(Src(InstanceCompute,
                 $"public static class Reader {{ public static object? Read(Src? s) => s?.GetType().GetMethod(\"Compute\", {Flags}); }}"),
+            ["Compute"], "Compute"),
+        ["nested-type"] = MovedLookup("GetType().GetNestedType(\"Inner\", BindingFlags.NonPublic)", "Inner"),
+        ["nested-types"] = MovedLookup("GetType().GetNestedTypes(BindingFlags.NonPublic)", "*"),
+        ["declared-nested-type"] = MovedLookup("GetType().GetTypeInfo().GetDeclaredNestedType(\"Inner\")", "Inner"),
+        ["declared-nested-types"] = MovedLookup("GetType().GetTypeInfo().DeclaredNestedTypes", "*"),
+        ["find-members"] = MovedLookup("GetType().FindMembers(MemberTypes.NestedType, BindingFlags.NonPublic, null, null)", "*"),
+        ["default-members"] = MovedLookup("GetType().GetDefaultMembers()", "*"),
+        ["ireflect"] = new(Src($"{InstanceCompute}\npublic object? Probe() {{ IReflect t = typeof(Src); return t.GetMethod(\"Compute\", {Flags}); }}"),
+            ["Compute"], "Compute"),
+        ["type-extensions"] = new(Src($"{InstanceCompute}\npublic object? Probe() => TypeExtensions.GetMethod(typeof(Src), \"Compute\", {Flags});"),
             ["Compute"], "Compute"),
         ["type-local"] = new(Src($"{InstanceCompute}\npublic object? Probe() {{ Type t = typeof(Src); return t.GetMethod(\"Compute\", {Flags}); }}"),
             ["Compute"], "Compute"),
@@ -135,6 +149,14 @@ public sealed class TypeExtractionLateBoundTests : TypeExtractionTestBase
     [DataRow("retained-dynamic-this")]
     [DataRow("source-typed-gettype")]
     [DataRow("conditional-gettype")]
+    [DataRow("nested-type")]
+    [DataRow("nested-types")]
+    [DataRow("declared-nested-type")]
+    [DataRow("declared-nested-types")]
+    [DataRow("find-members")]
+    [DataRow("default-members")]
+    [DataRow("ireflect")]
+    [DataRow("type-extensions")]
     [DataRow("type-local")]
     [DataRow("type-parameter")]
     [DataRow("dependent-project")]

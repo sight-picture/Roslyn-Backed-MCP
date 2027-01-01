@@ -234,7 +234,7 @@ internal sealed class TypeExtractionLateBoundAnalysis
     {
         InvocationExpressionSyntax invocation => InvokedName(invocation) is { } name
             && (name.StartsWith("Get", StringComparison.Ordinal)
-                || name is "InvokeMember" or "CreateDelegate" or "Property" or "Field" or "PropertyOrField" or "Call"),
+                || name is "InvokeMember" or "FindMembers" or "CreateDelegate" or "Property" or "Field" or "PropertyOrField" or "Call"),
         MemberAccessExpressionSyntax access => IsCandidateMemberName(access.Name),
         MemberBindingExpressionSyntax binding => IsCandidateMemberName(binding.Name),
         MethodDeclarationSyntax method => method.Modifiers.Any(SyntaxKind.ExternKeyword),
@@ -274,6 +274,7 @@ internal sealed class TypeExtractionLateBoundAnalysis
                 "DeclaredFields" => MemberKinds.Field,
                 "DeclaredProperties" => MemberKinds.Property,
                 "DeclaredEvents" => MemberKinds.Event,
+                "DeclaredNestedTypes" => MemberKinds.Type,
                 _ => MemberKinds.None,
             } is var kinds and not MemberKinds.None)
         {
@@ -316,15 +317,17 @@ internal sealed class TypeExtractionLateBoundAnalysis
 
     private static MemberKinds LookupKinds(string containingType, string method) => containingType switch
     {
-        "System.Type" or "System.Reflection.TypeInfo" => method switch
-        {
-            "GetMethod" or "GetMethods" or "GetDeclaredMethod" or "GetDeclaredMethods" => MemberKinds.Method,
-            "GetField" or "GetFields" or "GetDeclaredField" => MemberKinds.Field,
-            "GetProperty" or "GetProperties" or "GetDeclaredProperty" => MemberKinds.Property,
-            "GetEvent" or "GetEvents" or "GetDeclaredEvent" => MemberKinds.Event,
-            "GetMember" or "GetMembers" or "InvokeMember" => MemberKinds.All,
-            _ => MemberKinds.None,
-        },
+        "System.Type" or "System.Reflection.TypeInfo" or "System.Reflection.IReflect" or "System.Reflection.TypeExtensions"
+            => method switch
+            {
+                "GetMethod" or "GetMethods" or "GetDeclaredMethod" or "GetDeclaredMethods" => MemberKinds.Method,
+                "GetField" or "GetFields" or "GetDeclaredField" => MemberKinds.Field,
+                "GetProperty" or "GetProperties" or "GetDeclaredProperty" => MemberKinds.Property,
+                "GetEvent" or "GetEvents" or "GetDeclaredEvent" => MemberKinds.Event,
+                "GetNestedType" or "GetNestedTypes" or "GetDeclaredNestedType" => MemberKinds.Type,
+                "GetMember" or "GetMembers" or "InvokeMember" or "FindMembers" or "GetDefaultMembers" => MemberKinds.All,
+                _ => MemberKinds.None,
+            },
         "System.Reflection.RuntimeReflectionExtensions" => method switch
         {
             "GetRuntimeMethod" or "GetRuntimeMethods" => MemberKinds.Method,
@@ -367,7 +370,7 @@ internal sealed class TypeExtractionLateBoundAnalysis
         return operation switch
         {
             null => Target.Unknown,
-            IInstanceReferenceOperation { Syntax: not ExpressionSyntax or InvocationExpressionSyntax } => ClassifyThis(site),
+            IInstanceReferenceOperation { IsImplicit: true } => ClassifyThis(site),
             { Syntax: ExpressionSyntax expression } => Classify(site, expression),
             _ => Target.Unknown,
         };
@@ -430,7 +433,8 @@ internal sealed class TypeExtractionLateBoundAnalysis
         if (IsSourceOrDerived(type)) return inMovedCode ? Target.Source | Target.Helper : Target.Source;
         if (type.SpecialType == SpecialType.System_Object
             || type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Error
-            || _baseTypes.Contains(Key(type)))
+            || _baseTypes.Contains(Key(type))
+            || type.ToDisplayString() == "System.Reflection.IReflect")
             return Target.Unknown;
         for (var current = type; current is not null; current = current.BaseType)
         {
