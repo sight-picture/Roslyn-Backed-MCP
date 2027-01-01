@@ -55,10 +55,9 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         }
 
         var namespaceHeader = NamespaceMemberClassifier.ReadContainingNamespaceHeader(typeDeclaration);
-        if (namespaceHeader.Unrepresentable)
+        if (namespaceHeader.Refusal is { } refusal)
         {
-            return new RefactoringPreviewDto(string.Empty, description, [], null,
-                GuidanceMessage: NamespaceHeader.RefusalMessage);
+            return new RefactoringPreviewDto(string.Empty, description, [], null, GuidanceMessage: refusal);
         }
 
         var selectedMembers = typeDeclaration.Members
@@ -359,6 +358,15 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
         // into the new partial. Only that header is dropped; complete directive chains travel.
         var (externs, usings, importsTail) = TriviaNormalizationHelper.CopyFileImports(sourceRoot);
         var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(externs).WithUsings(usings);
+        if (header.Text is null && TriviaNormalizationHelper.DeclaresScopeImports(sourceType))
+        {
+            var shells = TriviaNormalizationHelper.WrapInSourceNamespaces(sourceType, declaration).NormalizeWhitespace();
+            shells = shells.WithTrailingTrivia(
+                shells.GetTrailingTrivia().Add(SyntaxFactory.CarriageReturnLineFeed));
+            return Guard(compilationUnit.WithMembers(
+                SyntaxFactory.SingletonList(TriviaNormalizationHelper.Prefix(shells, importsTail))));
+        }
+
         BaseNamespaceDeclarationSyntax? nsDecl;
         SyntaxTriviaList beforeMembers = default;
         if (header.Text is null)
@@ -381,21 +389,27 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
                     TriviaNormalizationHelper.Prefix(declaration, importsTail))));
         }
 
-        var (scopedExterns, scopedTail) = TriviaNormalizationHelper.CopyNamespaceExterns(sourceType, sourceRoot);
+        var (scopedExterns, scopedUsings, scopedTail) =
+            TriviaNormalizationHelper.CopyHeaderImports(sourceType, sourceRoot);
         declaration = TriviaNormalizationHelper.Prefix(declaration, scopedTail);
+        var newLine = SyntaxFactory.CarriageReturnLineFeed;
         if (scopedExterns.Count > 0)
         {
-            var newLine = SyntaxFactory.CarriageReturnLineFeed;
             scopedExterns = scopedExterns.Replace(scopedExterns[0],
                 TriviaNormalizationHelper.Prefix(scopedExterns[0], [.. beforeMembers, newLine]));
-            nsDecl = nsDecl.WithExterns(scopedExterns);
+        }
+        else if (scopedUsings.Count > 0)
+        {
+            scopedUsings = scopedUsings.Replace(scopedUsings[0],
+                TriviaNormalizationHelper.Prefix(scopedUsings[0], [.. beforeMembers, newLine]));
         }
         else
         {
             declaration = TriviaNormalizationHelper.Prefix(declaration, beforeMembers);
         }
 
-        nsDecl = nsDecl.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(declaration));
+        nsDecl = nsDecl.WithExterns(scopedExterns).WithUsings(scopedUsings)
+            .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(declaration));
         if (header.Text is null && nsDecl is NamespaceDeclarationSyntax blockNamespace)
         {
             var closingBrace = blockNamespace.CloseBraceToken;

@@ -104,6 +104,12 @@ public sealed class ExtractMethodService : IExtractMethodService
                 GuidanceMessage: "Cannot extract: an async extracted method cannot return a ref struct type. Extract a synchronous helper or avoid returning the ref struct across await.");
         }
 
+        var typeParameters = CarriedTypeParameters.Collect(
+            semanticModel, movedStatements,
+            parameters.Select(parameter => parameter.Type).Concat(flowsOut.Select(output => output.Type)), ct);
+        if (CarriedTypeParameters.FindAttributeRefusal(typeParameters) is { } attributeRefusal)
+            return Refused(methodName, attributeRefusal);
+
         var returnValueAnnotation = new SyntaxAnnotation();
         var extractedMethodAnnotation = new SyntaxAnnotation();
         var callSiteAnnotation = new SyntaxAnnotation();
@@ -111,7 +117,7 @@ public sealed class ExtractMethodService : IExtractMethodService
         var isReadOnly = enclosingMember.Modifiers.Any(SyntaxKind.ReadOnlyKeyword);
         var (newMethod, callStatement) =
             BuildMethodAndCallSite(methodName, parameters, flowsOut, variablesDeclaredInRegion, isStatic,
-                isReadOnly, isAsync, semanticModel, enclosingMember.SpanStart,
+                isReadOnly, isAsync, typeParameters, semanticModel, enclosingMember.SpanStart,
                 movedStatements, returnValueAnnotation, extractedMethodAnnotation, callSiteAnnotation);
 
         var newRoot = ReplaceStatementsAndInsertMethod(
@@ -480,6 +486,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             bool isStatic,
             bool isReadOnly,
             bool isAsync,
+            IReadOnlyList<ITypeParameterSymbol> typeParameters,
             SemanticModel semanticModel,
             int returnTypePosition,
             List<StatementSyntax> movedStatements,
@@ -556,7 +563,8 @@ public sealed class ExtractMethodService : IExtractMethodService
         if (isAsync)
             modifiers.Add(SyntaxFactory.Token(SyntaxKind.AsyncKeyword));
 
-        var newMethod = SyntaxFactory.MethodDeclaration(returnType, IdentifierValidation.CreateMemberIdentifierToken(methodName))
+        var declaration = SyntaxFactory.MethodDeclaration(returnType, IdentifierValidation.CreateMemberIdentifierToken(methodName));
+        var newMethod = CarriedTypeParameters.Declare(declaration, typeParameters, semanticModel, returnTypePosition)
             .WithModifiers(SyntaxFactory.TokenList(modifiers))
             .WithParameterList(parameterList)
             .WithBody(body)
@@ -576,7 +584,8 @@ public sealed class ExtractMethodService : IExtractMethodService
                 })));
 
         ExpressionSyntax callExpression = SyntaxFactory.InvocationExpression(
-            SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(methodName)), arguments);
+            CarriedTypeParameters.CallName(IdentifierValidation.CreateMemberIdentifierToken(methodName), typeParameters),
+            arguments);
         if (isAsync)
             callExpression = SyntaxFactory.AwaitExpression(callExpression);
 
@@ -968,17 +977,24 @@ public sealed class ExtractMethodService : IExtractMethodService
                 "Only one occurrence of the expression was found. Use `extract_method_preview` for a single-site extraction; " +
                 "`extract_shared_expression_to_helper_preview` is intended for 2+ call sites.");
 
-        var helperMethod = BuildHelperMethod(
-            helperName, accessibilityToken, returnType,
-            AdjustSharedHelperParameters(exampleFreeVars, hits),
-            SharedExpressionUseSite.FoldUncapturedNameOf(
-                exampleExpression, exampleModel, exampleFreeVars.Select(variable => variable.Symbol), ct));
+        var typeParameters = CarriedTypeParameters.Collect(
+            exampleModel, [exampleExpression], exampleFreeVars.Select(variable => variable.Type).Prepend(returnType), ct);
+        if (CarriedTypeParameters.FindAttributeRefusal(typeParameters) is { } attributeRefusal)
+            throw new PublicInvalidOperationException(attributeRefusal);
+
+        var helperMethod = CarriedTypeParameters.Declare(
+            BuildHelperMethod(
+                helperName, accessibilityToken, returnType,
+                AdjustSharedHelperParameters(exampleFreeVars, hits),
+                SharedExpressionUseSite.FoldUncapturedNameOf(
+                    exampleExpression, exampleModel, exampleFreeVars.Select(variable => variable.Symbol), ct)),
+            typeParameters, exampleModel, exampleExpression.SpanStart);
         var ownerExpression = SyntaxFactory.ParseExpression(qualifiedOwner);
 
         // Rewrite hits grouped by document and insert the helper (phase 3), collecting per-document edits.
         var (accumulator, fileEdits) = await RewriteHitsAndFormatDocumentsAsync(
             solution, hits, exampleDocument, exampleType,
-            helperName, helperMethod, ownerExpression, ct)
+            helperName, helperMethod, typeParameters, ownerExpression, ct)
             .ConfigureAwait(false);
 
         // Verify the projected solution before any token exists (see SharedExpressionProjectionVerifier).
@@ -1183,6 +1199,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             TypeDeclarationSyntax exampleType,
             string helperName,
             MethodDeclarationSyntax helperMethod,
+            IReadOnlyList<ITypeParameterSymbol> typeParameters,
             ExpressionSyntax ownerExpression,
             CancellationToken ct)
     {
@@ -1210,6 +1227,7 @@ public sealed class ExtractMethodService : IExtractMethodService
                 h => (SyntaxNode)h.Expression,
                 h => BuildInvocation(
                     helperName,
+                    typeParameters,
                     h.FreeVariables,
                     h.NeedsQualifiedOwner ? ownerExpression : null,
                     h.Expression,
@@ -1386,6 +1404,7 @@ public sealed class ExtractMethodService : IExtractMethodService
 
     private static ExpressionSyntax BuildInvocation(
         string helperName,
+        IReadOnlyList<ITypeParameterSymbol> typeParameters,
         IReadOnlyList<FreeVariable> freeVariables,
         ExpressionSyntax? owner,
         ExpressionSyntax occurrence,
@@ -1395,7 +1414,7 @@ public sealed class ExtractMethodService : IExtractMethodService
             SyntaxFactory.SeparatedList(
                 freeVariables.Select(v => SyntaxFactory.Argument(VariableReference(v.Name)))));
 
-        var name = SyntaxFactory.IdentifierName(IdentifierValidation.CreateMemberIdentifierToken(helperName));
+        var name = CarriedTypeParameters.CallName(IdentifierValidation.CreateMemberIdentifierToken(helperName), typeParameters);
         ExpressionSyntax target = owner is null
             ? name
             : SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, owner, name);

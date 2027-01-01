@@ -71,7 +71,7 @@ internal static class NamespaceMemberClassifier
     {
         var name = GetContainingNamespaceName(node);
         var plain = new NamespaceHeader(name, null, false, false);
-        var refused = plain with { Unrepresentable = true };
+        var refused = plain with { Refusal = NamespaceHeader.UnrepeatableMessage };
         var root = node.SyntaxTree.GetRoot();
         var scopes = node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().ToArray();
         var text = root.ToFullString();
@@ -168,6 +168,9 @@ internal static class NamespaceMemberClassifier
 
         if (!interior)
             return plain;
+
+        if (scopes.Length > 1 && TriviaNormalizationHelper.DeclaresScopeImports(node))
+            return plain with { Refusal = NamespaceHeader.NestedImportsMessage };
 
         var names = scopes.Select(scope =>
         {
@@ -292,12 +295,16 @@ internal static class NamespaceMemberClassifier
 /// The namespace around a declaration. <c>Name</c> is its spelling in the loaded configuration.
 /// <c>Text</c> is null unless other configurations spell it differently; then it is the source header,
 /// directives and disabled branches included. <c>HasDelimiter</c> marks text that already holds its
-/// <c>;</c> or <c>{</c> (<c>OpensBlock</c>).
+/// <c>;</c> or <c>{</c> (<c>OpensBlock</c>). <c>Refusal</c> says why no new file can repeat the header.
 /// </summary>
 internal sealed record NamespaceHeader(
-    string Name, string? Text, bool HasDelimiter, bool OpensBlock, bool Unrepresentable = false)
+    string Name, string? Text, bool HasDelimiter, bool OpensBlock, string? Refusal = null)
 {
-    internal const string RefusalMessage =
+    internal const string NestedImportsMessage =
+        "Nested namespaces with their own usings under a conditional namespace header cannot be repeated. " +
+        "Make the header unconditional or merge the namespaces, then split.";
+
+    internal const string UnrepeatableMessage =
         "The namespace around this type differs between build configurations in a way a new file cannot repeat " +
         "(its nesting or braces depend on a conditional). Make the namespace declarations the same in every " +
         "configuration, then split.";

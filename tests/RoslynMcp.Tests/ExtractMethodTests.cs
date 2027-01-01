@@ -948,15 +948,98 @@ public sealed class ExtractMethodTests : IsolatedWorkspaceTestBase
         "    private int count;\n\n    public void Run()\n    {\n        System.Action<int> reset = count =>\n        {\n            count = 5;\n        };\n        reset(1);\n    }",
         "count = 5;",
         "the parameter 'count'")]
-    [DataRow(
-        "    private class T { }\n\n    public void Run<T>()\n    {\n        System.Console.WriteLine(typeof(T));\n    }",
-        "System.Console.WriteLine(typeof(T));",
-        "the type parameter 'T'")]
     public async Task ExtractMethod_UncarriedParameter_Refuses(string members, string selectedLine, string expectedGuidance)
     {
-        // Break it guards: data flow reports no input for a write-only parameter or a type parameter, so the
-        // name binds to the same-named field or type in the new method and compiles with changed behavior.
+        // Break it guards: data flow reports no input for a write-only parameter, so the name binds to the
+        // same-named field in the new method and compiles with changed behavior.
         await AssertExtractionRefusedAsync(Probe(members), selectedLine, selectedLine, expectedGuidance);
+    }
+
+    [TestMethod]
+    // The type parameter appears in the body only, with constraints that need a qualified, annotated type.
+    [DataRow(
+        "    public void Run<T>(T seed) where T : class, System.IComparable<T>?\n    {\n        T? local = default(T);\n        System.Console.WriteLine(local?.CompareTo(seed));\n    }",
+        "T? local = default(T);", "System.Console.WriteLine(local?.CompareTo(seed));",
+        "Extracted<T>(seed);", "where T : class, System.IComparable<T>?")]
+    // The type parameter appears in the signature only, and its constraint names an outer one.
+    [DataRow(
+        "    public void Run<U>(U u)\n    {\n        void Inner<T>(T x) where T : U\n        {\n            var y = x;\n            System.Console.WriteLine(y);\n        }\n\n        Inner(u);\n    }",
+        "var y = x;", "System.Console.WriteLine(y);",
+        "Extracted<U, T>(x);", "where T : U")]
+    // A nested type of the same name must not take the place of the type parameter.
+    [DataRow(
+        "    private class T { }\n\n    public void Run<T>()\n    {\n        System.Console.WriteLine(typeof(T));\n    }",
+        "System.Console.WriteLine(typeof(T));", "System.Console.WriteLine(typeof(T));",
+        "Extracted<T>();", "Extracted<T>()")]
+    // A generic local function that moves with the selection keeps its own type parameter.
+    [DataRow(
+        "    public void Run()\n    {\n        void Log<V>(V v) => System.Console.WriteLine(v);\n        Log(1);\n    }",
+        "void Log<V>(V v) => System.Console.WriteLine(v);", "Log(1);",
+        "Extracted();", "void Extracted()")]
+    public async Task ExtractMethod_MethodTypeParameters_AreCarriedAndCompile(
+        string members, string firstLine, string lastLine, string expectedCall, string expectedDeclaration)
+    {
+        // Break it guards: a method type parameter is not in scope in the sibling method, so the new method
+        // must declare it, with its constraints, and the call must pass it.
+        var source = "#nullable enable\n" + Probe(members);
+        var lines = source.Split('\n');
+        var first = Array.FindIndex(lines, line => line.Trim() == firstLine);
+        var last = Array.FindLastIndex(lines, line => line.Trim() == lastLine);
+
+        var (diff, compileResult) = await RunExtractAndCompileAsync(
+            "Probe.cs", source, startLine: first + 1, startColumn: lines[first].IndexOf(firstLine, StringComparison.Ordinal) + 1,
+            endLine: last + 1, endColumn: lines[last].Length + 1, "Extracted");
+
+        StringAssert.Contains(diff, expectedCall, $"Diff:\n{diff}");
+        StringAssert.Contains(diff, expectedDeclaration, $"Diff:\n{diff}");
+        Assert.IsTrue(compileResult.Success, $"Errors: {FormatDiagnostics(compileResult)}\n{diff}");
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_MutatedStructTypeParameter_KeepsRuntimeBehavior()
+    {
+        // Break it guards: a value-type type parameter passed by value loses the mutation the selection makes.
+        const string selectedLine = "c.Bump();";
+        var source = Probe(
+            "    private interface IBump { void Bump(); int Get(); }",
+            "    private struct Counter : IBump { private int _n; public void Bump() => _n++; public int Get() => _n; }",
+            "    private static int Act<T>(T c) where T : struct, IBump",
+            "    {",
+            "        " + selectedLine,
+            "        return c.Get();",
+            "    }",
+            "    public static int Run() => Act(new Counter());");
+        var lines = source.Split('\n');
+        var line = Array.FindIndex(lines, candidate => candidate.Trim() == selectedLine);
+
+        var actual = await PreviewFixtureAsync(
+            "Probe.cs", source, line + 1, 9, line + 1, lines[line].Length + 1, "Extracted",
+            async (preview, workspaceId, _) =>
+            {
+                Assert.AreNotEqual(string.Empty, preview.PreviewToken, preview.GuidanceMessage);
+                var applyResult = await RefactoringService.ApplyRefactoringAsync(
+                    preview.PreviewToken, "test_apply", CancellationToken.None);
+                Assert.IsTrue(applyResult.Success, "Apply must succeed.");
+                return await CompiledFixtureRunner.RunAsync(
+                    WorkspaceManager.GetCurrentSolution(workspaceId), "SampleLib.Probe");
+            });
+
+        Assert.AreEqual(1, actual);
+    }
+
+    [TestMethod]
+    public async Task ExtractMethod_AttributedTypeParameter_Refuses()
+    {
+        // Break it guards: the new method would drop the attribute and with it the contract it states.
+        var source = Probe(
+            "    private sealed class MarkAttribute : System.Attribute { }",
+            "    public void Run<[Mark] T>()",
+            "    {",
+            "        System.Console.WriteLine(typeof(T));",
+            "    }");
+        await AssertExtractionRefusedAsync(
+            source, "System.Console.WriteLine(typeof(T));", "System.Console.WriteLine(typeof(T));",
+            "the type parameter 'T', whose attributes");
     }
 
     [TestMethod]
