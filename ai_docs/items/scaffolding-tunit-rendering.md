@@ -1,6 +1,6 @@
 # scaffolding-tunit-rendering — Scaffold TUnit tests in TUnit projects
 
-**row:** `scaffolding-tunit-rendering` · **pri:** `Medium` · **size:** `L` · **deps:** `scaffolding-test-project-evaluated-detection`
+**row:** `scaffolding-tunit-rendering` · **pri:** `Medium` · **size:** `L`
 
 ## Anchors
 

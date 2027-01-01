@@ -15,3 +15,7 @@
 ## Evidence
 
 - I5: P2, origin pre-existing since 5e366ec0 (PR 2308). All four red on base 53ed7a4e (expected 9, actual 10).
+
+## Notes
+
+2026-12-31 remediation: still red, all four, on base 55a4e163 (same assertion).
