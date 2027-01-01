@@ -64,15 +64,13 @@ public interface IFileWatcherService : IDisposable
     ///     <c>workspace_reload</c>.</description></item>
     ///   <item><description><see cref="StaleReasons.Apply"/> — the staleness was recorded by the
     ///     server's own <c>TryApplyChanges</c>/edit path. Auto-reload is safe.</description></item>
-    ///   <item><description><see cref="StaleReasons.Restore"/> — an undo / revert path touched
-    ///     on-disk files and re-seeded the watcher state. Auto-reload is safe.</description></item>
     /// </list>
     /// </summary>
     string? GetStaleReason(string workspaceId);
 
     /// <summary>
     /// Programmatically marks the workspace as stale with the given reason. Used by the server
-    /// to distinguish its own apply/restore writes from genuinely external edits. Semantics
+    /// to distinguish its own apply writes from genuinely external edits. Semantics
     /// are <em>last-writer-wins</em> within a single stale window: each call overwrites the
     /// prior reason until <see cref="ClearStaleIfLoadInputsUnchanged"/> resets the slate.
     /// </summary>
@@ -88,7 +86,7 @@ public interface IFileWatcherService : IDisposable
     /// <remarks>
     /// No time is compared with a clock. An <see cref="StaleReasons.ExternalEdit"/> mark that names no
     /// file (<see cref="MarkStale"/>) keeps the workspace stale until the next record.
-    /// <see cref="StaleReasons.Apply"/> and <see cref="StaleReasons.Restore"/> marks never keep the
+    /// <see cref="StaleReasons.Apply"/> marks never keep the
     /// workspace stale here: the server's own writes are on disk before a reload starts. Returns
     /// <see langword="true"/> when the flag was cleared; <see langword="false"/> when it was kept
     /// (nothing changes: flag, reason and pending <see cref="WaitForStaleAsync"/> waiters are left
@@ -120,10 +118,4 @@ public static class StaleReasons
     /// Auto-reload is safe; write-preview tools do not need to refuse.
     /// </summary>
     public const string Apply = "apply";
-
-    /// <summary>
-    /// The workspace became stale because an undo / revert path rewrote files to their
-    /// pre-apply contents. Auto-reload is safe.
-    /// </summary>
-    public const string Restore = "restore";
 }

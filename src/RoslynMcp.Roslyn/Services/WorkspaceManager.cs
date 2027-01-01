@@ -718,7 +718,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         }
 
         // reload-clearstale-swallows-midreload-watcher-event: clear only when every file marked since
-        // the capture still matches it. Apply/Restore marks are the server's own writes, already on
+        // the capture still matches it. Apply marks are the server's own writes, already on
         // disk before the load began, so they are cleared; a delayed or duplicate watcher event for a
         // write that preceded the capture matches it and is cleared too.
         _fileWatcher.ClearStaleIfLoadInputsUnchanged(workspaceId, generation);
