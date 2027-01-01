@@ -1,6 +1,6 @@
 # split-service-copy-namespace-scoped-usings — Copy namespace-scoped usings into split_service_with_di partition files
 
-**row:** `split-service-copy-namespace-scoped-usings` · **pri:** `Medium` · **size:** `M` · **deps:** `split-service-forward-ref-out-in-arguments`
+**row:** `split-service-copy-namespace-scoped-usings` · **pri:** `Medium` · **size:** `M`
 
 ## Anchors
 
