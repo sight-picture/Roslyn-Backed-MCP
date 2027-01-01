@@ -646,7 +646,7 @@ internal static class ExtractMethodSafety
 
     // The CS86xx and CS87xx ranges hold the nullable-analysis warnings and a few others, such as CS8656 (a readonly
     // member copying `this`). A new one of either kind means the result does not behave like the original.
-    private static bool BreaksTheOriginal(Diagnostic diagnostic) =>
+    internal static bool BreaksTheOriginal(Diagnostic diagnostic) =>
         InterfaceNullableProjection.IsError(diagnostic)
         || (diagnostic.Severity == DiagnosticSeverity.Warning
             && (diagnostic.Id.StartsWith("CS86", StringComparison.Ordinal)

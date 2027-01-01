@@ -23,7 +23,7 @@ internal sealed record ProjectedHelper(
 /// <summary>
 /// The post-rewrite seam of <c>extract_shared_expression_to_helper_preview</c>: checks the projected (rewritten) solution
 /// before a preview token is stored. Each step returns a refusal message; later steps (capture timing) are added here.
-/// Compiler-error and call-site checks need the compiler's own binding of the projected code, which only exists after
+/// Compiler-diagnostic and call-site checks need the compiler's own binding of the projected code, which only exists after
 /// the rewrite.
 /// </summary>
 internal static class SharedExpressionProjectionVerifier
@@ -42,8 +42,8 @@ internal static class SharedExpressionProjectionVerifier
         Solution baseline, Solution projected, ProjectedHelper helper, IReadOnlyList<ProjectedHit> hits,
         CancellationToken ct)
     {
-        // Compile errors first: the binding comparisons assume the projection binds.
-        return await VerifyNoIntroducedErrorsAsync(baseline, projected, helper.ExampleDocument.Project.Id, ct)
+        // Compile delta first: the binding comparisons assume the projection binds.
+        return await VerifyNoIntroducedDiagnosticsAsync(baseline, projected, helper.ExampleDocument.Project.Id, ct)
                 .ConfigureAwait(false)
             ?? await VerifyCallSitesAsync(projected, hits, ct).ConfigureAwait(false)
             ?? await VerifyHelperBodyAsync(projected, helper, ct).ConfigureAwait(false);
@@ -99,18 +99,21 @@ internal static class SharedExpressionProjectionVerifier
 
     /// <summary>
     /// The rewritten project and every project depending on it must not gain compiler errors, e.g. a private helper
-    /// called through the owner type from another type (CS0122) or a helper call in an expression-only position.
+    /// called through the owner type from another type (CS0122) or a helper call in an expression-only position, nor
+    /// nullable warnings: the helper's signature and body do not see the null state proven at each original site.
     /// </summary>
-    private static async Task<string?> VerifyNoIntroducedErrorsAsync(
+    private static async Task<string?> VerifyNoIntroducedDiagnosticsAsync(
         Solution baseline, Solution projected, ProjectId project, CancellationToken ct)
     {
-        var introduced = await PreviewCompilationDelta.IntroducedErrorsAsync(
-            baseline, projected, [project], PreviewCompilationDelta.DocumentKey, ct).ConfigureAwait(false);
+        var introduced = await PreviewCompilationDelta.IntroducedDiagnosticsAsync(
+            baseline, projected, [project], PreviewCompilationDelta.DocumentKey,
+            ExtractMethodSafety.BreaksTheOriginal, ct).ConfigureAwait(false);
         if (introduced.Count == 0) return null;
 
-        return "The shared helper rewrite would introduce compiler errors (" +
-            InterfaceNullableProjection.FormatIds(introduced.Select(error => error.Diagnostic)) +
-            "). Choose a helper accessibility every matching site can call, or narrow the extraction scope.";
+        return "The shared helper rewrite would introduce compiler errors or nullable warnings (" +
+            InterfaceNullableProjection.FormatIds(introduced.Select(finding => finding.Diagnostic)) +
+            "). Choose a helper accessibility every matching site can call, select a different example, " +
+            "or narrow the extraction scope.";
     }
 
     /// <summary>
