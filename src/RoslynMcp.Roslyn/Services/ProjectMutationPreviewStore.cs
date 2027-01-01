@@ -6,16 +6,16 @@ public sealed class ProjectMutationPreviewStore : BoundedStore<ProjectMutationPr
 {
     public ProjectMutationPreviewStore(int maxEntries = 20, TimeSpan ttl = default) : base(maxEntries, ttl) { }
 
-    public string Store(string workspaceId, string projectFilePath, string updatedContent, int workspaceVersion, string description, bool diffTruncated)
+    public string Store(string workspaceId, string projectFilePath, string updatedContent, string? sourceSha256, int workspaceVersion, string description, bool diffTruncated)
     {
-        return StoreEntry(new Entry(workspaceId, projectFilePath, updatedContent, workspaceVersion, description, diffTruncated, DateTime.UtcNow));
+        return StoreEntry(new Entry(workspaceId, projectFilePath, updatedContent, sourceSha256, workspaceVersion, description, diffTruncated, DateTime.UtcNow));
     }
 
-    public (string WorkspaceId, string ProjectFilePath, string UpdatedContent, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
+    public (string WorkspaceId, string ProjectFilePath, string UpdatedContent, string? SourceSha256, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
     {
         var entry = RetrieveEntry(token);
         if (entry is null) return null;
-        return (entry.WorkspaceId, entry.ProjectFilePath, entry.UpdatedContent, entry.WorkspaceVersion, entry.Description, entry.DiffTruncated);
+        return (entry.WorkspaceId, entry.ProjectFilePath, entry.UpdatedContent, entry.SourceSha256, entry.WorkspaceVersion, entry.Description, entry.DiffTruncated);
     }
 
     public IReadOnlyList<string>? PeekChangedPaths(string token)
@@ -28,6 +28,7 @@ public sealed class ProjectMutationPreviewStore : BoundedStore<ProjectMutationPr
         string WorkspaceId,
         string ProjectFilePath,
         string UpdatedContent,
+        string? SourceSha256,
         int WorkspaceVersion,
         string Description,
         bool DiffTruncated,

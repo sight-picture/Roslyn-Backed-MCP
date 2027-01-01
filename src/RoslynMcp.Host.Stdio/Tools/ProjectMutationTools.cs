@@ -231,7 +231,7 @@ public static class ProjectMutationTools
     [McpServerTool(Name = "apply_project_mutation", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("project-mutation", "experimental", false, true,
         "Apply a previously previewed project file mutation."),
-     Description("Apply a previously previewed project file mutation using its preview token.")]
+     Description("Apply a previously previewed project file mutation using its preview token. Refuses, writing nothing, when the file changed since the preview.")]
     public static Task<string> ApplyProjectMutation(
         IWorkspaceExecutionGate gate,
         IProjectMutationService projectMutationService,
