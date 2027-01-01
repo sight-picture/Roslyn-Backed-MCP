@@ -233,8 +233,7 @@ internal static partial class SplitServiceOwnership
 
                     var name = originalNames.ElementAtOrDefault(i)?.Identifier.ValueText;
                     throw new PublicInvalidOperationException(
-                        $"{ToolName} would change what '{name}' binds to in a member moving to partitions[{index}], " +
-                        "for example through a namespace-scoped using the partition file does not carry. " +
+                        $"{ToolName} would change what '{name}' binds to in a member moving to partitions[{index}]. " +
                         "Qualify the name in the source, then split.");
                 }
             }
