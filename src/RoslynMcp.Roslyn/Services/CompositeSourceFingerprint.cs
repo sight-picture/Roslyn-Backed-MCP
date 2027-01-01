@@ -133,10 +133,10 @@ public sealed record CompositeSourceFingerprint(string FilePath, bool Exists, st
         return current is not null && string.Equals(DecodeText(current), final.UpdatedContent ?? string.Empty, StringComparison.Ordinal);
     }
 
-    private static CompositeSourceFingerprint Of(string path, byte[]? bytes) =>
+    internal static CompositeSourceFingerprint Of(string path, byte[]? bytes) =>
         new(path, bytes is not null, bytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(bytes)));
 
-    private static string DecodeText(byte[] bytes)
+    internal static string DecodeText(byte[] bytes)
     {
         using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();

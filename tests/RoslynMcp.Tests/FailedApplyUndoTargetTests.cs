@@ -233,7 +233,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         var target = fixture.GetPath("SampleLib", "BlockedMutation.csproj");
         Directory.CreateDirectory(target);
         var service = CreateProjectMutation(Services.WorkspaceManager, out var previews);
-        var token = previews.Store(id, target, "<Project />", Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
+        var token = previews.Store(id, target, "<Project />", sourceSha256: null, Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
         var result = await service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None);
         Assert.IsFalse(result.Success);
         Assert.AreEqual("Failed to apply project mutation.", result.Error);
@@ -260,7 +260,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             ? throw new OperationCanceledException("Diagnostic cancellation after verified replacement")
             : throw new IOException("Diagnostic reload failure after verified replacement");
         var service = CreateProjectMutation(manager, out var previews);
-        var token = previews.Store(id, project, content, Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
+        var token = previews.Store(id, project, content, CompositeSourceFingerprint.Of(project, original).Sha256, Services.WorkspaceManager.GetCurrentVersion(id), "B", diffTruncated: false);
         if (cancel)
         {
             await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None));
@@ -272,6 +272,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             Assert.AreEqual("Failed to apply project mutation.", result.Error);
         }
         StringAssert.Contains(await File.ReadAllTextAsync(project), "<!-- B -->");
+        Assert.IsNull(previews.Retrieve(token), "A token whose content was written must be spent.");
         await RequireRecoveryAsync(id, prior, project, original, "Project mutation");
     }
 
@@ -404,7 +405,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         else
         {
             var service = CreateProjectMutation(Services.WorkspaceManager, out var previews);
-            var token = previews.Store(id, project, "<Project", version, "B", diffTruncated: false);
+            var token = previews.Store(id, project, "<Project", CompositeSourceFingerprint.Of(project, original).Sha256, version, "B", diffTruncated: false);
             result = await service.ApplyProjectMutationAsync(token, force: false, CancellationToken.None);
         }
 
