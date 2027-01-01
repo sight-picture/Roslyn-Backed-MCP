@@ -1,6 +1,6 @@
 # preview-token-survives-non-lowering-undo — preview-token-survives-non-lowering-undo
 
-**row:** `preview-token-survives-non-lowering-undo` · **pri:** `Medium` · **size:** `S` · **verified:** `eaabcb3689bb91dbded80cac0f19d37eaf3fa74e` · **deps:** `undo-plan-token-version-equality-survives-undo`
+**row:** `preview-token-survives-non-lowering-undo` · **pri:** `Medium` · **size:** `S` · **deps:** `undo-plan-token-version-equality-survives-undo`
 
 ## Anchors
 
