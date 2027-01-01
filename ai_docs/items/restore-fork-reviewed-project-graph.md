@@ -1,36 +1,23 @@
-# restore-fork-reviewed-project-graph — Replay and restore the reviewed fork graph
+# restore-fork-reviewed-project-graph — Qualify the complete reviewed fork graph contract
 
-**row:** `restore-fork-reviewed-project-graph` · **pri:** `Medium` · **size:** `L`
+**row:** `restore-fork-reviewed-project-graph` · **pri:** `Medium` · **size:** `S` · **deps:** `fork-verify-replayed-graph-fidelity,fork-rebase-stale-preview`
 
 ## Anchors
 
-- `src/RoslynMcp.Roslyn/Services/WorkspaceForkApplyService.cs:248` — copy/replay admission; strict version check324; raw restore770 (invocation796); document-only replay848.
-- `src/RoslynMcp.Roslyn/Services/ForkGraphPreparation.cs:46` — native copied-graph evaluation and source isolation.
-- `src/RoslynMcp.Roslyn/Services/RestoreInvocationPlanner.cs:26` — shared native inventory; nullable-root planning134; invocation rendering256.
-- `src/RoslynMcp.Roslyn/Services/RefactoringService.cs:838` — existing shared source preview rebase implementation (apply boundary314).
-- `src/RoslynMcp.Roslyn/Services/ProjectReferenceMutationRenderer.cs:14` — shared physical project mutation planning; policy decision71.
-- `tests/RoslynMcp.Tests/Workspace/WorkspaceForkGraphReplayTests.cs:14` — existing landed fork preservation tests.
+- `tests/RoslynMcp.Tests/Workspace/WorkspaceForkGraphReplayTests.cs`
 
 ## Acceptance
 
-- [ ] Capture every relevant source project's nullable package root before copying fork exclusions. Reuse the shared required restore plan; preserve platform identity, one target invocation for uniform roots, dependency-order invocations with --no-dependencies for mixed roots, and one continuing total timeout/cancellation budget.
-- [ ] Rebase a representable ordinary reference-changing preview onto current source state; retain sibling edits and reference metadata. Prepare the shared physical mutation plan before creating/copying a fork; refuse concrete unrepresentable snapshots before copy or runner effects without blanket-refusing representable references.
-- [ ] Replay that intended physical project/document plan, then verify copied/evaluated contexts, reference/item metadata and Compile inventory against the reviewed intended graph and source-isolation boundary before restore. Preserve encoding, rollback, source snapshot/bytes/version/token/Undo authority and later source redemption.
-- [ ] Observe real public move, extract-interface and dependency-inversion producers fail on old behavior. Compare reviewed project-file effects to actual fork and source graphs; exercise uniform/mixed/missing roots, rebase, ownership, cancellation/deadline, reload, expiry, no-copy refusal and failure rollback. Preserve all landed apply/undo/rebase/diff cases.
-- [ ] Complete fresh independent plan/implementation reviews, the complete serialized producer and hosted Windows/Linux/SDK-floor qualification. Partial or earlier scoped green receipts never close this row.
-- [ ] Each test scenario in Evidence is red on main, or recorded as a passing control, before implementation.
-- [ ] ADR plus CHANGELOG migration note for fork rebasing stale previews instead of refusing them, and for refusing previews that carry project XML as a document.
-
-## Scope
-
-- One complete intended-snapshot projection contract: source capture, preparation, fork replay and fidelity verification ship together when independently correct.
-- Re-derive and decompose this L remainder into independently correct dependency-chained implementation slices before writing code. Preserve every acceptance obligation during decomposition; five current production anchors and the preserved unmerged helper describe the investigation boundary, not an approved six-file patch.
-- File counts guide reviewability; the obsolete four-file cap does not justify a partial repair.
-- Reuse existing rebase, renderer and native evaluator seams. No copied service implementation, new graph walker, owned BuildHost, compiler certificate or directory lease machinery is authorized.
-- Landed source-isolation and document-encoding protection remains authoritative. Recheck all future dependencies against tests; parent closure is not evidence this row or its future prerequisites are satisfied.
-- Delivered prerequisites: `fork-evaluated-source-isolation` and `document-set-project-file-undo-capture`; both implementations are merged. No dependency on the parent restore row is added.
+- [ ] Real public move, extract-interface and dependency-inversion previews, combined with rebase and mixed roots: reviewed project-file effects equal the fork (apart from the owned admission Import [R1-5]) and the later source apply.
+- [ ] Combined matrix: ownership, cancellation/deadline, reload, expiry, no-copy refusal, failure rollback; landed apply/undo/rebase/diff cases pass.
+- [ ] Fresh independent plan/implementation reviews, the complete serialized producer and hosted Windows/Linux/SDK-floor qualification of the combined head. Earlier scoped green receipts do not close this row.
+- [ ] Every scenario from the slices and the pre-split evidence is listed as red-on-base or passing control.
 
 ## Evidence
+
+- Closing slice of the original row. [R1-note] Rewriting the live item MUST keep its Evidence, Notes and Parent scope transfer sections.
+
+### Pre-split evidence
 
 | Evidence | Meaning / limit |
 |---|---|
