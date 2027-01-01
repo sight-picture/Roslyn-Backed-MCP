@@ -472,17 +472,21 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
     }
 
     [TestMethod]
-    public async Task FindAllByMetadataNameAsync_DedupesMetadataCandidatesBySymbolHandle()
+    [DataRow("System.Xml.XmlException", "XmlException")]
+    [DataRow("System.Xml.XmlException`1", "XmlException<T>")]
+    public async Task FindAllByMetadataNameAsync_DedupesMetadataCandidatesBySymbolHandle(
+        string metadataName, string declaration)
     {
-        // System.Xml.XmlException can surface through multiple metadata assemblies. The
-        // emitted handle intentionally omits assembly identity, so those candidates are
-        // indistinguishable to clients unless the disambiguation path collapses them first.
+        // System.Xml.XmlException can surface through multiple metadata assemblies. A
+        // non-generic type's handle intentionally omits assembly identity, so those candidates
+        // are indistinguishable to clients unless the disambiguation path collapses them first.
+        // A generic type's handle carries the assembly and must still collapse.
         var references = new[]
         {
             MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
         };
-        var xmlCarrierA = CreateXmlExceptionMetadataReference("XmlCarrierA", references);
-        var xmlCarrierB = CreateXmlExceptionMetadataReference("XmlCarrierB", references);
+        var xmlCarrierA = CreateXmlExceptionMetadataReference("XmlCarrierA", references, declaration);
+        var xmlCarrierB = CreateXmlExceptionMetadataReference("XmlCarrierB", references, declaration);
 
         using var workspace = new AdhocWorkspace();
         var solution = workspace.CurrentSolution;
@@ -491,7 +495,7 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
 
         var candidates = await SymbolHandleSerializer.FindAllByMetadataNameAsync(
             solution,
-            "System.Xml.XmlException",
+            metadataName,
             CancellationToken.None);
 
         var handles = candidates
@@ -754,12 +758,13 @@ public sealed class SymbolDisambiguationElicitationTests : IsolatedWorkspaceTest
 
     private static MetadataReference CreateXmlExceptionMetadataReference(
         string assemblyName,
-        IReadOnlyList<MetadataReference> references)
+        IReadOnlyList<MetadataReference> references,
+        string declaration)
     {
-        var syntaxTree = CSharpSyntaxTree.ParseText("""
+        var syntaxTree = CSharpSyntaxTree.ParseText($$"""
             namespace System.Xml;
 
-            public sealed class XmlException
+            public sealed class {{declaration}}
             {
             }
             """);

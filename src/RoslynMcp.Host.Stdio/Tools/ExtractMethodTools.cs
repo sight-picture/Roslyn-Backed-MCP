@@ -63,7 +63,7 @@ public static class ExtractMethodTools
     /// occurrences, incompatible free-variable types, and cross-type matches unless explicitly
     /// allowed. It also refuses occurrences that need a variable or a compile-time constant, leaves
     /// occurrences inside expression trees unchanged, and refuses a rewrite that would introduce
-    /// compiler errors or re-bind the surrounding expression.
+    /// compiler errors or nullable warnings, or re-bind the surrounding expression.
     /// </remarks>
     [McpServerTool(Name = "extract_shared_expression_to_helper_preview", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [McpToolMetadata("refactoring", "experimental", true, false,
