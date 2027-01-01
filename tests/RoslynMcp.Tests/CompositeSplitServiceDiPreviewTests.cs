@@ -397,24 +397,48 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         StringAssert.Contains(error.Message, "mutable state '_n'");
     }
 
-    // Guards: a moved name keeps its meaning; breaks if a namespace-scoped alias the partition file
-    // does not carry rebinds it to another type that also compiles.
+    // Guards: a partition repeats the source's namespace scopes and their usings; breaks if they are
+    // dropped, or flattened into one namespace so that an outer alias wins over the inner one.
+    [TestMethod]
+    [DataRow("SampleLib.Inner.AliasService", 2,
+        "namespace SampleLib.Inner\n{\n    using Clock = SampleLib.Other.OtherClock;\n\n" +
+        "    public sealed class AliasService\n    {\n        public int Alpha() => Clock.Now();\n    }\n}\n")]
+    [DataRow("SampleLib.Inner.ShadowService", 6,
+        "namespace SampleLib\n{\n    using Clock = SampleLib.Other.OtherClock;\n\n    namespace Inner\n    {\n" +
+        "        using System.Linq;\n        using Clock = SampleLib.Other.ThirdClock;\n\n" +
+        "        public sealed class ShadowService\n        {\n" +
+        "            public int Alpha() => Enumerable.Repeat(Clock.Now(), 2).Sum();\n        }\n    }\n}\n")]
+    public async Task Split_Service_With_Di_Preview_Keeps_What_Moved_Names_Bind_To_Under_Namespace_Usings(
+        string typeName, int expected, string declaration)
+    {
+        const string clocks =
+            "namespace SampleLib\n{\n    public static class Clock { public static int Now() => 1; }\n}\n\n" +
+            "namespace SampleLib.Other\n{\n    public static class OtherClock { public static int Now() => 2; }\n" +
+            "    public static class ThirdClock { public static int Now() => 3; }\n}\n\n";
+        var shortName = typeName[(typeName.LastIndexOf('.') + 1)..];
+        await using var workspace = await ApplySplitAsync(shortName, clocks + declaration, "Alpha");
+
+        await WithSampleLibAsync(workspace, assembly =>
+            Assert.AreEqual(expected, Invoke(Construct(assembly.GetType(typeName, throwOnError: true)!), "Alpha")));
+    }
+
+    // Guards: the binding gate. Breaks if a moved name that the generated partition type shadows is
+    // previewed: the output compiles, but `typeof` would answer with another type.
     [TestMethod]
     public async Task Split_Service_With_Di_Preview_Refuses_A_Moved_Name_That_Would_Bind_Elsewhere()
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var serviceFilePath = workspace.GetPath("SampleLib", "AliasService.cs");
         await File.WriteAllTextAsync(serviceFilePath,
-            "namespace SampleLib\n{\n    public static class Clock { public static int Now() => 1; }\n}\n\n" +
-            "namespace SampleLib.Other\n{\n    public static class OtherClock { public static int Now() => 2; }\n}\n\n" +
-            "namespace SampleLib.Inner\n{\n    using Clock = SampleLib.Other.OtherClock;\n\n" +
-            "    public sealed class AliasService\n    {\n        public int Alpha() => Clock.Now();\n    }\n}\n");
+            "namespace SampleLib\n{\n    public static class AliasServiceA { }\n}\n\n" +
+            "namespace SampleLib.Inner\n{\n    public sealed class AliasService\n    {\n" +
+            "        public string Alpha() => typeof(AliasServiceA).FullName!;\n    }\n}\n");
         await workspace.LoadAsync(CancellationToken.None);
 
         var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             PreviewSplitAsync(workspace, serviceFilePath, "AliasService", "Alpha"));
 
-        StringAssert.Contains(error.Message, "bind");
+        StringAssert.Contains(error.Message, "would change what 'AliasServiceA' binds to");
     }
 
     // composite-preview-complete-review: turns red if a truncated split-service diff yields a token.

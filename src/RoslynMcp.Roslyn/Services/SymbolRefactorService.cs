@@ -392,9 +392,9 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             ?? throw new InvalidOperationException($"Source file '{sourceFilePath}' must have a parent directory.");
 
         var namespaceHeader = NamespaceMemberClassifier.ReadContainingNamespaceHeader(typeDeclaration);
-        if (namespaceHeader.Unrepresentable)
+        if (namespaceHeader.Refusal is { } refusal)
         {
-            throw new PublicInvalidOperationException(NamespaceHeader.RefusalMessage);
+            throw new PublicInvalidOperationException(refusal);
         }
 
         var (externs, usings, importsTail) = TriviaNormalizationHelper.CopyFileImports(root);
@@ -537,9 +537,20 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .WithMembers(SyntaxFactory.List(partitionMembers));
 
         var compilationUnit = SyntaxFactory.CompilationUnit().WithExterns(context.Externs).WithUsings(context.Usings);
-        var (scopedExterns, scopedTail) = TriviaNormalizationHelper.CopyNamespaceExterns(context.TypeDeclaration, context.Root);
-        compilationUnit = WrapInNamespace(compilationUnit, context.Namespace.Name, scopedExterns,
-            TriviaNormalizationHelper.Prefix(classDecl, scopedTail), receivingOptions);
+        if (context.Namespace.Text is null &&
+            TriviaNormalizationHelper.DeclaresScopeImports(context.TypeDeclaration))
+        {
+            compilationUnit = compilationUnit.WithMembers(SyntaxFactory.SingletonList(
+                TriviaNormalizationHelper.WrapInSourceNamespaces(context.TypeDeclaration, classDecl)));
+        }
+        else
+        {
+            var (scopedExterns, scopedUsings, scopedTail) =
+                TriviaNormalizationHelper.CopyHeaderImports(context.TypeDeclaration, context.Root);
+            compilationUnit = WrapInNamespace(compilationUnit, context.Namespace.Name, scopedExterns, scopedUsings,
+                TriviaNormalizationHelper.Prefix(classDecl, scopedTail), receivingOptions);
+        }
+
         var wrapped = compilationUnit.Members[0];
         compilationUnit = compilationUnit.ReplaceNode(
             wrapped, TriviaNormalizationHelper.Prefix(wrapped, context.ImportsTail)).NormalizeWhitespace();
@@ -1038,6 +1049,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         CompilationUnitSyntax compilationUnit,
         string namespaceName,
         SyntaxList<ExternAliasDirectiveSyntax> externs,
+        SyntaxList<UsingDirectiveSyntax> usings,
         MemberDeclarationSyntax member,
         CSharpParseOptions receivingOptions)
     {
@@ -1047,7 +1059,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             return compilationUnit.WithMembers(SyntaxFactory.SingletonList(member));
         }
 
-        var nsDecl = namespaceDeclaration.WithExterns(externs).WithMembers(SyntaxFactory.SingletonList(member));
+        var nsDecl = namespaceDeclaration.WithExterns(externs).WithUsings(usings)
+            .WithMembers(SyntaxFactory.SingletonList(member));
         return compilationUnit.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(nsDecl));
     }
 
@@ -1065,14 +1078,18 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         var scope = normalized as BaseNamespaceDeclarationSyntax
             ?? throw InvalidOperationErrors.Internal("A conditional namespace needs a normalized namespace to replace.");
         var externs = scope.Externs;
+        var usings = scope.Usings;
         var members = scope.Members;
         if (externs.Count > 0)
             externs = externs.Replace(externs[0], TriviaNormalizationHelper.Prefix(externs[0], beforeMembers));
+        else if (usings.Count > 0)
+            usings = usings.Replace(usings[0], TriviaNormalizationHelper.Prefix(usings[0], beforeMembers));
         else
             members = members.Replace(members[0], TriviaNormalizationHelper.Prefix(members[0], beforeMembers));
         return compilationUnit.ReplaceNode(scope, TriviaNormalizationHelper
             .Prefix(conditional, scope.GetLeadingTrivia())
             .WithExterns(externs)
+            .WithUsings(usings)
             .WithMembers(members));
     }
 

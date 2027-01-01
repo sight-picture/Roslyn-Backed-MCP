@@ -418,6 +418,119 @@ public sealed class ClassSplitReceivingNamespaceIntegrationTests : IsolatedWorks
             await AssertCompilesAsync(WithoutSymbol(reloaded, "Contracts", "FEATURE"));
     }
 
+    // Guards: the new file repeats the source's namespace scopes and their usings; breaks if they are
+    // dropped, or flattened into one namespace so that an outer alias wins over the inner one.
+    [TestMethod]
+    [DataRow("alias-and-import", "Plain.Worker")]
+    [DataRow("nested-shadowing", "Plain.Inner.Worker")]
+    [DataRow("disabled-using", "Plain.Inner.Worker")]
+    public async Task Split_KeepsNamespaceScopedUsings(string shape, string metadataName)
+    {
+        static string Worker(string move) =>
+            "public class Worker\n{\n    public int Stay() => 3;\n    public int Move()\n    {\n" + move + "    }\n}\n";
+        var source = shape switch
+        {
+            "alias-and-import" => "namespace Plain;\nusing System.Linq;\nusing Number = System.Math;\n" +
+                Worker("        return Number.Abs(Enumerable.Repeat(-7, 1).Single());\n").TrimEnd() + " // type-tail\n",
+            "nested-shadowing" => "namespace Plain\n{\n    using Clock = Plain.Other.Two;\n    namespace Inner\n    {\n" +
+                "        using System.Linq;\n        using Clock = Plain.Other.Seven;\n" +
+                Worker("        return Enumerable.Repeat(Clock.Value, 1).Single();\n") + "    }\n}\n" +
+                "namespace Plain.Other\n{\n    public static class Two { public const int Value = 2; }\n" +
+                "    public static class Seven { public const int Value = 7; }\n}\n",
+            _ => "namespace Plain\n{\n#if OTHER\n    using Number = System.Math;\n#endif\n    namespace Inner\n    {\n" +
+                Worker("#if OTHER\n        return Number.Abs(-7);\n#else\n        return 7;\n#endif\n") + "    }\n}\n",
+        };
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", null));
+        var (json, newPath) = await PreviewMoveAsync(workspace);
+        var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+        Assert.IsFalse(string.IsNullOrEmpty(preview.PreviewToken), json);
+        await ApplyAsync(workspace, preview.PreviewToken);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        if (shape == "alias-and-import")
+            StringAssert.Contains(await File.ReadAllTextAsync(newPath), "// type-tail");
+        foreach (var solution in new[] { reloaded, WithSymbol(reloaded, "Contracts", "OTHER") })
+        {
+            await AssertCompilesAsync(solution);
+            await AssertRuntimeAsync(solution.Projects.Single(p => p.Name == "Contracts"), metadataName);
+        }
+    }
+
+    // Guards: under a conditional namespace header the new file still carries the scope's imports and
+    // the header's other branch, in both split routes.
+    [TestMethod]
+    [DataRow("class", "#if FEATURE\nextern alias Lib;\n#endif\n")]
+    [DataRow("class", "")]
+    [DataRow("service", "#if FEATURE\nextern alias Lib;\n#endif\n")]
+    [DataRow("service", "")]
+    public async Task Split_KeepsScopedUsingsUnderAConditionalHeader(string route, string externs)
+    {
+        var source = "#if FEATURE\nnamespace Chosen;\n#else\nnamespace Alternate;\n#endif\n" + externs +
+            "using Number = System.Math;\npublic class Worker\n{\n    public int Stay() => 3;\n" +
+            "    public int Move() => Number.Abs(-7);\n}\n";
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", "Lib"));
+        var (token, _, detail) = await PreviewRouteAsync(route, workspace);
+        Assert.IsFalse(string.IsNullOrEmpty(token), detail);
+        await ApplyAsync(workspace, token);
+        var reloaded = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
+        await AssertCompilesAsync(reloaded);
+        await AssertRuntimeAsync(reloaded.Projects.Single(p => p.Name == "Contracts"), "Chosen.Worker");
+        var other = WithoutSymbol(reloaded, "Contracts", "FEATURE");
+        await AssertCompilesAsync(other);
+        await AssertRuntimeAsync(other.Projects.Single(p => p.Name == "Contracts"), "Alternate.Worker");
+    }
+
+    // Guards: one parsed header cannot nest, so nested namespaces with imports under it are refused.
+    [TestMethod]
+    [DataRow("class")]
+    [DataRow("service")]
+    public async Task Split_RefusesNestedScopedUsingsUnderAConditionalHeader(string route)
+    {
+        var source = "namespace Outer\n{\n    using System;\n    namespace Inner.\n#if FEATURE\n    Chosen\n#else\n" +
+            "    Alternate\n#endif\n    {\n" + SplitType + "    }\n}\n";
+        await using var workspace = await LoadContractsAsync(source, ("FEATURE", null));
+        var (token, newPath, detail) = await PreviewRouteAsync(route, workspace);
+        Assert.AreEqual(string.Empty, token, detail);
+        StringAssert.Contains(detail, "Nested namespaces with their own usings");
+        Assert.IsFalse(File.Exists(newPath));
+    }
+
+    // Runs one split route over Contracts/Worker.cs. A refusal yields an empty token and its message.
+    private async Task<(string Token, string NewPath, string Detail)> PreviewRouteAsync(
+        string route, IsolatedWorkspaceScope workspace)
+    {
+        if (route == "class")
+        {
+            var (json, newFile) = await PreviewMoveAsync(workspace);
+            var preview = JsonSerializer.Deserialize<RefactoringPreviewDto>(json, JsonOptions)!;
+            return (preview.PreviewToken, newFile, preview.GuidanceMessage ?? json);
+        }
+
+        _previews = new CompositePreviewStore();
+        var service = new SymbolRefactorService(WorkspaceManager, RefactoringService, EditService,
+            new RestructureService(WorkspaceManager, PreviewStore), _previews,
+            Helpers.ForkStorageFixtureBoundary.ValidateAsync);
+        var newPath = workspace.GetPath("Contracts", "WorkerMover.cs");
+        try
+        {
+            var preview = await service.PreviewSplitServiceWithDiAsync(workspace.WorkspaceId,
+                workspace.GetPath("Contracts", "Worker.cs"), "Worker",
+                [new SplitServicePartition("WorkerMover", ["Move"])], CancellationToken.None);
+            return (preview.PreviewToken, newPath, preview.PreviewToken);
+        }
+        catch (PublicInvalidOperationException refusal)
+        {
+            return (string.Empty, newPath, refusal.Message);
+        }
+    }
+
+    private static Solution WithSymbol(Solution solution, string projectName, string symbol)
+    {
+        var project = solution.Projects.Single(p => p.Name == projectName);
+        var options = (CSharpParseOptions)project.ParseOptions!;
+        return solution.WithProjectParseOptions(project.Id,
+            options.WithPreprocessorSymbols(options.PreprocessorSymbolNames.Append(symbol)));
+    }
+
     private const string SplitType =
         "public class Worker\n{\n    public int Stay() => 3;\n    public int Move() => 7;\n}\n";
 

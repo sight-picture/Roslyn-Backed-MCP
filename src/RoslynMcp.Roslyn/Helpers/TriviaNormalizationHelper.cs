@@ -38,6 +38,62 @@ internal static class TriviaNormalizationHelper
     }
 
     /// <summary>
+    /// True when a namespace around <paramref name="declaration"/> imports something in some build
+    /// configuration. A new file then has to keep those usings in their scope.
+    /// </summary>
+    public static bool DeclaresScopeImports(SyntaxNode declaration) =>
+        declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any(scope => scope.Usings.Count > 0 ||
+            scope.Externs.SelectMany(directive => directive.GetLeadingTrivia())
+                .Concat(GetTriviaAfterImports(scope)).Any(IsDisabledImportText));
+
+    /// <summary>
+    /// <paramref name="member"/> inside fresh copies of the namespaces around <paramref name="declaration"/>,
+    /// each with its own imports. Flattening them into one namespace, or moving a using out of its scope,
+    /// would change relative lookup and alias shadowing. Siblings and wrapper trivia are omitted.
+    /// </summary>
+    public static MemberDeclarationSyntax WrapInSourceNamespaces(
+        SyntaxNode declaration, MemberDeclarationSyntax member)
+    {
+        foreach (var scope in declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()) // Nearest first.
+        {
+            var name = SyntaxFactory.ParseName(string.Concat(scope.Name.DescendantTokens().Select(token => token.Text)));
+            BaseNamespaceDeclarationSyntax shell = scope is FileScopedNamespaceDeclarationSyntax
+                ? SyntaxFactory.FileScopedNamespaceDeclaration(name)
+                : SyntaxFactory.NamespaceDeclaration(name);
+            var (externs, usings, tail) = CopyScopeImports(scope);
+            member = shell.WithExterns(externs).WithUsings(usings)
+                .WithMembers(SyntaxFactory.SingletonList(Prefix(member, tail)));
+        }
+
+        return member;
+    }
+
+    /// <summary>
+    /// The imports for a new document that declares the namespaces around <paramref name="declaration"/>
+    /// under one header. With scoped usings there is only one such namespace to carry over (a plain
+    /// header keeps the scopes apart, and nested ones under a conditional header are refused);
+    /// otherwise only the extern aliases travel.
+    /// </summary>
+    public static (SyntaxList<ExternAliasDirectiveSyntax> Externs, SyntaxList<UsingDirectiveSyntax> Usings,
+        IReadOnlyList<SyntaxTrivia> Tail) CopyHeaderImports(SyntaxNode declaration, CompilationUnitSyntax root)
+    {
+        if (DeclaresScopeImports(declaration))
+            return CopyScopeImports(declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Single());
+
+        var (externs, tail) = CopyNamespaceExterns(declaration, root);
+        return (externs, default, tail);
+    }
+
+    private static (SyntaxList<ExternAliasDirectiveSyntax> Externs, SyntaxList<UsingDirectiveSyntax> Usings,
+        IReadOnlyList<SyntaxTrivia> Tail) CopyScopeImports(BaseNamespaceDeclarationSyntax scope)
+    {
+        var (imports, tail) = CopyWithCompleteDirectives(
+            scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings), GetTriviaAfterImports(scope));
+        return (SyntaxFactory.List(imports.OfType<ExternAliasDirectiveSyntax>()),
+            SyntaxFactory.List(imports.OfType<UsingDirectiveSyntax>()), tail);
+    }
+
+    /// <summary>
     /// The extern aliases of every namespace around <paramref name="declaration"/>, for a new document
     /// that declares those namespaces as one. A name is emitted once: the nearest scope wins, and a
     /// name the file itself declares is left to the file level, where the usings can see it too.
