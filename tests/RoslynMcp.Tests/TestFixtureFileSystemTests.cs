@@ -282,6 +282,47 @@ public sealed class TestFixtureFileSystemTests
     }
 
     [TestMethod]
+    public void WindowsDirectoryJunction_SetMountPoint_SucceedsWhileAnotherHandleHoldsTheDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("NTFS junctions are Windows-only.");
+            return;
+        }
+
+        var fixtureRoot = Path.Combine(
+            TestTempRoot.Current,
+            nameof(TestFixtureFileSystemTests),
+            Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(fixtureRoot, "target");
+        var link = Path.Combine(fixtureRoot, "link");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(link);
+
+        try
+        {
+            // Stands in for a scanner or indexer reading the new directory. It shares everything, so a
+            // second such reader that got there first cannot fail this open.
+            const uint genericRead = 0x80000000;
+            using (var holder = WindowsDirectoryJunction.OpenDirectory(
+                       link, genericRead, WindowsDirectoryJunction.FileShareReadWriteDelete))
+            {
+                Assert.IsFalse(holder.IsInvalid, "The competing handle must be open for this test to mean anything.");
+                WindowsDirectoryJunction.SetMountPoint(link, target);
+            }
+
+            Assert.AreEqual(
+                Path.GetFullPath(target),
+                Path.GetFullPath(new DirectoryInfo(link).ResolveLinkTarget(returnFinalTarget: true)!.FullName),
+                "The junction must resolve to its target.");
+        }
+        finally
+        {
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
+    }
+
+    [TestMethod]
     public void DeleteDirectoryIfExists_LockedReadOnlyFile_RetriesAndSurfacesTerminalFailure()
     {
         if (!OperatingSystem.IsWindows())
