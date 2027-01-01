@@ -139,8 +139,8 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// FileSystemWatcher-backed implementation of <see cref="IFileWatcherService"/>.
 /// Flags a workspace as stale when a tracked <c>.cs</c>/<c>.csproj</c>/<c>.props</c>/
 /// <c>.targets</c>/<c>.sln</c>/<c>.slnx</c>/<c>.editorconfig</c> file changes, and records a reason so
-/// <c>workspace_status</c> can distinguish server-generated writes (<c>apply</c> /
-/// <c>restore</c>) from genuinely external edits (<c>external-edit</c>).
+/// <c>workspace_status</c> can distinguish server-generated writes (<c>apply</c>)
+/// from genuinely external edits (<c>external-edit</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -157,10 +157,10 @@ internal sealed class EditorConfigUnrecoveredWriteException : IOException
 /// <para>
 /// <strong>Attribution rule</strong> (<c>workspace-stale-after-external-edit-feedback</c>):
 /// watcher-driven marks record <see cref="StaleReasons.ExternalEdit"/> except delayed events
-/// whose .editorconfig bytes match a committed server write. Those preserve Apply. Other
-/// server apply / restore paths call <see cref="MarkStale"/> explicitly. That method is
+/// whose .editorconfig bytes match a committed server write. Those preserve Apply. The
+/// server's solution apply (<c>TryApplyChanges</c>) calls <see cref="MarkStale"/> explicitly. That method is
 /// <em>last-writer-wins</em> inside a single stale window
-/// (<see cref="ClearStale"/> resets to a clean slate); two independent events do not
+/// (<see cref="ClearStaleIfLoadInputsUnchanged"/> resets to a clean slate); two independent events do not
 /// compose. Callers that need to refuse on genuine external drift
 /// (<c>change_signature_preview</c> and friends) query <see cref="GetStaleReason"/>; server
 /// apply paths must coordinate their own watcher events when attribution matters.
