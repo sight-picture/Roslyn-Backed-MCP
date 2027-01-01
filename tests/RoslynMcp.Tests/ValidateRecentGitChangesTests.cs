@@ -639,17 +639,24 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
     [DataRow("cancelled")]
     [DataRow("timeout")]
     [DataRow("failure")]
-    public async Task GitCollection_InterruptedProcessExitsAndBothReadersCompleteAsync(string interruption)
+    [DataRow("success")]
+    [DataRow("partial-start")]
+    public async Task GitCollection_ReclaimsProcessReadersAndRedirectedStreamsAsync(string outcome)
     {
         var fixtureRoot = Path.Combine(TestTempRoot.Current, "git-owned-process", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(fixtureRoot, ".git"));
         var scriptPath = Path.Combine(fixtureRoot, "blocked.ps1");
+        var releasePath = Path.Combine(fixtureRoot, "release");
+        var ending = outcome == "success"
+            ? "while (-not [IO.File]::Exists((Join-Path $PSScriptRoot 'release'))) { Start-Sleep -Milliseconds 20 }\n"
+            : "Start-Sleep -Seconds 60\n";
         await File.WriteAllTextAsync(scriptPath,
             "[Console]::Out.WriteLine('stdout-ready')\n" +
-            "[Console]::Error.WriteLine('stderr-ready')\nStart-Sleep -Seconds 60\n");
+            "[Console]::Error.WriteLine('stderr-ready')\n" + ending);
         using var cancellation = new CancellationTokenSource();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var readers = new List<Task<string>>();
+        var streams = new List<Stream>();
         var readyCount = 0;
         Process? observedProcess = null;
         var reported = new List<Exception>();
@@ -665,10 +672,16 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
                 observedProcess = Process.GetProcessById(process.Id);
                 // Timeout/cancellation cannot run until the real child has opened both pipes.
                 await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
-                if (interruption == "failure")
+                if (outcome == "failure")
                     throw primaryFailure;
-                if (interruption == "cancelled")
+                if (outcome == "cancelled")
                     cancellation.Cancel();
+                if (outcome == "success")
+                {
+                    await File.WriteAllTextAsync(releasePath, "release", token);
+                    await process.WaitForExitAsync(token);
+                    return;
+                }
                 await Task.Delay(Timeout.InfiniteTimeSpan, token);
             },
             configureStartInfo: startInfo =>
@@ -680,6 +693,17 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
             },
             readOutputAsync: (reader, token) =>
             {
+                streams.Add(reader.BaseStream);
+                if (outcome == "partial-start")
+                {
+                    if (streams.Count == 2)
+                        throw primaryFailure;
+                    // No ready-line handshake: the kill may land before the child writes anything.
+                    var only = reader.ReadToEndAsync(token);
+                    readers.Add(only);
+                    return only;
+                }
+
                 async Task<string> ReadAsync()
                 {
                     var first = await reader.ReadLineAsync(token);
@@ -695,24 +719,42 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
         try
         {
             var run = collector.CollectAsync(fixtureRoot,
-                interruption == "timeout" ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30), cancellation.Token);
-            if (interruption == "cancelled")
+                outcome == "timeout" ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30), cancellation.Token);
+            if (outcome == "cancelled")
             {
                 await Assert.ThrowsAsync<OperationCanceledException>(() => run);
             }
             else
             {
                 var result = await run;
-                Assert.AreEqual(interruption == "timeout", result.TimedOut);
-                Assert.AreEqual(string.Empty, result.StdOut);
-                Assert.HasCount(1, result.Warnings);
-                if (interruption == "failure")
+                Assert.AreEqual(outcome == "timeout", result.TimedOut);
+                if (outcome == "success")
+                {
+                    Assert.AreNotEqual(string.Empty, result.StdOut);
+                    Assert.IsEmpty(result.Warnings);
+                }
+                else
+                {
+                    Assert.AreEqual(string.Empty, result.StdOut);
+                    Assert.HasCount(1, result.Warnings);
+                }
+                if (outcome is "failure" or "partial-start")
                     CollectionAssert.Contains(reported, primaryFailure);
             }
-            Assert.IsNotNull(observedProcess);
-            Assert.IsTrue(observedProcess.HasExited, "Cleanup must await process exit before returning.");
-            Assert.HasCount(2, readers);
-            Assert.IsTrue(readers.All(task => task.IsCompletedSuccessfully), "Both pipes must reach EOF before returning.");
+            if (outcome == "partial-start")
+            {
+                // The wait seam never runs, so only the reader that did start can be observed.
+                Assert.HasCount(1, readers);
+            }
+            else
+            {
+                Assert.IsNotNull(observedProcess);
+                Assert.IsTrue(observedProcess.HasExited, "Cleanup must await process exit before returning.");
+                Assert.HasCount(2, readers);
+            }
+            Assert.IsTrue(readers.All(task => task.IsCompletedSuccessfully), "Every started pipe read must reach EOF before returning.");
+            Assert.HasCount(2, streams);
+            Assert.IsTrue(streams.All(stream => !stream.CanRead), "Both redirected stream handles must be closed on return.");
         }
         finally
         {
