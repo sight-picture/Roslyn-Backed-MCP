@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Xml.Linq;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -9,6 +12,90 @@ namespace RoslynMcp.Tests;
 [TestClass]
 public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
 {
+    /// <summary>A temporary directory tree searched for consumers of <c>Some.Package</c>.</summary>
+    private sealed class ScanTree : IDisposable
+    {
+        private readonly string _base = Path.Combine(TestTempRoot.Current, "cpm-scan-" + Guid.NewGuid().ToString("N"));
+        private readonly List<IDisposable> _denials = [];
+        private readonly List<(string Path, bool Directory)> _links = [];
+
+        public ScanTree(string rootName = "root")
+        {
+            Root = Path.Combine(_base, rootName);
+            Directory.CreateDirectory(Root);
+        }
+
+        public string Root { get; }
+
+        public string Combine(params string[] relative) => Path.GetFullPath(Path.Combine([Root, .. relative]));
+
+        public string Consumer(params string[] relative)
+        {
+            var path = Combine(relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "<Project><ItemGroup><PackageReference Include=\"Some.Package\" /></ItemGroup></Project>");
+            return path;
+        }
+
+        public void Own(IDisposable denial) => _denials.Add(denial);
+
+        /// <summary>A junction on Windows, which needs no privilege; a symbolic link elsewhere.</summary>
+        public void DirectoryLink(string link, string target)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                WindowsDirectoryJunction.Create(link, target);
+                _links.Add((link, true));
+            }
+            else
+            {
+                SymbolicLink(link, target, directory: true);
+            }
+        }
+
+        public void SymbolicLink(string link, string target, bool directory)
+        {
+            try
+            {
+                if (directory)
+                    Directory.CreateSymbolicLink(link, target);
+                else
+                    File.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                Assert.Inconclusive(
+                    "Creating a symbolic link requires SeCreateSymbolicLinkPrivilege or Developer Mode on Windows: " + ex.Message);
+            }
+
+            _links.Add((link, directory));
+        }
+
+        public Task<(IReadOnlyList<string> Consumers, bool SkippedLinks, IReadOnlyList<string> Unsearched)> ScanAsync(
+            CancellationToken ct = default) =>
+            CentralPackageConsumerScanner.FindConsumersAsync(
+                Combine("Directory.Packages.props"), "Some.Package", _ => Task.FromResult(true), null, ct);
+
+        public void Dispose()
+        {
+            foreach (var denial in _denials)
+            {
+                denial.Dispose();
+            }
+
+            // Links go first so the recursive delete never walks through one.
+            foreach (var (path, directory) in _links)
+            {
+                if (directory)
+                    Directory.Delete(path);
+                else
+                    File.Delete(path);
+            }
+
+            TestFixtureFileSystem.DeleteDirectoryIfExists(_base);
+        }
+    }
+
     [ClassInitialize]
     public static void ClassInit(TestContext _)
     {
@@ -191,8 +278,8 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
             Write(Path.Combine("src", "D", "D.csproj"), "<Project><ItemGroup><PackageReference Include=\"Other.Package\" /></ItemGroup></Project>");
             Write(Path.Combine("src", "D", "notes.txt"), reference);
 
-            var (consumers, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
-                propsPath, "Some.Package", _ => Task.FromResult(true), [excluded, null]);
+            var (consumers, _, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
+                propsPath, "Some.Package", _ => Task.FromResult(true), [excluded, null], CancellationToken.None);
 
             CollectionAssert.AreEquivalent(new[] { included, viaProps, malformed }, consumers.ToArray());
         }
@@ -207,10 +294,149 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
     {
         var missing = Path.Combine(Path.GetTempPath(), "cpm-scan-missing-" + Guid.NewGuid().ToString("N"), "Directory.Packages.props");
 
-        var (consumers, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
-            missing, "Some.Package", _ => Task.FromResult(true));
+        var (consumers, _, _) = await CentralPackageConsumerScanner.FindConsumersAsync(
+            missing, "Some.Package", _ => Task.FromResult(true), null, CancellationToken.None);
 
         Assert.AreEqual(0, consumers.Count);
+    }
+
+    // Breaks when the scan drops hidden or system entries, which the platform's enumeration defaults skip.
+    [TestMethod]
+    [DataRow("hidden-directory")]
+    [DataRow("hidden-file")]
+    [DataRow("system-file")]
+    public async Task CentralPackageConsumerScanner_Finds_Consumers_In_Hidden_And_System_Entries(string entry)
+    {
+        if (entry == "system-file" && !OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("The System attribute exists only on Windows.");
+        }
+
+        using var tree = new ScanTree();
+        var (consumer, marked, attribute) = entry switch
+        {
+            "hidden-directory" => (tree.Consumer(".hidden", "Only.csproj"), ".hidden", FileAttributes.Hidden),
+            "hidden-file" => (tree.Consumer(".Hidden.csproj"), ".Hidden.csproj", FileAttributes.Hidden),
+            _ => (tree.Consumer("System.csproj"), "System.csproj", FileAttributes.System),
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            var path = tree.Combine(marked);
+            File.SetAttributes(path, File.GetAttributes(path) | attribute);
+        }
+
+        var (consumers, _, unsearched) = await tree.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { consumer }, consumers.ToArray());
+        Assert.AreEqual(0, unsearched.Count);
+    }
+
+    // Breaks when an entry that cannot be read or resolved is dropped silently or fails the whole scan.
+    [TestMethod]
+    [DataRow("unreadable-directory")]
+    [DataRow("unreadable-hidden-file")]
+    [DataRow("dangling-file-link")]
+    [DataRow("dangling-junction")]
+    [DataRow("self-junction")]
+    [DataRow("self-file-link")]
+    public async Task CentralPackageConsumerScanner_Reports_Entries_It_Cannot_Search(string entry)
+    {
+        if (entry is "dangling-junction" or "self-junction" && !OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Junctions exist only on Windows.");
+        }
+
+        if (entry == "self-file-link" && OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("The self-referential file link case covers the non-Windows listing.");
+        }
+
+        using var tree = new ScanTree();
+        var sibling = tree.Consumer("Sibling", "Sibling.csproj");
+        string blocked;
+        switch (entry)
+        {
+            case "unreadable-directory":
+                tree.Consumer("Denied", "Denied.csproj");
+                blocked = tree.Combine("Denied");
+                tree.Own(ReadDenial.Apply(blocked));
+                break;
+            case "unreadable-hidden-file":
+                blocked = tree.Consumer(".Locked.csproj");
+                if (OperatingSystem.IsWindows())
+                {
+                    File.SetAttributes(blocked, File.GetAttributes(blocked) | FileAttributes.Hidden);
+                }
+
+                tree.Own(ReadDenial.Apply(blocked));
+                break;
+            case "dangling-file-link":
+                blocked = tree.Combine(".#App.csproj");
+                tree.SymbolicLink(blocked, tree.Combine("missing.csproj"), directory: false);
+                break;
+            case "dangling-junction":
+                Directory.CreateDirectory(tree.Combine("gone"));
+                blocked = tree.Combine("Dangling");
+                tree.DirectoryLink(blocked, tree.Combine("gone"));
+                Directory.Delete(tree.Combine("gone"));
+                break;
+            case "self-junction":
+                blocked = tree.Combine("Self");
+                tree.DirectoryLink(blocked, blocked);
+                break;
+            default:
+                blocked = tree.Combine("Self.csproj");
+                tree.SymbolicLink(blocked, blocked, directory: false);
+                break;
+        }
+
+        var (consumers, _, unsearched) = await tree.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { sibling }, consumers.ToArray());
+        CollectionAssert.AreEqual(new[] { blocked }, unsearched.ToArray());
+    }
+
+    // Breaks when a directory reached again through a link is walked again.
+    [TestMethod]
+    [Timeout(60_000)]
+    public async Task CentralPackageConsumerScanner_Walks_Each_Directory_Once_Across_Link_Loops()
+    {
+        using var tree = new ScanTree();
+        var consumer = tree.Consumer("src", "App.csproj");
+        tree.DirectoryLink(tree.Combine("src", "first"), tree.Root);
+        tree.DirectoryLink(tree.Combine("src", "second"), tree.Root);
+
+        var (consumers, _, unsearched) = await tree.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { consumer }, consumers.ToArray());
+        Assert.AreEqual(0, unsearched.Count);
+    }
+
+    // Breaks when a relative link target is joined to the logical parent instead of the physical one.
+    [TestMethod]
+    public async Task CentralPackageConsumerScanner_Resolves_A_Relative_Link_Reached_Through_A_Link()
+    {
+        using var tree = new ScanTree("R");
+        tree.Consumer("..", "y", "App.csproj");
+        Directory.CreateDirectory(tree.Combine("y"));
+        Directory.CreateDirectory(tree.Combine("..", "x"));
+        tree.SymbolicLink(tree.Combine("..", "x", "b"), Path.Combine("..", "y"), directory: true);
+        tree.SymbolicLink(tree.Combine("a"), tree.Combine("..", "x"), directory: true);
+
+        var (consumers, _, _) = await tree.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { tree.Combine("a", "b", "App.csproj") }, consumers.ToArray());
+    }
+
+    // Breaks when a cancelled request keeps walking the tree.
+    [TestMethod]
+    public async Task CentralPackageConsumerScanner_Stops_When_Cancelled()
+    {
+        using var tree = new ScanTree();
+        tree.Consumer("App.csproj");
+
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+            () => tree.ScanAsync(new CancellationToken(canceled: true)));
     }
 
     [TestMethod]
@@ -279,7 +505,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         //
         // Post-fix, the CPM update block is gated on `mutations.Count > 0`, so the per-project
         // loop is the single source of truth for whether anything got migrated. When zero projects
-        // matched, the existing `InvalidOperationException("No project references to '...'")`
+        // matched, the "No project references to '...'" refusal
         // fires before any manifest write, leaving `Directory.Packages.props` untouched.
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var packagesPropsPath = workspace.GetPath("Directory.Packages.props");
@@ -292,7 +518,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         // `<PackageVersion Include="Legacy.NotPresent">` entry exists either.
         await workspace.LoadAsync(CancellationToken.None);
 
-        var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             PackageMigrationOrchestrator.PreviewMigratePackageAsync(
                 workspace.WorkspaceId,
                 "Legacy.NotPresent",
@@ -1269,4 +1495,72 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         projectXml.Save(projectFilePath, SaveOptions.DisableFormatting);
     }
 
+}
+
+/// <summary>Denies the current user reading one file or listing one directory until disposed.</summary>
+internal sealed class ReadDenial : IDisposable
+{
+    private readonly Action _restore;
+
+    private ReadDenial(Action restore) => _restore = restore;
+
+    public static ReadDenial Apply(string path)
+    {
+        var denial = new ReadDenial(OperatingSystem.IsWindows() ? DenyAccess(path) : ClearMode(path));
+        try
+        {
+            if (Directory.Exists(path))
+                _ = Directory.GetFileSystemEntries(path);
+            else
+                File.OpenRead(path).Dispose();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return denial;
+        }
+
+        denial.Dispose();
+        Assert.Inconclusive($"The current user can read '{path}' despite the denial.");
+        return null!;
+    }
+
+    public void Dispose() => _restore();
+
+    [SupportedOSPlatform("windows")]
+    private static Action DenyAccess(string path)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        // FileSystemRights.ReadData and ListDirectory are the same bit.
+        var rule = new FileSystemAccessRule(identity.User!, FileSystemRights.ReadData, AccessControlType.Deny);
+        if (Directory.Exists(path))
+        {
+            var directory = new DirectoryInfo(path);
+            var security = directory.GetAccessControl();
+            security.AddAccessRule(rule);
+            directory.SetAccessControl(security);
+            return () =>
+            {
+                security.RemoveAccessRule(rule);
+                directory.SetAccessControl(security);
+            };
+        }
+
+        var file = new FileInfo(path);
+        var fileSecurity = file.GetAccessControl();
+        fileSecurity.AddAccessRule(rule);
+        file.SetAccessControl(fileSecurity);
+        return () =>
+        {
+            fileSecurity.RemoveAccessRule(rule);
+            file.SetAccessControl(fileSecurity);
+        };
+    }
+
+    [UnsupportedOSPlatform("windows")]
+    private static Action ClearMode(string path)
+    {
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        return () => File.SetUnixFileMode(path, mode);
+    }
 }

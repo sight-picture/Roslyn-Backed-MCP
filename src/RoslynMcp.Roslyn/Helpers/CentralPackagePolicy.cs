@@ -246,16 +246,22 @@ internal sealed class CentralPackagePolicy
     /// <summary>
     /// What a consumer search covered. <c>Anchors</c> are the files whose directories were searched;
     /// <c>Complete</c> is false when a candidate was rejected by the configured-root check, and
-    /// <c>SkippedLinks</c> when a link under a searched directory was.
+    /// <c>SkippedLinks</c> when a link under a searched directory was. <c>Unsearched</c> lists the
+    /// files and directories under a searched directory that could not be read.
     /// </summary>
     internal sealed record ConsumerScan(
         IReadOnlyList<string> Consumers,
         IReadOnlyList<string> Anchors,
         bool Complete,
-        bool SkippedLinks)
+        bool SkippedLinks,
+        IReadOnlyList<string> Unsearched)
     {
         public const string SkippedLinksWarning =
             "Some files or directories reached while searching for consumers are outside the configured roots and were not read.";
+
+        public string UnsearchedWarning =>
+            "Some files or directories could not be read while searching for consumers and were not checked: " +
+            $"{string.Join(", ", Unsearched)}.";
 
         public string SearchedDirectories => string.Join(", ", Anchors.Select(Path.GetDirectoryName));
     }
@@ -290,15 +296,18 @@ internal sealed class CentralPackagePolicy
         var anchors = OutermostByDirectory(openable);
         var consumers = new SortedSet<string>(FileSystemPath.Comparer);
         var skippedLinks = false;
+        var unsearched = new SortedSet<string>(FileSystemPath.Comparer);
         foreach (var anchor in anchors)
         {
             var found = await CentralPackageConsumerScanner.FindConsumersAsync(
-                anchor, packageId, MayOpenAsync, excludedFilePaths).ConfigureAwait(false);
+                anchor, packageId, MayOpenAsync, excludedFilePaths, ct).ConfigureAwait(false);
             consumers.UnionWith(found.Consumers);
             skippedLinks |= found.SkippedLinks;
+            unsearched.UnionWith(found.Unsearched);
         }
 
-        return new ConsumerScan([.. consumers], anchors, openable.Count == candidates.Count, skippedLinks);
+        return new ConsumerScan(
+            [.. consumers], anchors, openable.Count == candidates.Count, skippedLinks, [.. unsearched]);
     }
 
     /// <summary>Of <paramref name="anchorFiles"/>, one per directory that no other anchor's directory contains.</summary>

@@ -14,7 +14,9 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// Text-level by design: the scan ignores <c>Condition</c> attributes, imports and globbing
 /// exclusions. That is sufficient for the keep-the-entry / warn decision it feeds. Directories named
 /// bin, obj, .git, node_modules and .worktrees (relative to the scan root) are skipped so build
-/// output and sibling worktree copies are not counted as consumers.
+/// output and sibling worktree copies are not counted as consumers. Hidden and system entries are
+/// searched. A file or directory that cannot be read or resolved is reported, never dropped, and
+/// each physical directory is walked once so that link loops terminate.
 /// </remarks>
 internal static class CentralPackageConsumerScanner
 {
@@ -41,17 +43,20 @@ internal static class CentralPackageConsumerScanner
     /// that contain a <c>PackageReference</c> whose <c>Include</c> equals <paramref name="packageId"/>
     /// (case-insensitive), excluding <paramref name="excludedFilePaths"/>. A file or directory link is
     /// followed only when <paramref name="mayFollow"/> accepts it; <c>SkippedLinks</c> reports a refusal.
+    /// <c>Unsearched</c> lists the files and directories that could not be read or resolved.
     /// </summary>
-    public static async Task<(IReadOnlyList<string> Consumers, bool SkippedLinks)> FindConsumersAsync(
-        string anchorFilePath,
-        string packageId,
-        Func<string, Task<bool>> mayFollow,
-        IEnumerable<string?>? excludedFilePaths = null)
+    public static async Task<(IReadOnlyList<string> Consumers, bool SkippedLinks, IReadOnlyList<string> Unsearched)>
+        FindConsumersAsync(
+            string anchorFilePath,
+            string packageId,
+            Func<string, Task<bool>> mayFollow,
+            IEnumerable<string?>? excludedFilePaths,
+            CancellationToken ct)
     {
         var root = Path.GetDirectoryName(Path.GetFullPath(anchorFilePath));
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
         {
-            return ([], false);
+            return ([], false, []);
         }
 
         var excluded = new HashSet<string>(FileSystemPath.Comparer);
@@ -64,12 +69,12 @@ internal static class CentralPackageConsumerScanner
         }
 
         var consumers = new List<string>();
+        var unsearched = new List<string>();
         var skippedLinks = false;
 
-        async Task<bool> MayEnterAsync(string path)
+        async Task<bool> MayEnterAsync(string path, bool isLink)
         {
-            if (!File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
-                await mayFollow(path).ConfigureAwait(false))
+            if (!isLink || await mayFollow(path).ConfigureAwait(false))
             {
                 return true;
             }
@@ -78,34 +83,107 @@ internal static class CentralPackageConsumerScanner
             return false;
         }
 
-        var options = new EnumerationOptions { IgnoreInaccessible = true };
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.Count > 0)
+        static bool IsLink(string path) => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+
+        static bool IsUnsearchable(Exception ex) => ex is IOException or UnauthorizedAccessException;
+
+        // A directory is walked under its logical path and remembered under its physical one.
+        var directories = new Stack<(string Path, string Key)>();
+        var links = new Stack<(string Path, string Key)>();
+        var visited = new HashSet<string>(FileSystemPath.Comparer);
+        try
         {
-            var directory = pending.Pop();
-            foreach (var file in Directory.EnumerateFiles(directory, "*", options))
+            directories.Push((root, PhysicalPathResolver.Resolve(root)));
+        }
+        catch (Exception ex) when (IsUnsearchable(ex))
+        {
+            unsearched.Add(root);
+        }
+
+        var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+
+        // Links wait until every real directory is walked, so a directory keeps its own spelling
+        // (which the excluded paths use) when a link also reaches it.
+        while (directories.TryPop(out var next) || links.TryPop(out next))
+        {
+            ct.ThrowIfCancellationRequested();
+            var (directory, key) = next;
+            if (!visited.Add(key))
             {
+                continue;
+            }
+
+            string[] files;
+            string[] children;
+            try
+            {
+                files = Directory.GetFiles(directory, "*", options);
+                children = Directory.GetDirectories(directory, "*", options);
+            }
+            catch (Exception ex) when (IsUnsearchable(ex))
+            {
+                unsearched.Add(directory);
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                ct.ThrowIfCancellationRequested();
                 var fullPath = Path.GetFullPath(file);
-                if (ScannedExtensions.Contains(Path.GetExtension(file)) && !excluded.Contains(fullPath) &&
-                    await MayEnterAsync(fullPath).ConfigureAwait(false) && ReferencesPackage(fullPath, packageId))
+                if (!ScannedExtensions.Contains(Path.GetExtension(file)) || excluded.Contains(fullPath))
                 {
-                    consumers.Add(fullPath);
+                    continue;
+                }
+
+                try
+                {
+                    if (await MayEnterAsync(fullPath, IsLink(fullPath)).ConfigureAwait(false) &&
+                        ReferencesPackage(fullPath, packageId))
+                    {
+                        consumers.Add(fullPath);
+                    }
+                }
+                catch (Exception ex) when (IsUnsearchable(ex))
+                {
+                    unsearched.Add(fullPath);
                 }
             }
 
-            foreach (var child in Directory.EnumerateDirectories(directory, "*", options))
+            foreach (var child in children)
             {
-                if (!SkippedDirectoryNames.Contains(Path.GetFileName(child)) &&
-                    await MayEnterAsync(child).ConfigureAwait(false))
+                var name = Path.GetFileName(child);
+                if (SkippedDirectoryNames.Contains(name))
                 {
-                    pending.Push(child);
+                    continue;
+                }
+
+                try
+                {
+                    var isLink = IsLink(child);
+                    if (!await MayEnterAsync(child, isLink).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    if (isLink)
+                    {
+                        links.Push((child, PhysicalPathResolver.Resolve(child)));
+                    }
+                    else
+                    {
+                        directories.Push((child, Path.Combine(key, name)));
+                    }
+                }
+                catch (Exception ex) when (IsUnsearchable(ex))
+                {
+                    unsearched.Add(child);
                 }
             }
         }
 
         consumers.Sort(FileSystemPath.Comparer);
-        return (consumers, skippedLinks);
+        unsearched.Sort(FileSystemPath.Comparer);
+        return (consumers, skippedLinks, unsearched);
     }
 
     private static bool ReferencesPackage(string filePath, string packageId)
