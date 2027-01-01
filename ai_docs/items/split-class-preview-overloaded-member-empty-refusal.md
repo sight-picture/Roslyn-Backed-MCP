@@ -14,3 +14,7 @@
 ## Evidence
 
 - Source read 2026-12-31: `selectedMembers.Length != memberNames.Count` is true when one name matches two members, and `missingNames` is then empty, so the error is `Member(s) not found in 'T': `. Not reproduced. Impact: P2, Reach: L1, Origin: pre-existing.
+
+## Notes
+
+Closeout review 2026-12-31, by reading: worse case, `[M, Typo]` with two `M` overloads gives 2 == 2, so the preview succeeds and silently ignores `Typo` (ClassSplitOrchestrator.cs:67). Acceptance: every requested name must match.
