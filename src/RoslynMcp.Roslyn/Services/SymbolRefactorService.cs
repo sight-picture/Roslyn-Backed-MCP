@@ -968,7 +968,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 target),
             SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(
                 original.ParameterList.Parameters.Select(parameter =>
-                    SyntaxFactory.Argument(ForwardedValue(parameter, semanticModel))))));
+                    SyntaxFactory.Argument(ForwardedValue(parameter, semanticModel))
+                        .WithRefKindKeyword(ForwardedModifier(parameter))))));
 
         var body = IsVoidReturn(original.ReturnType)
             ? SyntaxFactory.Block(SyntaxFactory.ExpressionStatement(invocation))
@@ -990,6 +991,22 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .WithParameterList(original.ParameterList)
             .WithConstraintClauses(original.ConstraintClauses)
             .WithBody(body);
+    }
+
+    // A `ref readonly` parameter takes an `in` argument.
+    private static SyntaxToken ForwardedModifier(ParameterSyntax parameter)
+    {
+        if (parameter.Modifiers.Any(SyntaxKind.OutKeyword))
+        {
+            return SyntaxFactory.Token(SyntaxKind.OutKeyword);
+        }
+
+        if (parameter.Modifiers.Any(SyntaxKind.InKeyword) || parameter.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
+        {
+            return SyntaxFactory.Token(SyntaxKind.InKeyword);
+        }
+
+        return parameter.Modifiers.Any(SyntaxKind.RefKeyword) ? SyntaxFactory.Token(SyntaxKind.RefKeyword) : default;
     }
 
     /// <summary>

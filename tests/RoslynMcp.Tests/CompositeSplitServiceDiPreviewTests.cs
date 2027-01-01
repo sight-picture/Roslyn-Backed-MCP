@@ -328,7 +328,6 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         "private int N { get => field; set => field = value; } public int Alpha() => ++N;", "public struct RefusedService")]
     [DataRow("Alpha", "mutable state 'N'",
         "private int N { get => ++field; } public int Alpha() => N; public object Copy() => MemberwiseClone();")]
-    [DataRow("Alpha", "CS1620", "public void Alpha(ref int value) => value++;")]
     [DataRow("Alpha", "CS0106", "public readonly int Alpha() => 1;", "public struct RefusedService")]
     public async Task Split_Service_With_Di_Preview_Refuses_Splits_That_Would_Change_Behavior(
         string members, string expectedFragment, string body,
@@ -346,7 +345,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     }
 
     // Guards: a stub calls exactly the moved signature. Breaks if the call drops type arguments,
-    // constraints or a `ref` return, or binds `dynamic` late to another overload.
+    // constraints, a `ref` return or an argument modifier, or binds `dynamic` late to another overload.
     [TestMethod]
     [DataRow("DynamicOverloadService",
         "public string Alpha(dynamic d) => \"dyn\"; public string Alpha(string s) => \"str\"; " +
@@ -359,6 +358,15 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     [DataRow("GenericOverloadService",
         "public string Alpha(int x) => \"plain\"; public string Alpha<T>(int x) => \"generic\"; " +
         "public string Kept() => Alpha<long>(1) + Alpha(1);", "genericplain")]
+    [DataRow("ByRefService",
+        "public void Alpha(ref int a, out int b, in int c, ref readonly int d) { a += c + d; b = a; } " +
+        "public string Kept() { var a = 1; var c = 2; var d = 3; Alpha(ref a, out var b, in c, in d); return $\"{a}{b}\"; }", "66")]
+    [DataRow("InOverloadService",
+        "public string Alpha(int x) => \"value\"; public string Alpha(in int x) => \"in\"; " +
+        "public string Kept() { var x = 1; return Alpha(in x) + Alpha(x); }", "invalue")]
+    [DataRow("InDynamicService",
+        "public string Alpha(in int x, dynamic d) => \"ok\"; " +
+        "public string Kept() { var x = 1; return Alpha(in x, (object)\"a\"); }", "ok")]
     public async Task Split_Service_With_Di_Preview_Forwarding_Stubs_Call_The_Moved_Signature(
         string typeName, string members, string expected)
     {
