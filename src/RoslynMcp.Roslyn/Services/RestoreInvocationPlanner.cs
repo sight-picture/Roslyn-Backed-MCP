@@ -32,7 +32,51 @@ internal static class RestoreInvocationPlanner
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ImmutableArray<Invocation> CaptureInitialized(string targetPath, Func<TimeSpan> remainingBudget, CancellationToken ct)
-        => EvaluateGraph(targetPath, remainingBudget, ct, (graph, phaseToken) => PlanInvocations(targetPath, graph, remainingBudget, phaseToken));
+        => EvaluateGraph(targetPath, remainingBudget, ct, (graph, phaseToken) =>
+            PlanInvocations(targetPath, graph, ReadRecordedRoot, remainingBudget, phaseToken));
+
+    /// <summary>
+    /// The package folder each evaluated assets file records, keyed by assets path. A null value is a
+    /// project whose assets record no folder; a project without an assets location has no entry.
+    /// </summary>
+    internal static Dictionary<string, string?> CaptureRecordedRoots(string targetPath, Func<TimeSpan> remainingBudget, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        MsBuildInitializer.EnsureInitialized();
+        return CaptureRecordedRootsInitialized(targetPath, remainingBudget, ct);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Dictionary<string, string?> CaptureRecordedRootsInitialized(string targetPath, Func<TimeSpan> remainingBudget, CancellationToken ct)
+        => EvaluateGraph(targetPath, remainingBudget, ct, (graph, phaseToken) =>
+        {
+            var rootsByAssets = new Dictionary<string, string?>(FileSystemPath.Comparer);
+            foreach (var context in graph.ProjectNodes.Select(n => ContextOf(n.ProjectInstance)).Distinct(ContextComparer.Instance))
+            {
+                phaseToken.ThrowIfCancellationRequested();
+                remainingBudget();
+                var assets = ProjectMetadataParser.GetEvaluatedAssetsPath(context.Path, context.Properties);
+                if (assets is null) continue;
+                RecordRoot(rootsByAssets, assets, ReadRecordedRoot(assets, Path.GetDirectoryName(context.Path)!));
+            }
+            return rootsByAssets;
+        });
+
+    private static string? ReadRecordedRoot(string assetsPath, string projectDirectory)
+    {
+        var root = RestoreStalenessDetector.ReadRestorePackagesPathForInvocation(assetsPath);
+        return root is null ? null : Path.GetFullPath(root, projectDirectory);
+    }
+
+    private static void RecordRoot(Dictionary<string, string?> rootsByAssets, string assetsPath, string? root)
+    {
+        if (rootsByAssets.TryGetValue(assetsPath, out var previousRoot) && !FileSystemPath.Comparer.Equals(root, previousRoot))
+        {
+            throw new PublicInvalidOperationException(
+                "Required restore contexts record incompatible package folders in the same assets file. Restore those contexts to separate assets files and retry.");
+        }
+        rootsByAssets[assetsPath] = root;
+    }
 
     internal static T EvaluateGraph<T>(string targetPath, Func<TimeSpan> remainingBudget, CancellationToken ct,
         Func<ProjectGraph, CancellationToken, T> inspect)
@@ -145,8 +189,10 @@ internal static class RestoreInvocationPlanner
         }
     }
 
-    private static ImmutableArray<Invocation> PlanInvocations(string targetPath, ProjectGraph graph,
-        Func<TimeSpan> remainingBudget, CancellationToken ct)
+    /// <summary>Orders the restore commands for an evaluated graph; <paramref name="recordedRoot"/>
+    /// maps an assets path and its project directory to the package folder to restore into.</summary>
+    internal static ImmutableArray<Invocation> PlanInvocations(string targetPath, ProjectGraph graph,
+        Func<string, string, string?> recordedRoot, Func<TimeSpan> remainingBudget, CancellationToken ct)
     {
         var units = new Dictionary<Context, RestoreUnit>(ContextComparer.Instance);
         // Graph entry keys include our engine-only marker; project-reference keys need not.
@@ -165,16 +211,10 @@ internal static class RestoreInvocationPlanner
         {
             CheckBudget();
             var context = ContextOf(node.ProjectInstance);
-            var root = RestoreStalenessDetector.ReadRestorePackagesPathForInvocation(assetsByContext[context]);
-            if (root is not null) root = Path.GetFullPath(root, Path.GetDirectoryName(context.Path)!);
-            CheckBudget();
             var assets = assetsByContext[context];
-            if (rootsByAssets.TryGetValue(assets, out var previousRoot) && !FileSystemPath.Comparer.Equals(root, previousRoot))
-            {
-                throw new PublicInvalidOperationException(
-                    "Required restore contexts record incompatible package folders in the same assets file. Restore those contexts to separate assets files and retry.");
-            }
-            rootsByAssets[assets] = root;
+            var root = assets is null ? null : recordedRoot(assets, Path.GetDirectoryName(context.Path)!);
+            CheckBudget();
+            if (assets is not null) RecordRoot(rootsByAssets, assets, root);
             var restoreContext = RestoreContextOf(node.ProjectInstance);
             // Only collapse an inner build when its assets are the outer build's file.
             // A framework-specific assets file is an independent restore unit; retain its
@@ -185,7 +225,7 @@ internal static class RestoreInvocationPlanner
                 restoreContext = context;
             }
             unitContexts.TryAdd(context, restoreContext);
-            if (ContextComparer.Instance.Equals(context, restoreContext)) units.TryAdd(context, new RestoreUnit(context, root));
+            if (ContextComparer.Instance.Equals(context, restoreContext)) units.TryAdd(context, new RestoreUnit(context, root, assets is not null));
         }
 
         var unitsByOuter = units.Values.GroupBy(u => RestoreContextOf(nodesByContext[u.Context].ProjectInstance), ContextComparer.Instance)
@@ -211,7 +251,8 @@ internal static class RestoreInvocationPlanner
             }
         }
 
-        var roots = units.Values.Select(u => u.PackagesPath).Distinct(FileSystemPath.Comparer).ToArray();
+        // A unit without assets still orders its dependencies, but it restores nothing of its own.
+        var roots = units.Values.Where(u => u.HasAssets).Select(u => u.PackagesPath).Distinct(FileSystemPath.Comparer).ToArray();
         if (roots.Length <= 1)
         {
             CheckBudget();
@@ -241,7 +282,10 @@ internal static class RestoreInvocationPlanner
             }
             visiting.Remove(unit.Context);
             visited.Add(unit.Context);
-            invocations.Add(CreateInvocation(unit.Context.Path, unit.PackagesPath, unit.Context.Properties, isolated: true));
+            if (unit.HasAssets)
+            {
+                invocations.Add(CreateInvocation(unit.Context.Path, unit.PackagesPath, unit.Context.Properties, isolated: true));
+            }
         }
 
         void CheckBudget()
@@ -296,7 +340,7 @@ internal static class RestoreInvocationPlanner
         public int GetHashCode(Context obj) => HashCode.Combine(FileSystemPath.Comparer.GetHashCode(obj.Path), StringComparer.Ordinal.GetHashCode(obj.Key));
     }
 
-    private sealed record RestoreUnit(Context Context, string? PackagesPath)
+    private sealed record RestoreUnit(Context Context, string? PackagesPath, bool HasAssets)
     {
         internal HashSet<Context> Dependencies { get; } = new(ContextComparer.Instance);
     }
