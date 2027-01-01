@@ -44,7 +44,8 @@ each owner a different instance.
    | a listed private method used outside its group |
    | a listed method taken as a delegate on both sides |
    | `this` or `base` other than `this.<owned member>`; source members reached through the type name or another instance |
-   | a `virtual` or `override` listed method |
+   | a `virtual`, `abstract` or `override` listed method, or an explicit interface implementation |
+   | a non-private listed method that is `static` or takes `__arglist` |
    | moved mutable state when the source is a struct or calls `MemberwiseClone` (source-declared base types included) |
    | records, interfaces, static or generic source types |
    | disabled `#if` text inside the type, unless its whole chain is inside one method, constructor, accessor or arrow body and the text names no member of the type, its bases or containing types, and no `this`/`base` |

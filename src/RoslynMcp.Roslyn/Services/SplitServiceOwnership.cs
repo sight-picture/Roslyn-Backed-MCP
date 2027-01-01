@@ -383,6 +383,36 @@ internal static partial class SplitServiceOwnership
             }
         }
 
+        private void RefuseUnforwardableMethod(Unit unit)
+        {
+            var method = (IMethodSymbol)unit.Symbol;
+            if (method.IsVirtual || method.IsOverride || method.IsAbstract)
+            {
+                Refuse("is virtual, abstract or override, and the partition would not take part in dispatch");
+            }
+
+            if (method.ExplicitInterfaceImplementations.Length > 0)
+            {
+                Refuse("is an explicit interface implementation, which a partition cannot declare");
+            }
+
+            // Only a non-private listed method gets a forwarding stub.
+            if (!unit.IsPrivate)
+            {
+                if (method.IsStatic)
+                {
+                    Refuse("is static, and the stub would call it through an instance partition field; remove it from memberNames");
+                }
+
+                if (method.IsVararg)
+                {
+                    Refuse("takes '__arglist', which a stub cannot pass on");
+                }
+            }
+
+            void Refuse(string reason) => _refusals.Add($"listed method '{unit.Name}' {reason}");
+        }
+
         public SplitServiceAllocation Run(bool clones)
         {
             var moved = Enumerable.Range(0, _partitionCount).Select(MovedReach).ToArray();
@@ -395,10 +425,7 @@ internal static partial class SplitServiceOwnership
             RefuseUnconstructedPartitionUses(dropped, retained);
             foreach (var unit in _units.Where(unit => unit.Group is not null))
             {
-                if (unit.Symbol.IsVirtual || unit.Symbol.IsOverride)
-                {
-                    _refusals.Add($"listed method '{unit.Name}' is virtual or override, and the partition would not take part in dispatch");
-                }
+                RefuseUnforwardableMethod(unit);
             }
 
             if (_type.TypeKind == TypeKind.Struct || clones)
