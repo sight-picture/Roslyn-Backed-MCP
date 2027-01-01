@@ -20,8 +20,6 @@ namespace RoslynMcp.Core.Models;
 ///     external drift.</description></item>
 ///   <item><description><c>"apply"</c> — the server itself just applied a preview. Auto-reload
 ///     on the next read is safe; this is the usual "settling" window.</description></item>
-///   <item><description><c>"restore"</c> — an undo / revert just wrote files back to a prior
-///     state. Auto-reload on the next read is safe.</description></item>
 ///   <item><description><c>null</c> — workspace is not stale.</description></item>
 /// </list>
 /// </remarks>
