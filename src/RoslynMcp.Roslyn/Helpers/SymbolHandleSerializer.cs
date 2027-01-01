@@ -15,10 +15,11 @@ namespace RoslynMcp.Roslyn.Helpers;
 /// </summary>
 /// <remarks>
 /// A handle encodes the symbol's metadata name, display name, source location and, for
-/// metadata members or constructed named types, exact assembly and structural identity as a
-/// base-64-encoded JSON payload. The encoding is reversible and may contain a source path; it is
-/// an API locator, not a confidential or non-disclosing token. Resolution first attempts lookup
-/// by exact member or constructed type identity when present, otherwise by metadata name and source position.
+/// metadata members, constructed named types and metadata types that a name lookup cannot find,
+/// exact assembly and structural identity as a base-64-encoded JSON payload. The encoding is
+/// reversible and may contain a source path; it is an API locator, not a confidential or
+/// non-disclosing token. Resolution first attempts lookup by exact member or type identity when
+/// present, otherwise by metadata name and source position.
 /// </remarks>
 public static class SymbolHandleSerializer
 {
@@ -50,6 +51,20 @@ public static class SymbolHandleSerializer
         }
         var candidate = symbol is INamedTypeSymbol { IsUnboundGenericType: false } named &&
             (named.IsTupleType || HasConstructedLevel(named)) ? named : null;
+        ConstructedTypeIdentity? unboundType = null;
+        if (sourceLocation is null && candidate is null && symbol is INamedTypeSymbol metadataType && NeedsRecipe(metadataType))
+        {
+            if (metadataType.IsUnboundGenericType)
+            {
+                // A separate field: a reader that ignored a flag inside ConstructedType would return the definition.
+                var definition = metadataType.OriginalDefinition;
+                unboundType = EncodeType(definition, definition.NullableAnnotation, depth: 1, signatureOwner: null);
+            }
+            else
+            {
+                candidate = metadataType;
+            }
+        }
         var constructedType = candidate is null
             ? null
             : EncodeType(candidate, candidate.NullableAnnotation, depth: 1, signatureOwner: null);
@@ -70,7 +85,8 @@ public static class SymbolHandleSerializer
             Line: lineSpan?.StartLinePosition.Line + 1,
             Column: lineSpan?.StartLinePosition.Character + 1,
             MemberIdentity: memberIdentity,
-            ConstructedType: constructedType);
+            ConstructedType: constructedType,
+            UnboundType: unboundType);
 
         var json = JsonSerializer.Serialize(payload);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
@@ -99,6 +115,14 @@ public static class SymbolHandleSerializer
             return await ResolveConstructedTypeAsync(solution, constructedType, ct).ConfigureAwait(false);
         }
 
+        if (payload.UnboundType is { } unboundType)
+        {
+            return await ResolveConstructedTypeAsync(solution, unboundType, ct).ConfigureAwait(false)
+                is INamedTypeSymbol { IsGenericType: true } definition
+                ? definition.ConstructUnboundGenericType()
+                : null;
+        }
+
         if (!string.IsNullOrWhiteSpace(payload.MetadataName))
         {
             var symbolByMetadataName = await SymbolResolver.ResolveByMetadataNameAsync(solution, payload.MetadataName, ct).ConfigureAwait(false);
@@ -123,6 +147,14 @@ public static class SymbolHandleSerializer
                     string.Equals(symbolBySource.ToDisplayString(), payload.DisplayName, StringComparison.Ordinal))
                 {
                     return symbolBySource;
+                }
+
+                // The position of an unbound generic type selects its definition.
+                if (symbolBySource is INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } definition &&
+                    definition.ConstructUnboundGenericType() is var unbound &&
+                    string.Equals(unbound.ToDisplayString(), payload.DisplayName, StringComparison.Ordinal))
+                {
+                    return unbound;
                 }
             }
         }
@@ -181,8 +213,16 @@ public static class SymbolHandleSerializer
             throw new PublicArgumentException("symbolHandle constructed type identity is invalid.", nameof(symbolHandle));
         }
 
+        if (payload.UnboundType is { } unboundType &&
+            (payload.ConstructedType is not null || payload.MemberIdentity is not null || unboundType.Kind != RecipeKind.Named ||
+             !IsValidRecipe(unboundType, depth: 1, allowMethodOwner: false, selfArity: null) ||
+             unboundType.TupleNames is not null || unboundType.Chain!.Any(level => level.Arguments is not null)))
+        {
+            throw new PublicArgumentException("symbolHandle constructed type identity is invalid.", nameof(symbolHandle));
+        }
+
         if (payload.MethodConstructedType is { } methodType &&
-            (payload.ConstructedType is not null || payload.MemberIdentity is not null ||
+            (payload.ConstructedType is not null || payload.UnboundType is not null || payload.MemberIdentity is not null ||
              payload.MetadataName is not null || payload.FilePath is not null ||
              payload.Line is not null || payload.Column is not null || string.IsNullOrWhiteSpace(payload.DisplayName) ||
              methodType.Kind != RecipeKind.Named ||
@@ -213,7 +253,8 @@ public static class SymbolHandleSerializer
         int? Column,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MemberIdentity? MemberIdentity = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConstructedTypeIdentity? ConstructedType = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConstructedTypeIdentity? MethodConstructedType = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConstructedTypeIdentity? MethodConstructedType = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConstructedTypeIdentity? UnboundType = null);
 
     internal sealed record MemberIdentity(
         string AssemblyIdentity,
@@ -257,6 +298,14 @@ public static class SymbolHandleSerializer
         }
         return false;
     }
+
+    // Metadata types have no source position, so a handle whose display name is not a CLR metadata
+    // name needs a recipe. The name lookup also cannot split a type nested two or more levels deep.
+    // An unresolved type has no recipe and may have no containing namespace to name.
+    private static bool NeedsRecipe(INamedTypeSymbol type) =>
+        type.TypeKind != TypeKind.Error &&
+        (type.IsGenericType || type.ContainingType?.ContainingType is not null ||
+            type.ToDisplayString() != GetTypeMetadataName(type).Replace('+', '.'));
 
     private static bool ContainsMethodOwnedParameter(ITypeSymbol type)
     {
@@ -325,7 +374,7 @@ public static class SymbolHandleSerializer
                 {
                     Assembly = named.ContainingAssembly.Identity.ToString(),
                     Chain = chain,
-                    TupleNames = named.IsTupleType
+                    TupleNames = named.IsTupleType && !named.IsDefinition
                         ? named.TupleElements.Select(element => element.IsExplicitlyNamedTupleElement ? element.Name : null).ToArray()
                         : null,
                     NativeInteger = named.IsNativeIntegerType,
@@ -899,9 +948,9 @@ public static class SymbolHandleSerializer
     /// that match the given <paramref name="metadataName"/> — types via
     /// <see cref="Compilation.GetTypeByMetadataName"/> AND members via the trailing-dot split
     /// (each <c>GetMembers(name)</c> overload contributes every overload). Results are
-    /// deduped by the stable <c>symbolHandle</c> clients re-submit so the same symbol seen
-    /// through multiple <c>Compilation</c>s or assemblies does not produce an ambiguity the
-    /// caller cannot resolve.
+    /// deduped by the stable <c>symbolHandle</c> clients re-submit (metadata types: by display
+    /// name) so the same symbol seen through multiple <c>Compilation</c>s or assemblies does not
+    /// produce an ambiguity the caller cannot resolve.
     /// </summary>
     /// <remarks>
     /// This is the multi-result counterpart of
@@ -975,7 +1024,12 @@ public static class SymbolHandleSerializer
 
     private static void AddCandidateIfNew(List<ISymbol> matches, HashSet<string> seen, ISymbol symbol)
     {
-        if (seen.Add(CreateHandle(symbol)))
+        // A metadata type's handle can carry assembly identity, which differs between target
+        // frameworks for what the caller sees as one type.
+        var key = symbol is INamedTypeSymbol && !symbol.Locations.Any(location => location.IsInSource)
+            ? symbol.ToDisplayString()
+            : CreateHandle(symbol);
+        if (seen.Add(key))
         {
             matches.Add(symbol);
         }
