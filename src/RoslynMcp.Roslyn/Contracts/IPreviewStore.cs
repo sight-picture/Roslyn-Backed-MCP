@@ -117,6 +117,18 @@ public interface IPreviewStore
     void InvalidateAll(string? workspaceId = null);
 
     /// <summary>
+    /// Makes every entry currently held for <paramref name="workspaceId"/> unredeemable:
+    /// <see cref="Retrieve"/> returns <see langword="null"/> for it. The peek members still answer,
+    /// so an apply reaches its in-result stale-token refusal. Later entries are unaffected.
+    /// </summary>
+    /// <remarks>
+    /// Called when the workspace version is lowered: version numbers are then reused, and an entry
+    /// captured from the undone content would otherwise be redeemable again.
+    /// </remarks>
+    /// <param name="workspaceId">The workspace whose entries are revoked.</param>
+    void RevokeAll(string workspaceId);
+
+    /// <summary>
     /// Drops entries for <paramref name="workspaceId"/> whose pinned version span no longer
     /// covers <paramref name="newWorkspaceVersion"/>. Store pins
     /// <c>[StoreVersion, StoreVersion + MaxVersionSpan]</c>; one auto-reload still redeems,

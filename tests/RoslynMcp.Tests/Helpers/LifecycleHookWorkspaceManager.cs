@@ -15,6 +15,9 @@ internal sealed class LifecycleHookWorkspaceManager(IWorkspaceManager inner) : D
     /// <summary>Runs synchronously after <see cref="GetCurrentVersion"/> returned its value.</summary>
     public Action<string>? AfterGetCurrentVersion { get; set; }
 
+    /// <summary>Runs synchronously after <see cref="GetCurrentRevision"/> returned its value.</summary>
+    public Action<string>? AfterGetCurrentRevision { get; set; }
+
     /// <summary>Awaited after <see cref="GetStatusAsync"/> captured its status, before it is returned.</summary>
     public Func<string, Task>? AfterGetStatusAsync { get; set; }
 
@@ -37,6 +40,13 @@ internal sealed class LifecycleHookWorkspaceManager(IWorkspaceManager inner) : D
         var version = base.GetCurrentVersion(workspaceId);
         AfterGetCurrentVersion?.Invoke(workspaceId);
         return version;
+    }
+
+    public override long GetCurrentRevision(string workspaceId)
+    {
+        var revision = base.GetCurrentRevision(workspaceId);
+        AfterGetCurrentRevision?.Invoke(workspaceId);
+        return revision;
     }
 
     public override async Task<WorkspaceStatusDto> GetStatusAsync(

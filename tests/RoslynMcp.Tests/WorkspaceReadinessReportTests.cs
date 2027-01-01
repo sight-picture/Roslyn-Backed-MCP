@@ -316,6 +316,7 @@ public sealed class WorkspaceReadinessReportTests
             throw new NotSupportedException();
 
         public int GetCurrentVersion(string workspaceId) => GetStatus(workspaceId).WorkspaceVersion;
+        public long GetCurrentRevision(string workspaceId) => GetStatus(workspaceId).WorkspaceVersion;
 
         public Solution GetCurrentSolution(string workspaceId) => throw new NotSupportedException();
 

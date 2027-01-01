@@ -117,6 +117,8 @@ internal sealed class DispatchPreviewStore : IPreviewStore
 
     public void InvalidateAll(string? workspaceId = null) => throw new NotSupportedException();
 
+    public void RevokeAll(string workspaceId) => throw new NotSupportedException();
+
     public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion) => throw new NotSupportedException();
 }
 

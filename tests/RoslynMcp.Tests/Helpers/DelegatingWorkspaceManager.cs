@@ -62,6 +62,8 @@ internal abstract class DelegatingWorkspaceManager(IWorkspaceManager inner) : IW
 
     public virtual int GetCurrentVersion(string workspaceId) => inner.GetCurrentVersion(workspaceId);
 
+    public virtual long GetCurrentRevision(string workspaceId) => inner.GetCurrentRevision(workspaceId);
+
     public Project? GetProject(string workspaceId, string projectNameOrPath) =>
         inner.GetProject(workspaceId, projectNameOrPath);
 

@@ -280,6 +280,7 @@
 | `script-worker-unbounded-pipe-drain` | Medium | — | **Bound the post-exit pipe drain of the script worker** — a child left running by a script holds the pipes and GetOutcome blocks past the hard deadline. [type: bug] [source: 2027-01-01 remediation] | S | items/script-worker-unbounded-pipe-drain.md |
 | `fork-external-assets-path-writes-source` | Medium | — | **Stop a fork restore writing into the source assets file** when a project evaluates an absolute assets path outside the source root. [type: bug] [source: 2027-01-01 remediation] | M | items/fork-external-assets-path-writes-source.md |
 | `preview-compile-delta-skips-linking-projects` | Medium | — | **Include projects that link a changed file in the preview compile delta** — only the source project and its dependents are compiled. [type: bug] [source: 2027-01-01 remediation] | S | items/preview-compile-delta-skips-linking-projects.md |
+| `preview-token-survives-non-lowering-undo` | Medium | undo-plan-token-version-equality-survives-undo | **Revoke preview tokens on every undo that rewrites files** — partial or owned-file restore and a failed recovery reload do not lower the workspace version, so nothing is revoked. [type: bug] [source: PR 2541 review] | S | items/preview-token-survives-non-lowering-undo.md |
 
 ## Low
 

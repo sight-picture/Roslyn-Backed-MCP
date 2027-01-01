@@ -171,6 +171,7 @@ public sealed class WorkspaceFilePathInferenceWireTests
             string filePath,
             CancellationToken ct) => throw new NotSupportedException();
         public int GetCurrentVersion(string workspaceId) => GetStatus(workspaceId).WorkspaceVersion;
+        public long GetCurrentRevision(string workspaceId) => GetStatus(workspaceId).WorkspaceVersion;
         public Microsoft.CodeAnalysis.Solution GetCurrentSolution(string workspaceId) =>
             throw new NotSupportedException();
         public Microsoft.CodeAnalysis.Project? GetProject(string workspaceId, string projectNameOrPath) =>

@@ -176,10 +176,18 @@ public interface IWorkspaceManager : IWorkspaceReloader
     bool TryApplyChanges(string workspaceId, Solution newSolution);
 
     /// <summary>
+    /// Returns a counter that moves on every workspace version change, <see cref="RestoreVersion"/>
+    /// included, and never repeats within a session. Compare this, not <see cref="GetCurrentVersion"/>,
+    /// to detect a change across work that did not hold the workspace gate.
+    /// </summary>
+    /// <param name="workspaceId">The workspace session identifier.</param>
+    long GetCurrentRevision(string workspaceId);
+
+    /// <summary>
     /// Restores the workspace version counter to a previously captured value.
-    /// Used after a revert/undo operation to allow preview tokens that were valid before
-    /// the reverted apply to remain valid, since the workspace state has been restored
-    /// to its pre-apply form.
+    /// Used after a revert/undo operation has restored the workspace to its pre-apply form.
+    /// Every solution preview token held for the workspace stops being redeemable, whether it
+    /// was created before or after the reverted apply.
     /// </summary>
     /// <param name="workspaceId">The workspace session identifier.</param>
     /// <param name="version">The version to restore (typically captured before the apply being reverted).</param>

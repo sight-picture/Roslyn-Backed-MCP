@@ -109,10 +109,11 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
         bool summary, CancellationToken ct)
     {
         var status = _workspace.GetStatus(workspaceId);
+        var revision = _workspace.GetCurrentRevision(workspaceId);
         var validation = recentGitChanges
             ? await ValidateRecentGitChangesAsync(workspaceId, runTests: false, ct, summary).ConfigureAwait(false)
             : await ValidateAsync(workspaceId, changedFilePaths, runTests: false, ct, summary).ConfigureAwait(false);
-        return new WorkspaceValidationPlan(workspaceId, status.WorkspaceVersion, status.IsStale, validation);
+        return new WorkspaceValidationPlan(workspaceId, revision, status.IsStale, validation);
     }
 
     public async Task<WorkspaceValidationDto> CompleteValidationTestsAsync(WorkspaceValidationPlan plan, CancellationToken ct)
@@ -143,7 +144,7 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
         try
         {
             var current = _workspace.GetStatus(plan.WorkspaceId);
-            workspaceChanged = !current.IsLoaded || current.WorkspaceVersion != plan.WorkspaceVersion
+            workspaceChanged = !current.IsLoaded || _workspace.GetCurrentRevision(plan.WorkspaceId) != plan.WorkspaceRevision
                 || (current.IsStale && !plan.WasStale);
         }
         catch (KeyNotFoundException)
@@ -264,6 +265,7 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
         CancellationToken ct)
     {
         var workspaceStatus = request.RunTests ? _workspace.GetStatus(request.WorkspaceId) : null;
+        var revision = request.RunTests ? _workspace.GetCurrentRevision(request.WorkspaceId) : 0;
         // Stage 1: in-memory compile check across the whole workspace.
         var compile = await RunValidationPhaseAsync(
             "compile_check",
@@ -317,7 +319,7 @@ public sealed class WorkspaceValidationService : IWorkspaceValidationService
         };
         return workspaceStatus is not null
             ? await CompleteValidationTestsAsync(new WorkspaceValidationPlan(
-                request.WorkspaceId, workspaceStatus.WorkspaceVersion, workspaceStatus.IsStale, validation), ct).ConfigureAwait(false)
+                request.WorkspaceId, revision, workspaceStatus.IsStale, validation), ct).ConfigureAwait(false)
             : validation;
     }
 

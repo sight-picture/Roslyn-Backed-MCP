@@ -1147,6 +1147,7 @@ public sealed class AnalyzerShadowLoaderLifecycleTests
         public Task<IReadOnlyList<GeneratedDocumentDto>> GetSourceGeneratedDocumentsAsync(string workspaceId, string? projectName, CancellationToken ct) => inner.GetSourceGeneratedDocumentsAsync(workspaceId, projectName, ct);
         public Task<string?> GetSourceTextAsync(string workspaceId, string filePath, CancellationToken ct) => inner.GetSourceTextAsync(workspaceId, filePath, ct);
         public int GetCurrentVersion(string workspaceId) => inner.GetCurrentVersion(workspaceId);
+        public long GetCurrentRevision(string workspaceId) => inner.GetCurrentRevision(workspaceId);
         public Solution GetCurrentSolution(string workspaceId) => inner.GetCurrentSolution(workspaceId);
         public Project? GetProject(string workspaceId, string projectNameOrPath) => inner.GetProject(workspaceId, projectNameOrPath);
         public bool TryApplyChanges(string workspaceId, Solution newSolution) => inner.TryApplyChanges(workspaceId, newSolution);

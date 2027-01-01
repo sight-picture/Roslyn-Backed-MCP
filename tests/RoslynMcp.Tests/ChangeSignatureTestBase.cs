@@ -499,6 +499,8 @@ public abstract class ChangeSignatureTestBase : OwnedRefactoringTestBase
 
         public void Invalidate(string token) => inner.Invalidate(token);
         public void InvalidateAll(string? workspaceId = null) => inner.InvalidateAll(workspaceId);
+        public void RevokeAll(string workspaceId) => inner.RevokeAll(workspaceId);
+
         public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion) => inner.InvalidateOnVersionBump(workspaceId, newWorkspaceVersion);
         public string? PeekWorkspaceId(string token) => inner.PeekWorkspaceId(token);
     }

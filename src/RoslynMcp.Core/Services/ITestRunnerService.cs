@@ -59,7 +59,7 @@ public interface ITestRunnerService
 /// <param name="RequiresMtpNative">Whether the target needs the Microsoft.Testing.Platform-native argument shape.</param>
 /// <param name="TreeNodeFilter">Translated MTP <c>--treenode-filter</c> expression, when a filter was supplied.</param>
 /// <param name="NoRestore">Whether the run must pass <c>--no-restore</c> because the plan already restored.</param>
-/// <param name="WorkspaceVersion">Workspace version observed when the plan was made.</param>
+/// <param name="WorkspaceRevision">Workspace revision observed when the plan was made.</param>
 public sealed record TestRunPlan(
     string WorkspaceId,
     string? ProjectName,
@@ -68,7 +68,7 @@ public sealed record TestRunPlan(
     bool RequiresMtpNative = false,
     string? TreeNodeFilter = null,
     bool NoRestore = false,
-    int WorkspaceVersion = 0);
+    long WorkspaceRevision = 0);
 
 /// <summary>Warning identifiers carried by <see cref="TestRunResultDto.Warnings"/>.</summary>
 public static class TestRunWarnings

@@ -345,6 +345,36 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TestRun_RevisionMovedAtTheSameVersion_CannotReportClean(bool inProcessTestRun)
+    {
+        // An undo and a different apply during the run return the version to the captured number.
+        await using var workspace = await CreateIsolatedWorkspaceAsync();
+        var path = workspace.GetPath("SampleLib", "AnimalService.cs");
+        var status = WorkspaceManager.GetStatus(workspace.WorkspaceId) with { IsStale = false };
+        var revision = 1L;
+        var manager = new FailClosedWorkspaceManagerStub
+        {
+            GetStatusHandler = _ => status,
+            GetCurrentRevisionHandler = _ => revision,
+            GetCurrentSolutionHandler = WorkspaceManager.GetCurrentSolution,
+        };
+        var service = CreateService(Compile(), new DelegateRunner(_ =>
+        {
+            revision += 2;
+            return Task.FromResult(PassingTests());
+        }), manager: manager);
+
+        var result = inProcessTestRun
+            ? await service.ValidateAsync(workspace.WorkspaceId, [path], runTests: true, CancellationToken.None)
+            : await service.CompleteValidationTestsAsync(await service.PrepareValidationAsync(workspace.WorkspaceId,
+                [path], recentGitChanges: false, summary: false, CancellationToken.None), CancellationToken.None);
+
+        Assert.AreEqual("workspace-changed", result.OverallStatus);
+    }
+
+    [TestMethod]
     public async Task TestRun_PreexistingStaleSnapshot_CannotReportClean()
     {
         await using var workspace = await CreateIsolatedWorkspaceAsync();
@@ -353,6 +383,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         var manager = new FailClosedWorkspaceManagerStub
         {
             GetStatusHandler = _ => status,
+            GetCurrentRevisionHandler = _ => 1,
             GetCurrentSolutionHandler = WorkspaceManager.GetCurrentSolution,
         };
         var expected = PassingTests();
@@ -556,6 +587,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
             GetStatusAsyncHandler = _ => status,
             GetCurrentSolutionHandler = _ => solution,
             GetCurrentVersionHandler = _ => status.WorkspaceVersion,
+            GetCurrentRevisionHandler = _ => status.WorkspaceVersion,
             ContainsWorkspaceHandler = _ => true,
         };
         // Succeeding sweeps isolate the skipped project as the only source of incompleteness.
@@ -638,6 +670,7 @@ public sealed class WorkspaceValidationVerdictTests : IsolatedWorkspaceTestBase
         var manager = new FailClosedWorkspaceManagerStub
         {
             GetStatusHandler = _ => current,
+            GetCurrentRevisionHandler = _ => current.WorkspaceVersion,
             GetCurrentSolutionHandler = WorkspaceManager.GetCurrentSolution,
         };
         var runner = new DelegateRunner(_ =>

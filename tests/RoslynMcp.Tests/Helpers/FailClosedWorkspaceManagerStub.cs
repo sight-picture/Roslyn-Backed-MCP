@@ -17,6 +17,7 @@ internal sealed class FailClosedWorkspaceManagerStub(params WorkspaceStatusDto[]
     public Func<string, WorkspaceStatusDto>? GetStatusAsyncHandler { get; init; }
     public Func<string, Solution>? GetCurrentSolutionHandler { get; init; }
     public Func<string, int>? GetCurrentVersionHandler { get; init; }
+    public Func<string, long>? GetCurrentRevisionHandler { get; init; }
 
     public Func<string, bool>? ContainsWorkspaceHandler { get; init; }
     public Func<string, bool>? IsStaleHandler { get; init; }
@@ -64,6 +65,8 @@ internal sealed class FailClosedWorkspaceManagerStub(params WorkspaceStatusDto[]
 
     public int GetCurrentVersion(string workspaceId) =>
         GetCurrentVersionHandler is { } handler ? handler(workspaceId) : throw Unsupported();
+    public long GetCurrentRevision(string workspaceId) =>
+        GetCurrentRevisionHandler is { } revisionHandler ? revisionHandler(workspaceId) : throw Unsupported();
     public Solution GetCurrentSolution(string workspaceId) =>
         GetCurrentSolutionHandler is { } handler ? handler(workspaceId) : throw Unsupported();
     public Project? GetProject(string workspaceId, string projectNameOrPath) => throw Unsupported();

@@ -16,7 +16,7 @@ namespace RoslynMcp.Tests;
 public sealed class NuGetDependencyCacheLifetimeTests
 {
     [TestMethod]
-    public Task CloseBetweenVersionReadAndBucketCreation_LeavesNoBucket() =>
+    public Task CloseBetweenRevisionReadAndBucketCreation_LeavesNoBucket() =>
         RealWorkspaceLifecycleFixture.RunAsync(1, async (manager, paths) =>
         {
             var id = (await manager.LoadAsync(paths[0], EvictPolicy.Strict, CancellationToken.None)).WorkspaceId;
@@ -27,7 +27,7 @@ public sealed class NuGetDependencyCacheLifetimeTests
                 new MsBuildEvaluationService(manager),
                 NullLogger<NuGetDependencyService>.Instance);
             var closed = false;
-            hooks.AfterGetCurrentVersion = workspaceId => closed = manager.Close(workspaceId);
+            hooks.AfterGetCurrentRevision = workspaceId => closed = manager.Close(workspaceId);
 
             var plan = await service.PrepareVulnerabilityScanAsync(id, null, false, CancellationToken.None);
 

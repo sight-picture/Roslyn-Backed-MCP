@@ -85,6 +85,9 @@ internal sealed class RecordingWorkspaceManager(Exception? reloadFailure = null)
             ? 1
             : throw ((IWorkspaceManager)this).CreateWorkspaceNotFoundException(workspaceId);
 
+    public long GetCurrentRevision(string workspaceId) =>
+        GetCurrentVersion(workspaceId);
+
     public void RestoreVersion(string workspaceId, int version) { }
     public Solution GetCurrentSolution(string workspaceId) => throw new NotSupportedException();
     public bool TryApplyChanges(string workspaceId, Solution newSolution) => throw new NotSupportedException();

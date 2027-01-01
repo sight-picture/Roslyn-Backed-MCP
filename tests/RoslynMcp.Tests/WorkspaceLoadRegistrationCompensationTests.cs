@@ -1155,6 +1155,8 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
 
         public bool ThrowOnInvalidate { get; set; }
 
+        public void RevokeAll(string workspaceId) => inner.RevokeAll(workspaceId);
+
         public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion)
         {
             if (ThrowOnInvalidate) throw new InvalidOperationException(FailureMessage);

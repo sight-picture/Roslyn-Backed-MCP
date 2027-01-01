@@ -1221,10 +1221,23 @@ public sealed class TestRunFailureEnvelopeTests
         public ProjectGraphDto GetProjectGraph(string workspaceId) => throw new NotSupportedException();
         public Task<IReadOnlyList<GeneratedDocumentDto>> GetSourceGeneratedDocumentsAsync(string workspaceId, string? projectName, CancellationToken ct) => throw new NotSupportedException();
         public Task<string?> GetSourceTextAsync(string workspaceId, string filePath, CancellationToken ct) => throw new NotSupportedException();
-        public int Version { get; set; } = 1;
+        private int _version = 1;
+        private long _revision = 1;
+
+        public int Version
+        {
+            get => _version;
+            set
+            {
+                _version = value;
+                _revision++;
+            }
+        }
         public bool Closed { get; set; }
         public int GetCurrentVersion(string workspaceId) =>
             Closed ? throw ((IWorkspaceManager)this).CreateWorkspaceNotFoundException(workspaceId) : Version;
+        public long GetCurrentRevision(string workspaceId) =>
+            Closed ? throw ((IWorkspaceManager)this).CreateWorkspaceNotFoundException(workspaceId) : _revision;
         public void RestoreVersion(string workspaceId, int version) => throw new NotSupportedException();
         public Solution GetCurrentSolution(string workspaceId) => throw new NotSupportedException();
         public bool TryApplyChanges(string workspaceId, Solution newSolution) => throw new NotSupportedException();

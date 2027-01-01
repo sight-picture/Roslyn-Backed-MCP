@@ -59,7 +59,7 @@ public interface INuGetDependencyService
 }
 
 /// <summary>
-/// A resolved vulnerability-scan target plus the workspace version and cache key it was resolved
+/// A resolved vulnerability-scan target plus the workspace revision and cache key it was resolved
 /// against. <see cref="Cached"/> is non-null on a cache hit, in which case no command needs to run.
 /// </summary>
 public sealed record VulnerabilityScanPlan(
@@ -69,5 +69,5 @@ public sealed record VulnerabilityScanPlan(
     bool IncludeTransitive,
     string ProjectFilterKey,
     string LockfileHash,
-    int WorkspaceVersion,
+    long WorkspaceRevision,
     NuGetVulnerabilityScanResultDto? Cached);

@@ -380,6 +380,8 @@ public sealed class ApplyUndoWorkflowServiceTests
 
         public void InvalidateAll(string? workspaceId = null) { }
 
+        public void RevokeAll(string workspaceId) { }
+
         public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion) { }
     }
 }
