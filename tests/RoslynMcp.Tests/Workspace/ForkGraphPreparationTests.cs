@@ -190,12 +190,12 @@ public sealed class ForkGraphPreparationTests : IsolatedWorkspaceTestBase
         cancellation.Cancel();
         var calls = 0;
         Assert.ThrowsExactly<OperationCanceledException>(() => ForkGraphPreparation.Validate(fixture.Entry,
-            fixture.Source, fixture.Fork, () => { calls++; return TimeSpan.FromMinutes(1); }, cancellation.Token));
+            fixture.Source, fixture.Fork, NoRecordedRoots, () => { calls++; return TimeSpan.FromMinutes(1); }, cancellation.Token));
         Assert.AreEqual(0, calls);
         using var during = new CancellationTokenSource();
         calls = 0;
         Assert.Throws<OperationCanceledException>(() => ForkGraphPreparation.Validate(fixture.Entry,
-            fixture.Source, fixture.Fork, () => { if (++calls == 3) during.Cancel(); return TimeSpan.FromMinutes(1); }, during.Token));
+            fixture.Source, fixture.Fork, NoRecordedRoots, () => { if (++calls == 3) during.Cancel(); return TimeSpan.FromMinutes(1); }, during.Token));
     }
 
     [TestMethod]
@@ -333,7 +333,7 @@ public sealed class ForkGraphPreparationTests : IsolatedWorkspaceTestBase
         // graph completion consume four budget probes. Probe six is the project-path projection.
         var calls = 0;
         Assert.Throws<OperationCanceledException>(() => ForkGraphPreparation.Validate(fixture.Entry,
-            fixture.Source, fixture.Fork, () =>
+            fixture.Source, fixture.Fork, NoRecordedRoots, () =>
             {
                 if (++calls == 6) cancellation.Cancel();
                 return TimeSpan.FromMinutes(1);
@@ -341,7 +341,7 @@ public sealed class ForkGraphPreparationTests : IsolatedWorkspaceTestBase
         Assert.AreEqual(6, calls);
         calls = 0;
         Assert.ThrowsExactly<TimeoutException>(() => ForkGraphPreparation.Validate(fixture.Entry,
-            fixture.Source, fixture.Fork, () => ++calls == 6 ? throw new TimeoutException("projection budget")
+            fixture.Source, fixture.Fork, NoRecordedRoots, () => ++calls == 6 ? throw new TimeoutException("projection budget")
                 : TimeSpan.FromMinutes(1), CancellationToken.None));
         Assert.AreEqual(6, calls);
     }
@@ -362,6 +362,8 @@ public sealed class ForkGraphPreparationTests : IsolatedWorkspaceTestBase
             Assert.IsFalse(exception.Message.Contains("PRIVATE", StringComparison.Ordinal));
         }
     }
+
+    private static readonly Dictionary<string, string?> NoRecordedRoots = [];
 
     private static void AssertIsolationRefusal(GraphFixture fixture)
     {
@@ -384,7 +386,7 @@ public sealed class ForkGraphPreparationTests : IsolatedWorkspaceTestBase
 
         internal string SourcePath(string name) => Path.Combine(Source, name);
         internal void Write(params object[] content) => new XDocument(new XElement("Project", content)).Save(Entry);
-        internal void Validate() => ForkGraphPreparation.Validate(Entry, Source, Fork, () => TimeSpan.FromMinutes(1), CancellationToken.None);
+        internal void Validate() => ForkGraphPreparation.Validate(Entry, Source, Fork, NoRecordedRoots, () => TimeSpan.FromMinutes(1), CancellationToken.None);
         public void Dispose() => TestFixtureFileSystem.DeleteDirectoryIfExists(Root);
     }
 }

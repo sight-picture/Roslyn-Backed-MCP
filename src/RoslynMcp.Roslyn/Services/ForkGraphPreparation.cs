@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Execution;
@@ -43,16 +44,18 @@ internal static class ForkGraphPreparation
         "_AllDirectoriesAbove",
     };
 
-    internal static string[] Validate(string entryPath, string sourceRoot, string forkRoot,
+    internal static (string[] Inventory, ImmutableArray<RestoreInvocationPlanner.Invocation> Invocations) Validate(
+        string entryPath, string sourceRoot, string forkRoot, IReadOnlyDictionary<string, string?> packagesRootsByAssets,
         Func<TimeSpan> remainingBudget, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         MsBuildInitializer.EnsureInitialized();
-        return ValidateInitialized(entryPath, sourceRoot, forkRoot, remainingBudget, ct);
+        return ValidateInitialized(entryPath, sourceRoot, forkRoot, packagesRootsByAssets, remainingBudget, ct);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string[] ValidateInitialized(string entryPath, string sourceRoot, string forkRoot,
+    private static (string[] Inventory, ImmutableArray<RestoreInvocationPlanner.Invocation> Invocations) ValidateInitialized(
+        string entryPath, string sourceRoot, string forkRoot, IReadOnlyDictionary<string, string?> packagesRootsByAssets,
         Func<TimeSpan> remainingBudget, CancellationToken ct)
     {
         try
@@ -67,7 +70,11 @@ internal static class ForkGraphPreparation
                     remainingBudget();
                     Inspect(node.ProjectInstance, source, fork, remainingBudget, phaseToken);
                 }
-                return graph.ProjectNodes.Select(node => node.ProjectInstance.FullPath).Distinct(FileSystemPath.Comparer).ToArray();
+                // Planning follows inspection of every node, so an isolation refusal takes precedence.
+                var invocations = RestoreInvocationPlanner.PlanInvocations(entryPath, graph,
+                    (assets, _) => packagesRootsByAssets.GetValueOrDefault(assets), remainingBudget, phaseToken);
+                var inventory = graph.ProjectNodes.Select(node => node.ProjectInstance.FullPath).Distinct(FileSystemPath.Comparer).ToArray();
+                return (inventory, invocations);
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not TimeoutException and not PublicInvalidOperationException)
