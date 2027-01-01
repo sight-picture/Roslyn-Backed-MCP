@@ -667,37 +667,29 @@ public sealed class ProjectMutationService : IProjectMutationService
             return new ApplyResultDto(false, [], "Preview token is invalid, expired, or stale because the workspace changed since the preview was generated. Please create a new preview.");
         }
 
-        var (workspaceId, projectFilePath, updatedContent, _, _, diffTruncated) = entry.Value;
+        var (workspaceId, projectFilePath, updatedContent, sourceSha256, _, _, diffTruncated) = entry.Value;
         // Refused before the project file is read or written; the token stays redeemable with force.
         if (diffTruncated && !force)
         {
             return RefactoringService.TruncatedPreviewResult();
         }
 
-        // preview-token-cross-coupling-bundle (BREAKING): version-equality check removed.
-        // Project-mutation previews hold the complete post-edit csproj text and a target
-        // path — a full per-token snapshot. A sibling `*_apply` that mutated unrelated
-        // projects does not invalidate this token. If a sibling edited the SAME csproj,
-        // last-apply wins (documented semantic). If the workspace was reloaded or closed,
-        // the store's lifecycle hook has already dropped the entry and Retrieve above
-        // returned null.
-
         try
         {
-            // apply-project-mutation-not-registered-revert: capture the on-disk pre-apply
-            // bytes BEFORE the write so revert_last_apply can restore byte-exact .csproj
-            // content. The race window must be small — read snapshot, then write — and we
-            // must not use the preview-store's `originalContent` because the file on disk
-            // may have changed since the preview was generated (last-apply-wins semantics).
-            // `null` OriginalText is impossible here because Retrieve above succeeded and
-            // the preview-store entry was created from File.ReadAllTextAsync.
             var normalizedProjectFilePath = Path.GetFullPath(projectFilePath);
-            // mutation-write-paths-drop-original-encoding: the pre-apply bytes are read here for
-            // the undo snapshot anyway, so reuse them to detect the file's original BOM/encoding
-            // and write it back with the same one instead of defaulting to UTF-8-no-BOM.
+            // One read serves the drift check, the byte-exact undo snapshot and the BOM/encoding to keep.
             var preApplyBytes = File.Exists(projectFilePath)
                 ? await File.ReadAllBytesAsync(projectFilePath, ct).ConfigureAwait(false)
                 : null;
+            // The preview is a full-file snapshot, so it applies only over the bytes it was computed from.
+            if (!string.Equals(CompositeSourceFingerprint.Of(projectFilePath, preApplyBytes).Sha256, sourceSha256, StringComparison.Ordinal))
+            {
+                return new ApplyResultDto(false, [],
+                    $"The project mutation was not applied: '{Path.GetFileName(projectFilePath)}' changed on disk after " +
+                    "the preview was created, so applying it would overwrite that change. Restore the file to its " +
+                    "previewed state, or create a new preview.");
+            }
+
             var preApplySnapshot = FileSnapshotCapture.FromBytesOrFallback(
                 normalizedProjectFilePath,
                 preApplyBytes,
@@ -717,8 +709,9 @@ public sealed class ProjectMutationService : IProjectMutationService
                 encoding: SourceFileEncoding.FromBytes(preApplyBytes)).ConfigureAwait(false);
             var capture = preparedUndo is null ? UndoCaptureId.None
                 : _undoService!.Publish(preparedUndo, preparedUndo.FileSnapshots, UndoRecoveryMode.Full);
-            var status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
+            // Spent once written: a reload failure must not leave a token that reads our own write as drift.
             _previewStore.Invalidate(previewToken);
+            var status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
             _changeTracker?.RecordChange(workspaceId, $"Project mutation: {Path.GetFileName(projectFilePath)}", [projectFilePath], "apply_project_mutation", capture);
             if (WorkspaceProjectLoss.FindLostProject(status, loadedProjectFiles) is { } lostProject)
             {
@@ -777,7 +770,9 @@ public sealed class ProjectMutationService : IProjectMutationService
         CancellationToken ct,
         IReadOnlyList<string>? warnings = null)
     {
-        var originalContent = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+        // The apply baseline is the hash of exactly these bytes, so there is no second read.
+        var originalBytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
+        var originalContent = CompositeSourceFingerprint.DecodeText(originalBytes);
         var document = XDocument.Parse(originalContent, LoadOptions.PreserveWhitespace);
         mutator(document);
 
@@ -787,7 +782,7 @@ public sealed class ProjectMutationService : IProjectMutationService
         var updatedContent = OrchestrationMsBuildXml.FormatProjectXml(document, originalContent);
         var (diff, diffTruncated) = DiffGenerator.RenderUnifiedDiff(
             originalContent, updatedContent, filePath, SolutionDiffHelper.DefaultMaxTotalChars);
-        var token = _previewStore.Store(workspaceId, filePath, updatedContent, _workspace.GetCurrentVersion(workspaceId), description, diffTruncated);
+        var token = _previewStore.Store(workspaceId, filePath, updatedContent, CompositeSourceFingerprint.Of(filePath, originalBytes).Sha256, _workspace.GetCurrentVersion(workspaceId), description, diffTruncated);
         return new RefactoringPreviewDto(token, description, [new FileChangeDto(filePath, diff)], warnings);
     }
 

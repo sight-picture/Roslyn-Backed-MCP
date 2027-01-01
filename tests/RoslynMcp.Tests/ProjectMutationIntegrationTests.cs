@@ -859,6 +859,69 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             "Sanity check: the mutation must be readable back through the original encoding.");
     }
 
+    // A preview is a full-file snapshot: applying it over other bytes would silently drop that change.
+    [TestMethod]
+    [DataRow("outside-edit")]
+    [DataRow("earlier-apply")]
+    [DataRow("deleted")]
+    public async Task Apply_Project_Mutation_Refuses_When_File_Changed_Since_Preview(string change)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        await workspace.LoadAsync(CancellationToken.None);
+        var workspaceId = workspace.WorkspaceId;
+        var projectFilePath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        var previewedBytes = await File.ReadAllBytesAsync(projectFilePath, CancellationToken.None);
+
+        var preview = await Services.ProjectMutationService.PreviewSetProjectPropertyAsync(
+            workspaceId,
+            new SetProjectPropertyDto("SampleLib", "NoWarn", "CS1591"),
+            CancellationToken.None);
+
+        switch (change)
+        {
+            case "outside-edit":
+                await File.AppendAllTextAsync(projectFilePath, "<!-- outside edit -->", CancellationToken.None);
+                break;
+            case "earlier-apply":
+                var earlier = await Services.ProjectMutationService.PreviewSetProjectPropertyAsync(
+                    workspaceId,
+                    new SetProjectPropertyDto("SampleLib", "DefineConstants", "EARLIER"),
+                    CancellationToken.None);
+                var earlierResult = await Services.ProjectMutationService.ApplyProjectMutationAsync(
+                    earlier.PreviewToken, force: false, CancellationToken.None);
+                Assert.IsTrue(earlierResult.Success, earlierResult.Error);
+                break;
+            default:
+                File.Delete(projectFilePath);
+                break;
+        }
+
+        var changedBytes = File.Exists(projectFilePath)
+            ? await File.ReadAllBytesAsync(projectFilePath, CancellationToken.None)
+            : null;
+
+        var result = await Services.ProjectMutationService.ApplyProjectMutationAsync(
+            preview.PreviewToken, force: false, CancellationToken.None);
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.Error, "SampleLib.csproj");
+        StringAssert.Contains(result.Error, "changed on disk");
+        Assert.IsEmpty(result.AppliedFiles);
+        if (changedBytes is null)
+        {
+            Assert.IsFalse(File.Exists(projectFilePath), "A refused apply must not recreate the file.");
+        }
+        else
+        {
+            CollectionAssert.AreEqual(changedBytes, await File.ReadAllBytesAsync(projectFilePath, CancellationToken.None));
+        }
+
+        await File.WriteAllBytesAsync(projectFilePath, previewedBytes, CancellationToken.None);
+        var retry = await Services.ProjectMutationService.ApplyProjectMutationAsync(
+            preview.PreviewToken, force: false, CancellationToken.None);
+        Assert.IsTrue(retry.Success, retry.Error);
+    }
+
     [TestMethod]
     public async Task Set_Conditional_Property_Preview_Invalid_Condition_Error_Message_Includes_MSBuild_Quoting_Example()
     {
