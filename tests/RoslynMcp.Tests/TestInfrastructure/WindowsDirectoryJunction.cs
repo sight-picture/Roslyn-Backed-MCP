@@ -18,7 +18,7 @@ internal static class WindowsDirectoryJunction
     private const uint IoReparseTagMountPoint = 0xA0000003;
     private const uint FsctlSetReparsePoint = 0x000900A4;
     private const uint FileWriteAttributes = 0x00000100;
-    private const uint FileShareReadWriteDelete = 0x00000007;
+    internal const uint FileShareReadWriteDelete = 0x00000007;
     private const uint OpenExisting = 3;
     private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagOpenReparsePoint = 0x00200000;

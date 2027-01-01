@@ -301,9 +301,11 @@ public sealed class TestFixtureFileSystemTests
 
         try
         {
-            // Stands in for a scanner or indexer that opens the new directory first and shares nothing.
+            // Stands in for a scanner or indexer reading the new directory. It shares everything, so a
+            // second such reader that got there first cannot fail this open.
             const uint genericRead = 0x80000000;
-            using (var holder = WindowsDirectoryJunction.OpenDirectory(link, genericRead, shareMode: 0))
+            using (var holder = WindowsDirectoryJunction.OpenDirectory(
+                       link, genericRead, WindowsDirectoryJunction.FileShareReadWriteDelete))
             {
                 Assert.IsFalse(holder.IsInvalid, "The competing handle must be open for this test to mean anything.");
                 WindowsDirectoryJunction.SetMountPoint(link, target);
