@@ -1,6 +1,6 @@
 # new-file-preview-ignores-target-compile-remove — Refuse new-file previews whose path a build target removes from Compile
 
-**row:** `new-file-preview-ignores-target-compile-remove` · **pri:** `Medium` · **size:** `S` · **verified:** `e5fe8548f1f0f92eb2de7e842d79ed746a19e008` · **deps:** `new-file-coverage-ignores-target-added-compile-items`
+**row:** `new-file-preview-ignores-target-compile-remove` · **pri:** `Medium` · **size:** `S` · **verified:** `e5fe8548f1f0f92eb2de7e842d79ed746a19e008`
 
 ## Anchors
 
