@@ -505,7 +505,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         //
         // Post-fix, the CPM update block is gated on `mutations.Count > 0`, so the per-project
         // loop is the single source of truth for whether anything got migrated. When zero projects
-        // matched, the existing `InvalidOperationException("No project references to '...'")`
+        // matched, the "No project references to '...'" refusal
         // fires before any manifest write, leaving `Directory.Packages.props` untouched.
         await using var workspace = CreateIsolatedWorkspaceCopy();
         var packagesPropsPath = workspace.GetPath("Directory.Packages.props");
@@ -518,7 +518,7 @@ public sealed class OrchestrationIntegrationTests : IsolatedWorkspaceTestBase
         // `<PackageVersion Include="Legacy.NotPresent">` entry exists either.
         await workspace.LoadAsync(CancellationToken.None);
 
-        var ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
             PackageMigrationOrchestrator.PreviewMigratePackageAsync(
                 workspace.WorkspaceId,
                 "Legacy.NotPresent",

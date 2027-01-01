@@ -93,7 +93,10 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
 
         if (edits.Count == 0)
         {
-            throw new InvalidOperationException($"No project references to '{oldPackageId}' were found in the loaded workspace.");
+            throw new PublicInvalidOperationException(referencing.Count == 0
+                ? $"No project references to '{oldPackageId}' were found in the loaded workspace."
+                : $"Migrating '{oldPackageId}' to '{newPackageId}' {newVersion} would change nothing: " +
+                    "no project file or central package version needs an edit.");
         }
 
         var description = $"Migrate package '{oldPackageId}' to '{newPackageId}'";

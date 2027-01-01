@@ -97,6 +97,21 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
             .Any(element => (string?)element.Attribute("Include") == "Old.Package"));
     }
 
+    // Breaks when a migration that edits nothing is reported as a missing reference.
+    [TestMethod]
+    public async Task MigratePackage_That_Changes_Nothing_Says_So()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("Directory.Packages.props", Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
+            ("App/App.csproj", Project(references: "Old.Package")));
+
+        var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+            () => PackageMigrationOrchestrator.PreviewMigratePackageAsync(
+                fixture.Id, "Old.Package", "Old.Package", "1.0.0", CancellationToken.None));
+
+        StringAssert.Contains(refusal.Message, "would change nothing");
+    }
+
     // Breaks when one of two conditional declarations is removed silently.
     [TestMethod]
     public async Task RemoveCentralVersion_Conditional_Pair_Returns_Guidance_And_No_Token()

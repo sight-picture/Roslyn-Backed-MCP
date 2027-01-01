@@ -1002,12 +1002,6 @@
     "Count": 1
   },
   {
-    "Path": "src/RoslynMcp.Roslyn/Services/PackageMigrationOrchestrator.cs",
-    "Member": "M:RoslynMcp.Roslyn.Services.PackageMigrationOrchestrator.PreviewMigratePackageAsync(System.String,System.String,System.String,System.String,System.Threading.CancellationToken)",
-    "Fingerprint": "D23D19732FA818C1AD23C3F3D07250CBE8E6958BB1CB61430AF59483238E5342",
-    "Count": 1
-  },
-  {
     "Path": "src/RoslynMcp.Roslyn/Services/ParameterObjectService.cs",
     "Member": "M:RoslynMcp.Roslyn.Services.ParameterObjectService.AnalyzeDeclarationMetadataAsync(Microsoft.CodeAnalysis.Solution,Microsoft.CodeAnalysis.IMethodSymbol,System.Collections.Generic.IReadOnlyList{Microsoft.CodeAnalysis.IParameterSymbol},System.String,System.Threading.CancellationToken)",
     "Fingerprint": "12CE7D700D7875D82D23A08E86EDAE257C3C933E58A3E11EA731139602FE8334",
