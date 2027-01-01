@@ -4,6 +4,8 @@ using System.Xml.Linq;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Exceptions;
+using Microsoft.Build.Execution;
+using Microsoft.Build.Globbing;
 using Microsoft.CodeAnalysis.MSBuild;
 using RoslynMcp.Core.Services;
 
@@ -91,21 +93,24 @@ internal static class MsBuildMetadataHelper
     /// <summary>
     /// Whether the evaluated <c>Compile</c> items of <paramref name="projectFilePath"/> would include every one of
     /// <paramref name="filePaths"/> once those files exist. The project is evaluated against a file system that
-    /// already holds them, so every evaluation-time route to an item counts and nothing is written.
+    /// already holds them, so every evaluation-time route to an item counts and nothing is written. A file only a
+    /// build target adds counts under the conditions of <c>TargetWildcardCompiles</c>.
     /// </summary>
     internal static bool CompileItemsWouldInclude(
         string projectFilePath,
         IReadOnlyDictionary<string, string> globalProperties,
+        string sourceFilePath,
         IReadOnlyList<string> filePaths)
     {
         MsBuildInitializer.EnsureInitialized();
-        return CompileItemsWouldIncludeCore(projectFilePath, globalProperties, filePaths);
+        return CompileItemsWouldIncludeCore(projectFilePath, globalProperties, sourceFilePath, filePaths);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool CompileItemsWouldIncludeCore(
         string projectFilePath,
         IReadOnlyDictionary<string, string> globalProperties,
+        string sourceFilePath,
         IReadOnlyList<string> filePaths)
     {
         var globals = new Dictionary<string, string>(globalProperties);
@@ -123,7 +128,13 @@ internal static class MsBuildMetadataHelper
             var included = project.GetItems("Compile")
                 .Select(item => Path.GetFullPath(item.EvaluatedInclude, project.DirectoryPath))
                 .ToHashSet(FileSystemPath.Comparer);
-            return filePaths.All(filePath => included.Contains(Path.GetFullPath(filePath)));
+            var pending = filePaths.Select(path => Path.GetFullPath(path))
+                .Where(path => !included.Contains(path))
+                .ToArray();
+            var source = Path.GetFullPath(sourceFilePath);
+            // A source that evaluation does not list is here because a target added it.
+            return pending.Length == 0
+                || !included.Contains(source) && TargetWildcardCompiles(project, [source, .. pending]);
         }
         catch (InvalidProjectFileException ex)
         {
@@ -132,6 +143,71 @@ internal static class MsBuildMetadataHelper
         finally
         {
             projectCollection.UnloadAllProjects();
+        }
+    }
+
+    /// <summary>
+    /// Whether one <c>Compile</c> wildcard in an authored target matches all of <paramref name="paths"/>. Targets are
+    /// read, never run, so anything that needs a run to decide counts as no: a condition on the item, its group or
+    /// its target, a target that is neither <c>BeforeCompile</c> nor hooked before it or <c>CoreCompile</c>, a
+    /// property, item list or metadata reference, or a <c>Compile Remove</c> in any authored target.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TargetWildcardCompiles(Project project, IReadOnlyList<string> paths)
+    {
+        // SDK and package targets manage their own generated and content files.
+        var external = new[] { "MSBuildExtensionsPath", "MSBuildBinPath", "MSBuildSDKsPath", "NuGetPackageRoot", "NuGetPackageFolders" }
+            .SelectMany(name => project.GetPropertyValue(name).Split(';', StringSplitOptions.RemoveEmptyEntries))
+            .Select(root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar)
+            .ToArray();
+        var operations = project.Targets.Values
+            .Where(target => !external.Any(root => target.FullPath.StartsWith(root, FileSystemPath.Comparison)))
+            .SelectMany(target => target.Children.OfType<ProjectItemGroupTaskInstance>()
+                .SelectMany(group => group.Items
+                    .Where(item => string.Equals(item.ItemType, "Compile", StringComparison.OrdinalIgnoreCase))
+                    .Select(item => (Target: target, Group: group, Item: item))))
+            .ToArray();
+
+        return !operations.Any(operation => operation.Item.Remove.Length > 0)
+            && operations.Any(operation =>
+            {
+                if (!RunsOnEveryCompile(operation.Target)
+                    || operation.Group.Condition.Length > 0 || operation.Item.Condition.Length > 0)
+                {
+                    return false;
+                }
+
+                var directory = Path.GetDirectoryName(operation.Group.FullPath)! + Path.DirectorySeparatorChar;
+                var include = Globs(operation.Item.Include, directory);
+                var exclude = Globs(operation.Item.Exclude, directory);
+                return include is not null && exclude is not null && paths.All(path =>
+                    include.Any(glob => glob.IsMatch(path)) && !exclude.Any(glob => glob.IsMatch(path)));
+            });
+
+        // A target reached any other way, such as through DependsOnTargets, may never run.
+        static bool RunsOnEveryCompile(ProjectTargetInstance target) =>
+            target.Condition.Length == 0
+            && (IsCompileHook(target.Name, "BeforeCompile")
+                || target.BeforeTargets.Split(';', StringSplitOptions.TrimEntries)
+                    .Any(name => IsCompileHook(name, "BeforeCompile") || IsCompileHook(name, "CoreCompile")));
+
+        static bool IsCompileHook(string name, string hook) => string.Equals(name, hook, StringComparison.OrdinalIgnoreCase);
+
+        MSBuildGlob[]? Globs(string specification, string thisFileDirectory)
+        {
+            var expanded = specification
+                .Replace("$(MSBuildThisFileDirectory)", thisFileDirectory, StringComparison.OrdinalIgnoreCase)
+                .Replace("$(MSBuildProjectDirectory)", project.DirectoryPath, StringComparison.OrdinalIgnoreCase)
+                // Holds only files already compiled, never a new one.
+                .Replace("@(Compile)", string.Empty, StringComparison.OrdinalIgnoreCase);
+            if (expanded.Contains("$(", StringComparison.Ordinal) || expanded.Contains("@(", StringComparison.Ordinal)
+                || expanded.Contains("%(", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return [.. expanded.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(fragment => MSBuildGlob.Parse(project.DirectoryPath, fragment))];
         }
     }
 
