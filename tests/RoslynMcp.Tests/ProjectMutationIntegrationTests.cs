@@ -941,8 +941,130 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             "Error message must include the MSBuild-quoting example so first-time callers see the expected syntax.");
     }
 
+    private const string DebugOnly = "Condition=\"'$(Configuration)'=='Debug'\"";
+
+    // Guards the two version properties: preview and apply change the evaluated value.
     [TestMethod]
-    public async Task Set_Project_Property_Preview_Warns_When_Property_Already_Inherited_From_Directory_Build_Props()
+    [DataRow("Version")]
+    [DataRow("VersionPrefix")]
+    public async Task Set_Project_Property_Applies_Version_Properties(string propertyName)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ProjectMutationService.PreviewSetProjectPropertyAsync(
+            workspace.WorkspaceId,
+            new SetProjectPropertyDto("SampleLib", propertyName, "2.3.4"),
+            CancellationToken.None);
+        var applied = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
+        Assert.IsTrue(applied.Success, applied.Error);
+
+        var evaluated = await Services.MsBuildEvaluationService.EvaluatePropertyAsync(
+            workspace.WorkspaceId, "SampleLib", propertyName, CancellationToken.None);
+        Assert.AreEqual("2.3.4", evaluated.EvaluatedValue);
+    }
+
+    // Guards the write location: the value lands in the last unconditional declaration, or a new
+    // unconditional one, and conditional entries stay as authored. One row per project shape.
+    [TestMethod]
+    [DataRow("<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><PropertyGroup><LangVersion>11</LangVersion></PropertyGroup>",
+        "=12")]
+    [DataRow("<PropertyGroup><TargetFramework>net10.0</TargetFramework><LangVersion>10</LangVersion></PropertyGroup><PropertyGroup><LangVersion>11</LangVersion></PropertyGroup>",
+        "=10,=12")]
+    [DataRow("<PropertyGroup C><LangVersion>12</LangVersion></PropertyGroup><PropertyGroup><TargetFramework>net10.0</TargetFramework><LangVersion>11</LangVersion></PropertyGroup>",
+        "C=12,=12")]
+    [DataRow("<PropertyGroup><TargetFramework>net10.0</TargetFramework><LangVersion C>11</LangVersion></PropertyGroup>",
+        "C=11,=12")]
+    [DataRow("<PropertyGroup Condition=\"'$(Configuration)'!=''\"><TargetFramework>net10.0</TargetFramework><LangVersion>11</LangVersion></PropertyGroup>",
+        "=12,C=11")]
+    public async Task Set_Project_Property_Writes_Where_The_Value_Takes_Effect(string body, string expected)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        var projectFilePath = await WriteSampleLibAsync(workspace, body);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ProjectMutationService.PreviewSetProjectPropertyAsync(
+            workspace.WorkspaceId,
+            new SetProjectPropertyDto("SampleLib", "LangVersion", "12"),
+            CancellationToken.None);
+        var applied = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
+        Assert.IsTrue(applied.Success, applied.Error);
+
+        Assert.AreEqual(expected, Declarations(projectFilePath, "LangVersion"));
+    }
+
+    // Guards the no-op outcome: a first-group match keeps the refusal, a later-group match is an
+    // empty preview with guidance.
+    [TestMethod]
+    [DataRow("<PropertyGroup><TargetFramework>net10.0</TargetFramework><Version>1.2.3</Version></PropertyGroup>", true)]
+    [DataRow("<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><PropertyGroup><Version>1.2.3</Version></PropertyGroup>", false)]
+    public async Task Set_Project_Property_Already_Set_Value_Writes_Nothing(string body, bool refused)
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        await WriteSampleLibAsync(workspace, body);
+        await workspace.LoadAsync(CancellationToken.None);
+        Task<RefactoringPreviewDto> Preview() => Services.ProjectMutationService.PreviewSetProjectPropertyAsync(
+            workspace.WorkspaceId,
+            new SetProjectPropertyDto("SampleLib", "Version", "1.2.3"),
+            CancellationToken.None);
+
+        if (refused)
+        {
+            var exception = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(Preview);
+            StringAssert.Contains(exception.Message, "already set to '1.2.3'");
+            return;
+        }
+
+        var preview = await Preview();
+        Assert.AreEqual(string.Empty, preview.PreviewToken);
+        Assert.IsEmpty(preview.Changes);
+        StringAssert.Contains(preview.GuidanceMessage, "nothing to apply");
+    }
+
+    // Guards the conditional tool: a later declaration under the same condition wins, so it is the one updated.
+    [TestMethod]
+    public async Task Set_Conditional_Property_Updates_Last_Same_Condition_Declaration()
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        var projectFilePath = await WriteSampleLibAsync(workspace,
+            "<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>" +
+            "<PropertyGroup C><LangVersion>10</LangVersion></PropertyGroup>" +
+            "<PropertyGroup C><LangVersion>11</LangVersion></PropertyGroup>");
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ProjectMutationService.PreviewSetConditionalPropertyAsync(
+            workspace.WorkspaceId,
+            new SetConditionalPropertyDto("SampleLib", "LangVersion", "12", "'$(Configuration)'=='Debug'"),
+            CancellationToken.None);
+        var applied = await Services.ProjectMutationService.ApplyProjectMutationAsync(preview.PreviewToken, force: false, CancellationToken.None);
+        Assert.IsTrue(applied.Success, applied.Error);
+
+        Assert.AreEqual("C=10,C=12", Declarations(projectFilePath, "LangVersion"));
+    }
+
+    // "C" in a body stands for a Debug condition attribute.
+    private static async Task<string> WriteSampleLibAsync(IsolatedWorkspaceTestBase.IsolatedWorkspaceScope workspace, string body)
+    {
+        var projectFilePath = workspace.GetPath("SampleLib", "SampleLib.csproj");
+        await File.WriteAllTextAsync(
+            projectFilePath,
+            "<Project Sdk=\"Microsoft.NET.Sdk\">" +
+            body.Replace(" C>", $" {DebugOnly}>", StringComparison.Ordinal) +
+            "</Project>",
+            CancellationToken.None);
+        return projectFilePath;
+    }
+
+    // Every declaration in document order as "[C]=value"; C marks a condition on the group or element.
+    private static string Declarations(string projectFilePath, string propertyName) =>
+        string.Join(",", XDocument.Load(projectFilePath).Descendants(propertyName).Select(element =>
+            ((element.Attribute("Condition") ?? element.Parent!.Attribute("Condition")) is null ? "" : "C") + "=" + element.Value));
+
+    [TestMethod]
+    [DataRow("", true)]
+    [DataRow("<PropertyGroup Condition=\"'$(Configuration)'=='Release'\"><Nullable>enable</Nullable></PropertyGroup>", false)]
+    public async Task Set_Project_Property_Preview_Warns_When_Property_Already_Inherited_From_Directory_Build_Props(
+        string conditionalGroup, bool warns)
     {
         // set-project-property-preview-directory-build-props-blindness: when a property value is
         // already set via the inherited MSBuild property graph (e.g. Directory.Build.props) but NOT
@@ -974,7 +1096,7 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
                 <ImplicitUsings>enable</ImplicitUsings>
               </PropertyGroup>
             </Project>
-            """,
+            """.Replace("</Project>", conditionalGroup + "</Project>", StringComparison.Ordinal),
             CancellationToken.None).ConfigureAwait(false);
 
         await workspace.LoadAsync(CancellationToken.None).ConfigureAwait(false);
@@ -984,6 +1106,12 @@ public sealed class ProjectMutationIntegrationTests : OwnedRefactoringTestBase
             workspace.WorkspaceId,
             new SetProjectPropertyDto("SampleLib", "Nullable", "enable"),
             CancellationToken.None).ConfigureAwait(false);
+
+        if (!warns)
+        {
+            Assert.IsNull(preview.Warnings, "A conditional declaration in the project file counts as declared.");
+            return;
+        }
 
         // Warn-not-reject: the preview must include a warning.
         Assert.IsNotNull(preview.Warnings, "Warnings must be non-null when the property is inherited.");
