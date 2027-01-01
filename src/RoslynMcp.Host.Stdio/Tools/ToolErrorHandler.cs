@@ -644,6 +644,11 @@ internal static class ToolErrorHandler
             return BuildErrorEnvelope(info, toolName, ex, "blockingDependencies", blockedExtraction.BlockingDependencies);
         }
 
+        if (ex is ExtractionPreservationUnverifiedException { BlockingDependencies.Count: > 0 } unverified)
+        {
+            return BuildErrorEnvelope(info, toolName, ex, "blockingDependencies", unverified.BlockingDependencies);
+        }
+
         // inv-arg-envelope-schema-hint: attach a one-line schema hint for InvalidArgument
         // envelopes so cold-context callers can re-call without round-tripping through
         // server_info. Hint is omitted (rather than emitted as null) when the failing

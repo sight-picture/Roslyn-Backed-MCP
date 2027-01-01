@@ -19,6 +19,7 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
     private readonly string _newTypeName;
     private readonly string _fieldName;
     private readonly string _sourceTypeName;
+    private readonly bool _rewriteMethodGroupNameof;
     private readonly CancellationToken _ct;
     private readonly HashSet<string> _referencedExtractedNames = new(StringComparer.Ordinal);
 
@@ -28,6 +29,7 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
         string newTypeName,
         string fieldName,
         string sourceTypeName,
+        bool rewriteMethodGroupNameof,
         CancellationToken ct)
     {
         _semanticModel = semanticModel;
@@ -35,6 +37,7 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
         _newTypeName = newTypeName;
         _fieldName = fieldName;
         _sourceTypeName = sourceTypeName;
+        _rewriteMethodGroupNameof = rewriteMethodGroupNameof;
         _ct = ct;
     }
 
@@ -42,6 +45,9 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
     /// Rewrites every retained reference to a member declared by <paramref name="analysisNodes"/> and returns the
     /// rewritten type plus the names of the extracted members the retained code still references.
     /// </summary>
+    /// <param name="rewriteMethodGroupNameof">
+    /// False leaves <c>nameof(Method)</c> unbound, so the compile gate refuses the preview.
+    /// </param>
     internal static (TypeDeclarationSyntax Rewritten, IReadOnlySet<string> ReferencedExtractedNames) Rewrite(
         TypeDeclarationSyntax typeDecl,
         SemanticModel semanticModel,
@@ -49,6 +55,7 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
         string newTypeName,
         string fieldName,
         string sourceTypeName,
+        bool rewriteMethodGroupNameof,
         CancellationToken ct)
     {
         var extractedSymbols = ToOriginalDefinitionSet(DeclaredSymbols(analysisNodes, semanticModel, ct));
@@ -59,6 +66,7 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
             newTypeName,
             fieldName,
             sourceTypeName,
+            rewriteMethodGroupNameof,
             ct);
         var rewritten = (TypeDeclarationSyntax)rewriter.Visit(typeDecl)!;
         return (rewritten, rewriter._referencedExtractedNames);
@@ -114,6 +122,11 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
 
     public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
     {
+        if (IsExtractedMethodGroupNameof(node, node.Name))
+        {
+            return QualifyWithNewType(node, node.Name);
+        }
+
         if (!TryGetExtractedSymbol(node.Name, out var symbol))
         {
             return base.VisitMemberAccessExpression(node);
@@ -155,6 +168,11 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
             return null;
         }
 
+        if (IsExtractedMethodGroupNameof(node, node))
+        {
+            return QualifyWithNewType(node, node);
+        }
+
         if (!TryGetExtractedSymbol(node, out var symbol))
         {
             return null;
@@ -187,6 +205,42 @@ internal sealed class TypeExtractionSameFileConsumerRewriter : CSharpSyntaxRewri
         symbol = null!;
         return false;
     }
+
+    // A nameof method group binds to no single symbol, only to candidates. A group that also holds a
+    // retained or base overload stays as written.
+    private bool IsExtractedMethodGroupNameof(ExpressionSyntax argument, SimpleNameSyntax name)
+    {
+        if (!_rewriteMethodGroupNameof
+            || argument.Parent is not ArgumentSyntax
+            {
+                Parent: ArgumentListSyntax
+                {
+                    Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } invocation
+                }
+            }
+            || !_semanticModel.GetConstantValue(invocation, _ct).HasValue)
+        {
+            return false;
+        }
+
+        var info = _semanticModel.GetSymbolInfo(name, _ct);
+        if (info.Symbol is not null
+            || info.CandidateSymbols.IsEmpty
+            || !info.CandidateSymbols.All(candidate => candidate is IMethodSymbol && IsExtracted(candidate)))
+        {
+            return false;
+        }
+
+        _referencedExtractedNames.Add(name.Identifier.ValueText);
+        return true;
+    }
+
+    private ExpressionSyntax QualifyWithNewType(ExpressionSyntax node, SimpleNameSyntax name)
+        => SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                SyntaxFactory.IdentifierName(_newTypeName),
+                name.WithoutTrivia())
+            .WithTriviaFrom(node);
 
     private bool IsExtracted(ISymbol symbol)
         => _extractedSymbols.Contains(symbol.OriginalDefinition);
