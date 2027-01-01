@@ -14,6 +14,7 @@
 - [ ] Rewrite `nameof` candidates to the helper member.
 - [ ] Refuse `Get{Method,Field,Property,Event,Member}` constant-name queries against the source type, and `dynamic` receivers of the source type; moved code using `dynamic` against private source members also refuses (it loses binder access).
 - [ ] Unrelated reflection and dynamic uses stay eligible.
+- [ ] Red first, then refuse: an `[UnsafeAccessor(Name = ...)]` that names an extracted member on the source type.
 
 ## Evidence
 
@@ -32,3 +33,5 @@ Operator decision 2026-11-20, corrected the same day after a source check: ship 
 Operator ruling confirmed 2026-12-31: the refusal ships in 5.x, recorded as a dated exception for extract_type_preview in docs/release-policy.md (Compatibility Policy). This row is selectable; the 2026-11-11 release-impact-uncertain note above is superseded.
 
 2026-12-31 remediation: parked after three plan reviews, no code change. Open blockers (I1) a new plan must settle: (1) receivers statically typed as the source or a derived type, including GetType(), count as the source; (2) type-parameter typeof and Type or Expression-typed values are unknown, not unrelated; (3) decide which widening applies before choosing the nameof-rewrite behaviour; (4) add a refusal test row for a widened public member. Operator question: does the 5.x extract_type_preview exception (docs/release-policy.md, reflection/dynamic/nameof) cover [UnsafeAccessor(Name=...)]? The planner recommends yes. Unprobed: whole-object reflection by serializers; this/GetType() identity changes in moved code (TypeExtractionService.cs:1656).
+
+Operator decision 2026-12-31: the 5.x extract_type_preview exception (docs/release-policy.md) covers [UnsafeAccessor(Name=...)] string names. Acceptance includes refusing when an UnsafeAccessor names an extracted member on the source type. This answers the operator question in the parked note above.
