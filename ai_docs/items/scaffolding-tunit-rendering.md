@@ -12,7 +12,7 @@
 
 ## Acceptance
 
-- [ ] Operator approves `testFramework=tunit` (new public value).
+- [x] Operator approved `testFramework=tunit` as a new public value (2026-12-31); additive, ships in 5.x.
 - [ ] `auto` and explicit `tunit` render TUnit for single, batch and first-test-file scaffolds, including static, inaccessible and private targets.
 - [ ] TUnit-only projects are accepted and the guard that keeps them on the current behavior is removed; TUnit projects no longer get MSTest code.
 - [ ] Output compiles against restored TUnit; tool, catalog and DTO text names TUnit.
