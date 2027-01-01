@@ -17,7 +17,8 @@ internal static class WindowsDirectoryJunction
 {
     private const uint IoReparseTagMountPoint = 0xA0000003;
     private const uint FsctlSetReparsePoint = 0x000900A4;
-    private const uint GenericWrite = 0x40000000;
+    private const uint FileWriteAttributes = 0x00000100;
+    private const uint FileShareReadWriteDelete = 0x00000007;
     private const uint OpenExisting = 3;
     private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
@@ -40,6 +41,24 @@ internal static class WindowsDirectoryJunction
             throw new IOException($"Cannot create junction '{linkPath}': the path already exists.");
         }
 
+        Directory.CreateDirectory(linkPath);
+        try
+        {
+            SetMountPoint(linkPath, targetPath);
+        }
+        catch
+        {
+            Directory.Delete(linkPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Turns the existing empty directory <paramref name="linkPath"/> into a junction to
+    /// <paramref name="targetPath"/>.
+    /// </summary>
+    internal static void SetMountPoint(string linkPath, string targetPath)
+    {
         var fullTarget = Path.GetFullPath(targetPath);
         var substitutePath = fullTarget.StartsWith(@"\\?\", StringComparison.Ordinal)
             ? fullTarget[4..]
@@ -59,41 +78,42 @@ internal static class WindowsDirectoryJunction
         substituteName.CopyTo(buffer, pathBuffer);
         printName.CopyTo(buffer, pathBuffer + substituteName.Length + 2);
 
-        Directory.CreateDirectory(linkPath);
-        try
+        // FSCTL_SET_REPARSE_POINT needs only attribute-write access, and an open without data or
+        // delete access takes no part in share-mode checks: a scanner or indexer that already
+        // holds the new directory cannot make this open fail.
+        using var handle = OpenDirectory(linkPath, FileWriteAttributes, FileShareReadWriteDelete);
+        if (handle.IsInvalid)
         {
-            using var handle = CreateFileW(
-                linkPath,
-                GenericWrite,
-                0,
-                IntPtr.Zero,
-                OpenExisting,
-                FileFlagBackupSemantics | FileFlagOpenReparsePoint,
-                IntPtr.Zero);
-            if (handle.IsInvalid)
-            {
-                throw Failure("open the link directory", linkPath, fullTarget);
-            }
-
-            if (!DeviceIoControl(
-                    handle,
-                    FsctlSetReparsePoint,
-                    buffer,
-                    buffer.Length,
-                    IntPtr.Zero,
-                    0,
-                    out _,
-                    IntPtr.Zero))
-            {
-                throw Failure("write the mount-point reparse data", linkPath, fullTarget);
-            }
+            throw Failure("open the link directory", linkPath, fullTarget);
         }
-        catch
+
+        if (!DeviceIoControl(
+                handle,
+                FsctlSetReparsePoint,
+                buffer,
+                buffer.Length,
+                IntPtr.Zero,
+                0,
+                out _,
+                IntPtr.Zero))
         {
-            Directory.Delete(linkPath);
-            throw;
+            throw Failure("write the mount-point reparse data", linkPath, fullTarget);
         }
     }
+
+    /// <summary>
+    /// Opens a handle on a directory itself, not on a link target. The handle is invalid on
+    /// failure, with the Win32 error left for the caller.
+    /// </summary>
+    internal static SafeFileHandle OpenDirectory(string path, uint desiredAccess, uint shareMode) =>
+        CreateFileW(
+            path,
+            desiredAccess,
+            shareMode,
+            IntPtr.Zero,
+            OpenExisting,
+            FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+            IntPtr.Zero);
 
     public static bool TryCreateVolumeRootLink(string linkPath)
     {
