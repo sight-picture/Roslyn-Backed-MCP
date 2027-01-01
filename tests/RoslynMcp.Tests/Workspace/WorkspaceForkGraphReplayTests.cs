@@ -157,6 +157,173 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
         }
     }
 
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ForkRestore_UniformRecordedRoots_RestoresTargetOnceWithTheSourceRoot(bool recorded)
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Project("App", reference: "../Bridge/Bridge.proj");
+        graph.Bare("Bridge", reference: "../Core/Core.csproj");
+        graph.Project("Core");
+        await graph.LoadAsync("App", "Core");
+        var cache = Path.Combine(graph.Root, "cache");
+        if (recorded)
+        {
+            graph.Record("App", cache);
+            graph.Record("Core", cache);
+        }
+        var copiedAssets = true;
+        var runner = new RecordingForkRunner(call => copiedAssets = File.Exists(
+            Path.Combine(call.WorkingDirectory, "Core", "obj", "project.assets.json")));
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => graph.ApplyAsync(runner, CancellationToken.None));
+
+        var call = runner.Calls.Single();
+        string[] expected = ["restore", Path.Combine(call.WorkingDirectory, "Graph.slnx"), "--nologo"];
+        if (recorded) expected = [.. expected, "--packages", cache];
+        CollectionAssert.AreEqual(expected, call.Arguments);
+        Assert.IsFalse(copiedAssets, "The recorded folder must come from the source, not from copied assets.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ForkRestore_MixedRecordedRoots_RestoresInDependencyOrderUntilCancelled(bool cancelDuringFirst)
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Project("App", reference: "../Bridge/Bridge.proj");
+        graph.Bare("Bridge", reference: "../Core/Core.csproj");
+        graph.Project("Core", reference: "../Data/Data.csproj");
+        graph.Project("Data");
+        await graph.LoadAsync("App", "Core", "Data");
+        var appCache = Path.Combine(graph.Root, "app-cache");
+        var coreCache = Path.Combine(graph.Root, "core-cache");
+        graph.Record("App", appCache);
+        graph.Record("Core", coreCache);
+        using var cancellation = new CancellationTokenSource();
+        var runner = new RecordingForkRunner(_ => { if (cancelDuringFirst) cancellation.Cancel(); });
+
+        if (cancelDuringFirst)
+            await Assert.ThrowsAsync<OperationCanceledException>(() => graph.ApplyAsync(runner, cancellation.Token));
+        else
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => graph.ApplyAsync(runner, cancellation.Token));
+
+        var fork = runner.Calls[0].WorkingDirectory;
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(fork, "Data", "Data.csproj"), "--nologo", "--no-dependencies" },
+            runner.Calls[0].Arguments);
+        if (cancelDuringFirst)
+        {
+            Assert.HasCount(1, runner.Calls);
+            Assert.IsFalse(Directory.Exists(fork), "A cancelled fork must be removed.");
+            return;
+        }
+        Assert.HasCount(3, runner.Calls);
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(fork, "Core", "Core.csproj"), "--nologo", "--packages", coreCache, "--no-dependencies" },
+            runner.Calls[1].Arguments);
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(fork, "App", "App.csproj"), "--nologo", "--packages", appCache, "--no-dependencies" },
+            runner.Calls[2].Arguments);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ForkRestore_RecordedRootInsideSource_RestoresIntoTheForkEquivalent(bool throughLink)
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Project("App");
+        await graph.LoadAsync("App");
+        var spelledRoot = graph.Source;
+        if (throughLink)
+        {
+            spelledRoot = Path.Combine(graph.Root, "alias");
+            CreateLink(spelledRoot, graph.Source);
+        }
+        graph.Record("App", Path.Combine(spelledRoot, ".packages"));
+        var runner = new RecordingForkRunner();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => graph.ApplyAsync(runner, CancellationToken.None));
+
+        var call = runner.Calls.Single();
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(call.WorkingDirectory, "Graph.slnx"), "--nologo", "--packages",
+                Path.Combine(call.WorkingDirectory, ".packages") },
+            call.Arguments);
+    }
+
+    [TestMethod]
+    public async Task ForkRestore_AssetsOutsideSource_KeepsTheRecordedRoot()
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Project("App");
+        var intermediate = Path.Combine(graph.Root, "intermediate");
+        new XDocument(new XElement("Project", new XElement("PropertyGroup",
+                new XElement("BaseIntermediateOutputPath", intermediate + Path.DirectorySeparatorChar))))
+            .Save(Path.Combine(graph.Source, "Directory.Build.props"));
+        await graph.LoadAsync("App");
+        var cache = Path.Combine(graph.Root, "cache");
+        RecordedRootGraph.WriteAssets(intermediate, cache);
+        var runner = new RecordingForkRunner();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => graph.ApplyAsync(runner, CancellationToken.None));
+
+        var call = runner.Calls.Single();
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(call.WorkingDirectory, "Graph.slnx"), "--nologo", "--packages", cache },
+            call.Arguments);
+    }
+
+    [TestMethod]
+    public async Task ForkRestore_HiddenConditionalReference_RestoresWithItsOwnRootAndProperties()
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Write("App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="../Hidden/Hidden.csproj" Condition="Exists('Nested/Marker.cs')" AdditionalProperties="Flavor=Blue;ExternalInput=probe" />
+              </ItemGroup>
+            </Project>
+            """);
+        graph.Write("App/Nested/Marker.cs", "internal sealed class Marker;");
+        graph.Project("Hidden", framework: "net8.0");
+        await graph.LoadAsync("App");
+        var cache = Path.Combine(graph.Root, "cache");
+        graph.Record("Hidden", cache);
+        var runner = new RecordingForkRunner();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => graph.ApplyAsync(runner, CancellationToken.None));
+
+        var fork = runner.Calls[0].WorkingDirectory;
+        Assert.HasCount(2, runner.Calls);
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(fork, "Hidden", "Hidden.csproj"), "--nologo", "--packages", cache,
+                "--no-dependencies", "-p:ExternalInput=probe", "-p:Flavor=Blue" },
+            runner.Calls[0].Arguments);
+        CollectionAssert.AreEqual(
+            new[] { "restore", Path.Combine(fork, "App", "App.csproj"), "--nologo", "--no-dependencies" },
+            runner.Calls[1].Arguments);
+    }
+
+    [TestMethod]
+    public async Task ForkRestore_ExpiredRequestDeadline_RefusesBeforePoolAndKeepsPreview()
+    {
+        using var graph = new RecordedRootGraph(WorkspaceManager);
+        graph.Project("App");
+        await graph.LoadAsync("App");
+        var runner = new RecordingForkRunner();
+        using var deadline = RequestDeadline.Begin(TimeProvider.System, TimeSpan.Zero);
+
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => graph.ApplyAsync(runner, CancellationToken.None));
+
+        Assert.IsEmpty(runner.Calls);
+        Assert.IsFalse(Directory.Exists(Path.Combine(graph.Source, ".roslynmcp", "forks")));
+        Assert.IsNotNull(graph.Store.Retrieve(graph.Token));
+    }
+
     [ClassInitialize]
     public static void ClassInit(TestContext _) => InitializeServices();
 
@@ -438,6 +605,105 @@ public sealed class WorkspaceForkGraphReplayTests : IsolatedWorkspaceTestBase
     internal static RoslynMcp.Roslyn.Services.PreviewStore.PreviewEntry CapturePreviewEntry(IPreviewStore store, string token)
         => TryCapturePreviewEntry(store, token)
             ?? throw new AssertFailedException("Preview authority was consumed.");
+
+    private sealed record ForkCall(string WorkingDirectory, string[] Arguments);
+
+    /// <summary>Records each restore without running it; the command for the entry graph fails so no fork load follows.</summary>
+    private sealed class RecordingForkRunner(Action<ForkCall>? onCall = null) : IDotnetCommandRunner
+    {
+        // Per run (admission) or per solution entry (MSBuild), not part of the restore plan under test.
+        private static readonly string[] IgnoredProperties =
+        [
+            ForkAdmissionMaterial.ExecutionProperty, ForkAdmissionMaterial.DeadlineProperty,
+            "BuildingSolutionFile", "Configuration", "CurrentSolutionConfigurationContents", "Platform",
+            "SolutionDir", "SolutionExt", "SolutionFileName", "SolutionName", "SolutionPath",
+        ];
+
+        internal List<ForkCall> Calls { get; } = [];
+
+        public Task<CommandExecutionDto> RunAsync(string workingDirectory, string targetPath,
+            IReadOnlyList<string> arguments,
+            IReadOnlyList<EarlyKillPattern>? earlyKillPatterns, CancellationToken ct)
+        {
+            var call = new ForkCall(workingDirectory, arguments.Where(a => !IgnoredProperties.Any(
+                name => a.StartsWith($"-p:{name}=", StringComparison.Ordinal))).ToArray());
+            Calls.Add(call);
+            onCall?.Invoke(call);
+            var last = targetPath.EndsWith(".slnx", StringComparison.Ordinal) ||
+                targetPath.EndsWith("App.csproj", StringComparison.Ordinal);
+            return Task.FromResult(new CommandExecutionDto(
+                "dotnet", arguments, workingDirectory, targetPath, last ? 1 : 0, !last, 0, string.Empty, string.Empty));
+        }
+    }
+
+    private sealed class RecordedRootGraph : IDisposable
+    {
+        private readonly IWorkspaceManager _manager;
+        private IsolatedWorkspaceScope? _scope;
+
+        internal RecordedRootGraph(IWorkspaceManager manager)
+        {
+            _manager = manager;
+            Directory.CreateDirectory(Source);
+        }
+
+        internal string Root { get; } = Path.Combine(TestTempRoot.Current, "fork-roots-" + Guid.NewGuid().ToString("N"));
+        internal string Source => Path.Combine(Root, "source");
+        internal PreviewStore Store { get; } = new();
+        internal string Token { get; private set; } = string.Empty;
+
+        internal void Write(string relativePath, string content)
+        {
+            var path = Path.Combine(Source, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, content);
+        }
+
+        internal void Project(string name, string? reference = null, string framework = "net10.0")
+            => Write($"{name}/{name}.csproj",
+                $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework></PropertyGroup>{Reference(reference)}</Project>");
+
+        internal void Bare(string name, string reference)
+            => Write($"{name}/{name}.proj", $"<Project>{Reference(reference)}</Project>");
+
+        private static string Reference(string? include) => include is null ? string.Empty
+            : $"<ItemGroup><ProjectReference Include=\"{include}\" ReferenceOutputAssembly=\"false\" /></ItemGroup>";
+
+        internal async Task LoadAsync(params string[] projects)
+        {
+            var solution = Path.Combine(Source, "Graph.slnx");
+            File.WriteAllText(solution, "<Solution>" + string.Concat(projects.Select(
+                name => $"<Project Path=\"{name}/{name}.csproj\" />")) + "</Solution>");
+            _scope = new IsolatedWorkspaceScope(Source, solution, _manager);
+            await _scope.LoadAsync();
+            var original = _manager.GetCurrentSolution(_scope.WorkspaceId);
+            Token = Store.Store(_scope.WorkspaceId, original, original, _manager.GetCurrentVersion(_scope.WorkspaceId),
+                "unchanged", false, PreviewKind.Unspecified);
+        }
+
+        internal void Record(string project, string packagesPath)
+            => WriteAssets(Path.Combine(Source, project, "obj"), packagesPath);
+
+        internal static void WriteAssets(string intermediateDirectory, string packagesPath)
+        {
+            Directory.CreateDirectory(intermediateDirectory);
+            File.WriteAllText(Path.Combine(intermediateDirectory, "project.assets.json"),
+                System.Text.Json.JsonSerializer.Serialize(new { project = new { restore = new { packagesPath } } }));
+        }
+
+        internal async Task ApplyAsync(IDotnetCommandRunner runner, CancellationToken ct)
+        {
+            await using var service = new WorkspaceForkApplyService(_manager, WorkspaceExecutionGate, Store,
+                null!, null!, runner, Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
+            await service.ApplyAsync(_scope!.WorkspaceId, Token, "drop-always", false, null, null, force: false, ct);
+        }
+
+        public void Dispose()
+        {
+            _scope?.Dispose();
+            TestFixtureFileSystem.DeleteDirectoryIfExists(Root);
+        }
+    }
 
     private sealed class ChildConsumerBoundaryRunner(string sourceRoot, IDotnetCommandRunner inner) : IDotnetCommandRunner
     {

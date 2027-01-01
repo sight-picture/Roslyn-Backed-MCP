@@ -127,13 +127,17 @@ internal static class ProjectMetadataParser
         }
     }
 
-    /// <summary>Resolve the evaluated active path without treating evaluation or access failure as absence.</summary>
-    internal static string GetEvaluatedAssetsPath(string projectFilePath, IReadOnlyDictionary<string, string> globalProperties)
+    /// <summary>
+    /// Resolve the evaluated active path without treating evaluation or access failure as absence.
+    /// <see langword="null"/> means the project declares no assets location at all (a project
+    /// without the SDK or NuGet imports), so it has no restore output of its own.
+    /// </summary>
+    internal static string? GetEvaluatedAssetsPath(string projectFilePath, IReadOnlyDictionary<string, string> globalProperties)
     {
         var projectDirectory = GetProjectDirectory(projectFilePath);
         var values = MsBuildMetadataHelper.EvaluateProperties(projectFilePath, globalProperties,
             "ProjectAssetsFile", "MSBuildProjectExtensionsPath");
-        return ResolveAssetsPath(projectDirectory, values);
+        return Array.TrueForAll(values, string.IsNullOrWhiteSpace) ? null : ResolveAssetsPath(projectDirectory, values);
     }
 
     private static string GetProjectDirectory(string projectFilePath)

@@ -240,6 +240,11 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                         candidate = await AuthorizeExactDestinationAsync(workspaceId, pool,
                             initialCandidate + "-" + (++ordinal).ToString(CultureInfo.InvariantCulture), source, c).ConfigureAwait(false);
                     var preview = RetrieveValidatedPreview(previewToken, workspaceId, force);
+                    // The copy excludes obj, so the recorded package folders are readable only here.
+                    var captureClock = System.Diagnostics.Stopwatch.StartNew();
+                    var recordedRoots = RestoreInvocationPlanner.CaptureRecordedRoots(source.LoadedPath,
+                        () => RemainingForkRestoreBudget(captureClock.Elapsed), c);
+                    var captureTime = captureClock.Elapsed;
                     Directory.CreateDirectory(pool);
                     SweepExpiredForks(pool, ResolveForkTtlHours(), DateTimeOffset.UtcNow, _reserveStorageDeletion, _logger);
                     var path = candidate;
@@ -252,12 +257,14 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                         .ConfigureAwait(false);
                     if (ancestry.LastOrDefault() is { } previousAdmission)
                         ForkAdmissionMaterial.StripPreviousImports(path, previousAdmission, c);
-                    return (Path: path, AppliedFiles: appliedFiles);
+                    return (Path: path, AppliedFiles: appliedFiles,
+                        PackagesRoots: MapRecordedRootsToFork(recordedRoots, source.Root, path), CaptureTime: captureTime);
                 }
                 finally { ReleaseForkApplyLocks(ownership); }
             }, ct, applyStalenessPolicy: false).ConfigureAwait(false);
             var forkLoadedPath = MapSourcePathToFork(source.LoadedPath, source.Root, preparedFork.Path);
-            await RestoreForkAsync(forkLoadedPath, source.Root, preparedFork.Path, ct).ConfigureAwait(false);
+            await RestoreForkAsync(forkLoadedPath, source.Root, preparedFork.Path,
+                preparedFork.PackagesRoots, preparedFork.CaptureTime, ct).ConfigureAwait(false);
             var forkStatus = await _workspaceManager
                 .LoadAsync(forkLoadedPath, EvictPolicy.Lru, ct)
                 .ConfigureAwait(false);
@@ -770,63 +777,105 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         return false;
     }
 
-    internal async Task RestoreForkAsync(string forkLoadedPath, string sourceRoot, string forkRoot, CancellationToken ct)
+    /// <summary>Source capture, fork preparation and every restore command share this one budget.</summary>
+    private static TimeSpan RemainingForkRestoreBudget(TimeSpan elapsed) => RestoreInvocationPlanner.RemainingBudget(
+        TimeSpan.FromMinutes(ResolveForkRestoreTimeoutMinutes()), elapsed, TimeSpan.Zero,
+        "The workspace fork restore phase exceeded its time budget.");
+
+    /// <summary>
+    /// Re-keys the source's recorded package folders to the assets paths the fork graph evaluates.
+    /// </summary>
+    private static Dictionary<string, string?> MapRecordedRootsToFork(
+        IReadOnlyDictionary<string, string?> recordedRoots, string sourceRoot, string forkRoot)
+    {
+        var physicalSource = PhysicalPathResolver.Resolve(sourceRoot);
+        var mapped = new Dictionary<string, string?>(FileSystemPath.Comparer);
+        foreach (var (assetsPath, packagesRoot) in recordedRoots)
+        {
+            // Keys are lexical: they must equal what the fork evaluation spells. An assets path
+            // outside the source root is not copied, so the fork evaluates it unchanged.
+            var relative = Path.GetRelativePath(sourceRoot, assetsPath);
+            var key = IsOutsideRoot(relative) ? assetsPath : Path.GetFullPath(Path.Combine(forkRoot, relative));
+            mapped[key] = packagesRoot is null ? null : RelocatePackagesRoot(packagesRoot, physicalSource, forkRoot);
+        }
+
+        return mapped;
+    }
+
+    // --packages is a command-line global that fork path admission never inspects, so a folder that is
+    // physically inside the source tree (also through a link) must move into the fork.
+    private static string RelocatePackagesRoot(string packagesRoot, string physicalSource, string forkRoot)
+    {
+        var physicalRoot = PhysicalPathResolver.Resolve(packagesRoot);
+        return ForkPathAdmission.Contains(physicalSource, physicalRoot)
+            ? Path.GetFullPath(Path.Combine(forkRoot, Path.GetRelativePath(physicalSource, physicalRoot)))
+            : packagesRoot;
+    }
+
+    internal async Task RestoreForkAsync(string forkLoadedPath, string sourceRoot, string forkRoot,
+        IReadOnlyDictionary<string, string?> packagesRootsByAssets, TimeSpan spent, CancellationToken ct)
     {
         var workingDirectory = Path.GetDirectoryName(forkLoadedPath)
             ?? throw InvalidOperationErrors.Internal(
                 $"Could not resolve working directory for fork '{forkLoadedPath}'.");
         var timeoutMinutes = ResolveForkRestoreTimeoutMinutes();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromMinutes(timeoutMinutes));
+        var unspent = TimeSpan.FromMinutes(timeoutMinutes) - spent;
+        timeout.CancelAfter(unspent > TimeSpan.Zero ? unspent : TimeSpan.Zero);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan Remaining() => RemainingForkRestoreBudget(spent + elapsed.Elapsed);
 
-        CommandExecutionDto execution;
         try
         {
-            var inventory = ForkGraphPreparation.Validate(forkLoadedPath, sourceRoot, forkRoot,
-                () => RestoreInvocationPlanner.RemainingBudget(TimeSpan.FromMinutes(timeoutMinutes), elapsed.Elapsed,
-                    TimeSpan.Zero, "The workspace fork restore phase exceeded its time budget."), timeout.Token);
+            var (inventory, invocations) = ForkGraphPreparation.Validate(forkLoadedPath, sourceRoot, forkRoot,
+                packagesRootsByAssets, Remaining, timeout.Token);
             var config = ForkAdmissionMaterial.Install(sourceRoot, forkRoot, inventory, timeout.Token);
-            timeout.Token.ThrowIfCancellationRequested();
-            var remaining = RestoreInvocationPlanner.RemainingBudget(TimeSpan.FromMinutes(timeoutMinutes), elapsed.Elapsed,
-                TimeSpan.Zero, "The workspace fork restore phase exceeded its time budget.");
-            var admissionExecution = await ForkAdmissionExecution.CreateAsync(config, TimeProvider.System.GetUtcNow() + remaining, TimeProvider.System, _logger, timeout.Token).ConfigureAwait(false);
-            try
+            foreach (var invocation in invocations)
             {
-                execution = await _commandRunner.RunAsync(
-                    workingDirectory,
-                    forkLoadedPath,
-                    admissionExecution.Arguments(["restore", forkLoadedPath, "--nologo"]),
-                    earlyKillPatterns: null,
-                    executablePath: ResolveForkDotnetPath(),
-                    ct: timeout.Token).ConfigureAwait(false);
-                admissionExecution.Complete();
-                admissionExecution.ThrowIfRefused();
+                timeout.Token.ThrowIfCancellationRequested();
+                var remaining = Remaining();
+                CommandExecutionDto execution;
+                var admissionExecution = await ForkAdmissionExecution.CreateAsync(config, TimeProvider.System.GetUtcNow() + remaining, TimeProvider.System, _logger, timeout.Token).ConfigureAwait(false);
+                try
+                {
+                    execution = await _commandRunner.RunAsync(
+                        workingDirectory,
+                        invocation.TargetPath,
+                        admissionExecution.Arguments(invocation.Arguments),
+                        earlyKillPatterns: null,
+                        executablePath: ResolveForkDotnetPath(),
+                        ct: timeout.Token).ConfigureAwait(false);
+                    admissionExecution.Complete();
+                    admissionExecution.ThrowIfRefused();
+                }
+                finally
+                {
+                    admissionExecution.Dispose();
+                    if (admissionExecution.CleanupWarning is { } warning) _logger.LogWarning("{Warning}", warning);
+                }
+                if (admissionExecution.CleanupWarning is not null)
+                    throw InvalidOperationErrors.Internal(admissionExecution.CleanupWarning);
+                ThrowIfRestoreFailed(execution);
             }
-            finally
-            {
-                admissionExecution.Dispose();
-                if (admissionExecution.CleanupWarning is { } warning) _logger.LogWarning("{Warning}", warning);
-            }
-            if (admissionExecution.CleanupWarning is not null)
-                throw InvalidOperationErrors.Internal(admissionExecution.CleanupWarning);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
         {
             throw new TimeoutException(
                 $"dotnet restore for workspace fork exceeded the {timeoutMinutes.ToString(CultureInfo.InvariantCulture)} minute timeout.");
         }
+    }
 
-        if (!execution.Succeeded)
-        {
-            var detail = BuildRestoreFailureSummary(execution);
-            _logger.LogWarning(
-                "dotnet restore for workspace fork failed with exit code {ExitCode}. Diagnostic: {Diagnostic}",
-                execution.ExitCode,
-                detail);
-            throw InvalidOperationErrors.Internal(
-                $"dotnet restore for workspace fork failed with exit code {execution.ExitCode}. {detail}");
-        }
+    private void ThrowIfRestoreFailed(CommandExecutionDto execution)
+    {
+        if (execution.Succeeded) return;
+
+        var detail = BuildRestoreFailureSummary(execution);
+        _logger.LogWarning(
+            "dotnet restore for workspace fork failed with exit code {ExitCode}. Diagnostic: {Diagnostic}",
+            execution.ExitCode,
+            detail);
+        throw InvalidOperationErrors.Internal(
+            $"dotnet restore for workspace fork failed with exit code {execution.ExitCode}. {detail}");
     }
 
     internal static string BuildRestoreFailureSummary(CommandExecutionDto execution)
