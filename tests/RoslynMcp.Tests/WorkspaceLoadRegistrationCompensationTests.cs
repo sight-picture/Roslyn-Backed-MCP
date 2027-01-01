@@ -867,20 +867,18 @@ public sealed class WorkspaceLoadRegistrationCompensationTests
     }
 
     /// <summary>
-    /// A mid-load mark attributed to the server's own write (Apply / Restore) is covered by the load
+    /// A mid-load mark attributed to the server's own write (Apply) is covered by the load
     /// (the bytes were on disk before it started), so the post-load clear still wipes it.
     /// </summary>
     [TestMethod]
-    [DataRow(StaleReasons.Apply)]
-    [DataRow(StaleReasons.Restore)]
-    public async Task ReloadAsync_ServerAttributedMarkDuringLoad_IsCleared(string reason)
+    public async Task ReloadAsync_ServerAttributedMarkDuringLoad_IsCleared()
     {
         using var watcher = new ScriptedWatcher();
         var loader = new MidLoadHookLoader();
         using var manager = CreateManager(watcher, cap: 1, loader: loader);
         var id = (await manager.LoadAsync(_sampleSolutionPath, CancellationToken.None)).WorkspaceId;
 
-        loader.OnLoaded = () => watcher.MarkStale(id, reason);
+        loader.OnLoaded = () => watcher.MarkStale(id, StaleReasons.Apply);
         var status = await manager.ReloadAsync(id, CancellationToken.None);
 
         Assert.AreEqual(1, loader.HookRuns);

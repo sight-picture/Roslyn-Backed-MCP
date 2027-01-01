@@ -1003,15 +1003,26 @@ public sealed class FileWatcherExternalEditSinceTests
         });
     }
 
+    /// <summary>Pins the <c>staleReason</c> values the <see cref="StaleReasons"/> contract declares.</summary>
     [TestMethod]
-    [DataRow(StaleReasons.Apply)]
-    [DataRow(StaleReasons.Restore)]
-    public void ServerAttributedMark_NeverBlocksTheClear(string reason)
+    public void StaleReasons_PublicConstants_AreExactlyExternalEditAndApply()
+    {
+        var values = typeof(StaleReasons)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(field => field.IsLiteral)
+            .Select(field => (string)field.GetRawConstantValue()!)
+            .ToArray();
+
+        CollectionAssert.AreEquivalent(new[] { "external-edit", "apply" }, values);
+    }
+
+    [TestMethod]
+    public void ServerAttributedMark_NeverBlocksTheClear()
     {
         WithWatchedWorkspace((watcher, probe) =>
         {
             var generation = Capture(watcher);
-            watcher.MarkStale(WorkspaceId, reason);
+            watcher.MarkStale(WorkspaceId, StaleReasons.Apply);
 
             Assert.IsTrue(watcher.ClearStaleIfLoadInputsUnchanged(WorkspaceId, generation));
             Assert.IsFalse(watcher.IsStale(WorkspaceId));
