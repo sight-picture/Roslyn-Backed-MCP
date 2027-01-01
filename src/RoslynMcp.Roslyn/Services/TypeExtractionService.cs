@@ -1267,24 +1267,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
                 SyntaxFactory.Token(SyntaxKind.SealedKeyword)))
             .WithMembers(SyntaxFactory.List(extractedMembers));
 
-        // Keep lexical namespace scopes: lifting imports into a flattened namespace changes
-        // relative lookup and alias shadowing. Fresh shells omit siblings and wrapper trivia.
-        MemberDeclarationSyntax topLevelMember = newTypeDecl;
-        foreach (var scope in typeDecl.Ancestors().OfType<BaseNamespaceDeclarationSyntax>())
-        {
-            var name = SyntaxFactory.ParseName(string.Concat(scope.Name.DescendantTokens().Select(token => token.Text)));
-            BaseNamespaceDeclarationSyntax shell = scope is FileScopedNamespaceDeclarationSyntax
-                ? SyntaxFactory.FileScopedNamespaceDeclaration(name)
-                : SyntaxFactory.NamespaceDeclaration(name);
-            var (imports, afterImports) = TriviaNormalizationHelper.CopyWithCompleteDirectives(
-                scope.Externs.Cast<SyntaxNode>().Concat(scope.Usings),
-                TriviaNormalizationHelper.GetTriviaAfterImports(scope));
-            topLevelMember = shell
-                .WithExterns(SyntaxFactory.List(imports.OfType<ExternAliasDirectiveSyntax>()))
-                .WithUsings(SyntaxFactory.List(imports.OfType<UsingDirectiveSyntax>()))
-                .WithMembers(SyntaxFactory.SingletonList(
-                    TriviaNormalizationHelper.Prefix(topLevelMember, afterImports)));
-        }
+        var topLevelMember = TriviaNormalizationHelper.WrapInSourceNamespaces(typeDecl, newTypeDecl);
 
         // Global imports remain in the original document and already apply to this same project.
         var (rootImports, afterRootImports) = TriviaNormalizationHelper.CopyWithCompleteDirectives(
