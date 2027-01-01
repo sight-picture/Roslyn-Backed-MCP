@@ -327,7 +327,7 @@ internal sealed class BatchTestScaffolder
             ? null
             : await testRoslynProject.GetCompilationAsync(ct).ConfigureAwait(false);
         var siblingInference = await InferSiblingPatternFromRecentAsync(
-            workspaceId, projectDirectory, testFilePath, testCompilation, ct).ConfigureAwait(false);
+            workspaceId, solution, testRoslynProject, projectDirectory, testFilePath, testCompilation, ct).ConfigureAwait(false);
 
         var serviceNamespace = serviceSymbol.ContainingNamespace.IsGlobalNamespace
             ? string.Empty
@@ -545,6 +545,8 @@ internal sealed class BatchTestScaffolder
     /// </summary>
     private async Task<SiblingInferenceResult> InferSiblingPatternFromRecentAsync(
         string workspaceId,
+        Solution solution,
+        Project? testProject,
         string projectDirectory,
         string destinationFilePath,
         Compilation? compilation,
@@ -563,7 +565,9 @@ internal sealed class BatchTestScaffolder
         {
             var primary = siblings.Allowed[0];
             var sourceText = File.ReadAllText(primary.ReadPath);
-            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, Path.GetFileName(primary.Path), compilation, primary.Path);
+            var parseOptions = SiblingTestFileDiscovery.ResolveSiblingParseOptions(solution, testProject, primary.Path);
+            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(
+                sourceText, parseOptions, Path.GetFileName(primary.Path), compilation, primary.Path);
             return new SiblingInferenceResult(pattern, warnings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

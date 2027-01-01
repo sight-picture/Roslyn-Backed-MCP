@@ -596,6 +596,101 @@ public sealed class DogExistingTests
             "Opted-in sampled scaffold should replace the deterministic placeholder with the suggested method name.");
     }
 
+    private const string _conditionalSiblingSource = """
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+#if NET
+using SampleLib.Hierarchy;
+#endif
+
+namespace SampleLib.Tests;
+
+#if NET
+[System.Serializable]
+#endif
+[TestClass]
+public sealed class DogExistingTests
+{
+    public DogExistingTests(Shape shape) { }
+
+#if NET
+    [TestMethod]
+    public void Speak_WhenModern_ReturnsBark() { }
+#else
+    [TestMethod]
+    public void Speak_WhenLegacy_ReturnsBark() { }
+#endif
+}
+""";
+
+    [TestMethod]
+    public async Task Scaffold_Test_Preview_ParsesSiblingWithTestProjectSymbols()
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        await File.WriteAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "DogExistingTests.cs"), _conditionalSiblingSource, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+        var provider = new RecordingTestNameSuggestionProvider("Speak_WhenDogIsReady_ReturnsBark");
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTestAsync(
+            workspace.WorkspaceId,
+            new ScaffoldTestDto("SampleLib.Tests", "Dog", "Speak", UseSampling: true),
+            CancellationToken.None,
+            provider);
+        var apply = await Services.RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsTrue(apply.Success, apply.Error);
+        var names = provider.LastContext!.SiblingTestMethodNames.ToList();
+        CollectionAssert.Contains(names, "Speak_WhenModern_ReturnsBark");
+        CollectionAssert.DoesNotContain(names, "Speak_WhenLegacy_ReturnsBark");
+        var contents = await File.ReadAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "DogGeneratedTests.cs"), CancellationToken.None);
+        StringAssert.Contains(contents, "using SampleLib.Hierarchy;");
+        StringAssert.Contains(contents, "public DogGeneratedTests(Shape shape)");
+        StringAssert.Contains(contents, "[System.Serializable]");
+    }
+
+    [TestMethod]
+    public async Task Scaffold_FirstTestFile_Preview_ParsesSiblingWithTestProjectSymbols()
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        await File.WriteAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "DogExistingTests.cs"), _conditionalSiblingSource, CancellationToken.None);
+        await workspace.LoadAsync(CancellationToken.None);
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldFirstTestFileAsync(
+            workspace.WorkspaceId,
+            new ScaffoldFirstTestFileDto("SampleLib.Dog", "SampleLib.Tests"),
+            CancellationToken.None);
+        var apply = await Services.RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsTrue(apply.Success, apply.Error);
+        var contents = await File.ReadAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "DogTests.cs"), CancellationToken.None);
+        StringAssert.Contains(contents, "using SampleLib.Hierarchy;");
+        StringAssert.Contains(contents, "[System.Serializable]");
+    }
+
+    [TestMethod]
+    public async Task Scaffold_Test_Preview_ParsesSiblingOutsideCompilationWithTestProjectSymbols()
+    {
+        await using var workspace = CreateLibraryTestsWorkspace();
+        await workspace.LoadAsync(CancellationToken.None);
+        var siblingPath = workspace.GetPath("SampleLib.Tests", "DogExistingTests.cs");
+        await File.WriteAllTextAsync(siblingPath, _conditionalSiblingSource, CancellationToken.None);
+
+        var preview = await Services.ScaffoldingService.PreviewScaffoldTestAsync(
+            workspace.WorkspaceId,
+            new ScaffoldTestDto("SampleLib.Tests", "Dog", "Speak", ReferenceTestFile: siblingPath),
+            CancellationToken.None);
+        var apply = await Services.RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "test_apply", CancellationToken.None);
+
+        Assert.IsTrue(apply.Success, apply.Error);
+        var contents = await File.ReadAllTextAsync(
+            workspace.GetPath("SampleLib.Tests", "DogGeneratedTests.cs"), CancellationToken.None);
+        StringAssert.Contains(contents, "using SampleLib.Hierarchy;");
+        StringAssert.Contains(contents, "[System.Serializable]");
+    }
+
     [TestMethod]
     public async Task Scaffold_Test_Preview_SiblingNameReadFailure_PreservesNamesAndAddsOneSecretSafeWarning()
     {
