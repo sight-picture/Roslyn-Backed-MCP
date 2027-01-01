@@ -642,6 +642,11 @@ public sealed class ProjectMutationService : IProjectMutationService
             warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
         }
 
+        if (scan.Unsearched.Count > 0)
+        {
+            warnings.Add(scan.UnsearchedWarning);
+        }
+
         return await PreviewXmlFileMutationAsync(workspaceId, declaringFile, document =>
         {
             var element = document.Descendants("PackageVersion").FirstOrDefault(candidate =>

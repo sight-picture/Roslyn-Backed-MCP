@@ -1,8 +1,4 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Extensions.DependencyInjection;
-using ModelContextProtocol.Client;
-using ModelContextProtocol.Protocol;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
@@ -235,39 +231,13 @@ public sealed class TypeExtractionLateBoundTests : TypeExtractionTestBase
     [DataRow("2026-07-28", "retained-dynamic-this")]
     public async Task LateBoundRefusal_RawWireContract(string version, string name)
     {
-        await using var workspace = CreateIsolatedWorkspaceCopy();
-        var path = workspace.GetPath("SampleLib", "LateBound.cs");
-        await File.WriteAllTextAsync(path, Refused[name].Source, CancellationToken.None);
-        await using var harness = await ProductionParityMcpHarness.CreateAsync("extraction-late-bound", version,
-            services => services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] }));
-        var loaded = await harness.Client.CallToolAsync("workspace_load",
-            new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
-            cancellationToken: CancellationToken.None);
-        Assert.IsFalse(loaded.IsError == true, string.Concat(loaded.Content.OfType<TextContentBlock>().Select(content => content.Text)));
-        var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
-        var prior = harness.RawServerMessages.Count;
-
-        await harness.Client.CallToolAsync("extract_type_preview",
-            new Dictionary<string, object?>
-            {
-                ["workspaceId"] = id,
-                ["filePath"] = path,
-                ["typeName"] = "Src",
-                ["memberNames"] = new[] { "Compute" },
-                ["newTypeName"] = "Worker",
-            },
-            cancellationToken: CancellationToken.None);
-
-        var raw = harness.RawServerMessages.Skip(prior).Single(message => message.Contains("\"result\"", StringComparison.Ordinal));
+        var (raw, result) = await CallExtractTypePreviewOnWireAsync(version, Refused[name].Source, "Compute");
         Console.WriteLine("OBSERVED-WIRE:" + version + ":" + name + ":" + raw);
-        var result = JsonNode.Parse(raw)!["result"]!.AsObject();
         Assert.IsTrue(result["isError"]!.GetValue<bool>(), raw);
         var payload = JsonNode.Parse(result["content"]![0]!["text"]!.GetValue<string>())!.AsObject();
         Assert.AreEqual("InvalidOperation", payload["category"]!.GetValue<string>(), raw);
         Assert.AreEqual(nameof(ExtractionPreservationUnverifiedException), payload["exceptionType"]!.GetValue<string>(), raw);
         Assert.AreEqual("Compute", payload["blockingDependencies"]![0]!["member"]!.GetValue<string>(), raw);
-        var root = Path.GetDirectoryName(workspace.SolutionPath)!;
-        Assert.IsFalse(raw.Contains(JsonSerializer.Serialize(root).Trim('"'), StringComparison.Ordinal), raw);
     }
 
     private async Task<string> PreviewAsync(Case testCase)

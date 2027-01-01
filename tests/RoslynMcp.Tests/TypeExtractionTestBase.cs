@@ -1,4 +1,10 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using RoslynMcp.Roslyn.Services;
 using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
@@ -42,6 +48,42 @@ public abstract class TypeExtractionTestBase : IsolatedWorkspaceTestBase
             await File.WriteAllTextAsync(Path.GetFullPath(Path.Combine(solutionDirectory, "SampleLib", relativePath)), text);
         var loadResult = await WorkspaceManager.LoadAsync(copiedSolutionPath, CancellationToken.None);
         return (loadResult.WorkspaceId, filePath, solutionDirectory);
+    }
+
+    /// <summary>
+    /// Calls <c>extract_type_preview</c> over the production-parity transport, moving <paramref name="member"/> of
+    /// <c>Src</c> into <c>Worker</c>, and asserts that the raw response does not carry the workspace root.
+    /// </summary>
+    protected static async Task<(string Raw, JsonObject Result)> CallExtractTypePreviewOnWireAsync(
+        string version, string source, string member)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var path = workspace.GetPath("SampleLib", "Src.cs");
+        await File.WriteAllTextAsync(path, source, CancellationToken.None);
+        await using var harness = await ProductionParityMcpHarness.CreateAsync("extraction-wire", version,
+            services => services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] }));
+        var loaded = await harness.Client.CallToolAsync("workspace_load",
+            new Dictionary<string, object?> { ["path"] = workspace.SolutionPath, ["autoRestore"] = false },
+            cancellationToken: CancellationToken.None);
+        Assert.IsFalse(loaded.IsError == true, string.Concat(loaded.Content.OfType<TextContentBlock>().Select(content => content.Text)));
+        var id = JsonNode.Parse(loaded.Content.OfType<TextContentBlock>().Single().Text)!["workspaceId"]!.GetValue<string>();
+        var prior = harness.RawServerMessages.Count;
+
+        await harness.Client.CallToolAsync("extract_type_preview",
+            new Dictionary<string, object?>
+            {
+                ["workspaceId"] = id,
+                ["filePath"] = path,
+                ["typeName"] = "Src",
+                ["memberNames"] = new[] { member },
+                ["newTypeName"] = "Worker",
+            },
+            cancellationToken: CancellationToken.None);
+
+        var raw = harness.RawServerMessages.Skip(prior).Single(message => message.Contains("\"result\"", StringComparison.Ordinal));
+        var root = Path.GetDirectoryName(workspace.SolutionPath)!;
+        Assert.IsFalse(raw.Contains(JsonSerializer.Serialize(root).Trim('"'), StringComparison.Ordinal), raw);
+        return (raw, JsonNode.Parse(raw)!["result"]!.AsObject());
     }
 
     /// <summary>

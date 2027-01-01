@@ -426,7 +426,9 @@ public static class SymbolResolver
             var containingType = compilation.GetTypeByMetadataName(containingTypeName);
             if (containingType is null) continue;
 
-            var member = containingType.GetMembers(memberName).FirstOrDefault();
+            // A name without an arity suffix means the non-generic nested type, whatever the declaration order.
+            var member = containingType.GetTypeMembers(memberName, 0).FirstOrDefault()
+                ?? containingType.GetMembers(memberName).FirstOrDefault();
             if (member is not null)
             {
                 return member;

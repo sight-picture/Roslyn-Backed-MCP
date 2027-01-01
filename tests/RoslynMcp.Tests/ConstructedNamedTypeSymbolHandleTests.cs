@@ -28,6 +28,7 @@ public sealed class ConstructedNamedTypeSymbolHandleTests
         public sealed class Descendant : Base<int> { }
         public abstract class Mid<T> : Base<T> { public Base<T>? OwnerArgument; }
         public class Outer<T> { public class Inner { } public class InnerOf<U> { } }
+        public class GenericFirst { public class Nested<T> { } public class Nested { } }
         public class Uses<T> where T : class
         {
             public Base<int>? Source;
@@ -113,6 +114,63 @@ public sealed class ConstructedNamedTypeSymbolHandleTests
         }
         Assert.IsInstanceOfType<INamedTypeSymbol>(resolved, diagnostic);
         AssertExactType(expected, (INamedTypeSymbol)resolved);
+    }
+
+    [TestMethod]
+    [DataRow("System.Collections.Generic.List`1", false)]
+    [DataRow("System.Collections.Generic.Dictionary`2+KeyCollection", false)]
+    [DataRow("System.String", false)]
+    [DataRow("System.ValueTuple`2", false)]
+    [DataRow("System.ValueTuple", false)]
+    [DataRow("System.Collections.Generic.List`1", true)]
+    [DataRow("Fixture.Base`1", true)]
+    [DataRow("Fixture.Outer`1+Inner", true)]
+    [DataRow("Lib.Top+Deep+Deeper", false)]
+    [DataRow("Lib.GenericFirst+Nested", false)]
+    [DataRow("Fixture.GenericFirst+Nested", false)]
+    public async Task NamedTypeHandle_RoundTripsTheSameSymbol(string metadataName, bool unbound)
+    {
+        using var workspace = new AdhocWorkspace();
+        var (solution, _) = await CreateFixtureAsync(workspace);
+        var id = solution.ProjectIds.Single();
+        solution = solution.AddMetadataReference(id, CreateNestedTypesReference());
+        var compilation = await solution.GetProject(id)!.GetCompilationAsync();
+        Assert.IsNotNull(compilation);
+        var definition = compilation.GetTypeByMetadataName(metadataName)!;
+        var expected = unbound ? definition.ConstructUnboundGenericType() : definition;
+
+        var handle = SymbolHandleSerializer.CreateHandle(expected);
+        var resolved = await SymbolHandleSerializer.ResolveHandleAsync(solution, handle, CancellationToken.None);
+
+        Assert.IsTrue(SymbolEqualityComparer.Default.Equals(expected, resolved), $"Expected {expected}; got {resolved}.");
+    }
+
+    [TestMethod]
+    public async Task UnresolvedTypeWithoutContainer_KeepsTheLegacyBytes()
+    {
+        using var workspace = new AdhocWorkspace();
+        var (_, compilation) = await CreateFixtureAsync(workspace);
+        var missing = compilation.CreateErrorTypeSymbol(null, "Missing", 0);
+
+        Assert.AreEqual(Encode(new LegacyPayload("Missing", "Missing", null, null, null, null)),
+            SymbolHandleSerializer.CreateHandle(missing));
+    }
+
+    [TestMethod]
+    public async Task UnboundMetadataHandle_NeverReplaysTheDefinition()
+    {
+        using var workspace = new AdhocWorkspace();
+        var (solution, compilation) = await CreateFixtureAsync(workspace);
+        var list = compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")!;
+        var handle = SymbolHandleSerializer.CreateHandle(list.ConstructUnboundGenericType());
+        var payload = JsonNode.Parse(Convert.FromBase64String(handle))!.AsObject();
+
+        var olderReader = JsonSerializer.Deserialize<LegacyPayload>(Convert.FromBase64String(handle))!;
+        Assert.IsNull(await SymbolHandleSerializer.ResolveHandleAsync(solution, Encode(olderReader), CancellationToken.None));
+
+        payload["ConstructedType"] = payload["UnboundType"]!.DeepClone();
+        await Assert.ThrowsExactlyAsync<PublicArgumentException>(() =>
+            SymbolHandleSerializer.ResolveHandleAsync(solution, Encode(payload), CancellationToken.None));
     }
 
     [TestMethod]
@@ -612,6 +670,17 @@ public sealed class ConstructedNamedTypeSymbolHandleTests
         var image = new BlobBuilder();
         new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
             new MetadataRootBuilder(metadata), new BlobBuilder()).Serialize(image);
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    private static PortableExecutableReference CreateNestedTypesReference()
+    {
+        var compilation = CSharpCompilation.Create("NestedTypes",
+            [CSharpSyntaxTree.ParseText("namespace Lib; public class GenericFirst { public class Nested<T> { } public class Nested { } } public class Top { public class Deep { public class Deeper { } } }")],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        Assert.IsTrue(compilation.Emit(image).Success);
         return MetadataReference.CreateFromImage(image.ToArray());
     }
 

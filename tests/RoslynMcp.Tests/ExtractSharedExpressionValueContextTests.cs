@@ -623,6 +623,62 @@ public sealed class ExtractSharedExpressionValueContextTests : IsolatedWorkspace
         });
     }
 
+    private const string GuardedNameSource = """
+        #nullable enable
+        public sealed class GuardedNameHolder
+        {
+            public string? Name { get; set; }
+        }
+
+        public static class GuardedNameCase
+        {
+            private static void Use(string value) { }
+            private static void Maybe(string? value) { }
+            public static void A(GuardedNameHolder h) { if (h.Name != null) Use(h.Name); }
+            public static void B(GuardedNameHolder h) { Maybe(h.Name); }
+        }
+        """;
+
+    private const string GuardedCountSource = """
+        #nullable enable
+        public sealed class GuardedCountHolder
+        {
+            public int? Count { get; set; }
+        }
+
+        public static class GuardedCountCase
+        {
+            public static int A(GuardedCountHolder h)
+            {
+                if (h.Count.HasValue) return h.Count.Value + 1;
+                return 0;
+            }
+
+            public static int B(GuardedCountHolder h)
+            {
+                if (h.Count.HasValue) return h.Count.Value + 1;
+                return 0;
+            }
+        }
+        """;
+
+    // A helper body and a helper call lose the null state the compiler had proven at the original position.
+    [TestMethod]
+    [DataRow("CS8603", GuardedNameSource, "h.Name", 1, DisplayName = "nullable return in the helper")]
+    [DataRow("CS8604", GuardedNameSource, "h.Name", 0, DisplayName = "nullable argument at a call site")]
+    [DataRow("CS8629", GuardedCountSource, "h.Count.Value + 1", 0, DisplayName = "unguarded Value in the helper")]
+    public async Task NewNullableWarning_IsRefusedBeforeToken(
+        string diagnosticId, string source, string expression, int occurrence)
+    {
+        await WithWorkspaceAsync(source, async (workspaceId, path) =>
+        {
+            var error = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(
+                () => PreviewAsync(workspaceId, path, source, expression, occurrence));
+            StringAssert.Contains(error.PublicMessage, diagnosticId);
+            FileOperationIntegrationTests.AssertNoStoredPreviews(PreviewStore, workspaceId);
+        });
+    }
+
     private const string OwnerSource = """
         public class HelperOwner
         {

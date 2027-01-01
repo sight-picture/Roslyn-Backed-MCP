@@ -38,7 +38,7 @@ public interface IExtractMethodService
     /// through a non-readonly call) a local or parameter the helper would receive by value, or that sits in a
     /// compile-time-constant-only position, (e) leaves occurrences inside expression trees unchanged
     /// (refusing when fewer than two other sites remain), and (f) refuses a rewrite that would introduce
-    /// compiler errors (for example a private helper called from another type) or change how the
+    /// compiler errors or nullable warnings (for example a private helper called from another type) or change how the
     /// surrounding expression binds. Every refusal happens before a preview token is stored.
     /// </remarks>
     Task<RefactoringPreviewDto> PreviewExtractSharedExpressionToHelperAsync(
