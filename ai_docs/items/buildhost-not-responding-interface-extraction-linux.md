@@ -20,6 +20,7 @@
 - Attempt 2 on the same head: the leg passed (intermittent).
 - Not seen in runs 48424355255 (main dispatch, full Linux suite), 48416900304, 47980172504, 47971802826.
 - Impact P2 (intermittent red on a required check; blocks merges until rerun); reach L1 on hosted Linux shards; origin pre-existing (unknown).
+- 2027-01-01, PR 2541 (head f97992b9), run 53112952391, job `validate-leg (linux-1-of-5)` 164471029877: 1 of 1851 failed, `Extraction_Preserves_Header_Boundaries_Through_Serialized_Preview_And_Apply ("dependency-inversion",True,"primary-tight",False,"class")`, BuildHost not responding at the initial load, before any changed code ran. Not rerun; this red result stands as the record. The PR landed on a later head after the required base refresh.
 
 ## Notes
 

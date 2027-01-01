@@ -1,6 +1,6 @@
 # fork-replay-reviewed-project-file-effects — Replay reviewed project-file effects into the fork
 
-**row:** `fork-replay-reviewed-project-file-effects` · **pri:** `Medium` · **size:** `M` · **verified:** `777d1e1ac961e34c575fab55694386126ee4aec0` · **deps:** `fork-restore-recorded-package-roots`
+**row:** `fork-replay-reviewed-project-file-effects` · **pri:** `Medium` · **size:** `M` · **verified:** `777d1e1ac961e34c575fab55694386126ee4aec0`
 
 ## Anchors
 
