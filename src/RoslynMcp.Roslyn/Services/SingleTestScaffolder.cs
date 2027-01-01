@@ -67,6 +67,10 @@ internal sealed class SingleTestScaffolder
         // name. Only the resolved symbol's simple Name can flow into generated C# identifiers.
         var requestedTypeName = request.TargetTypeName;
 
+        var testRoslynProject = solution.Projects.FirstOrDefault(p =>
+            string.Equals(p.Name, project.Name, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.FilePath, project.FilePath, StringComparison.OrdinalIgnoreCase));
+
         // scaffold-sampling-mrtr-replay-cost: the sampling exchange runs FIRST, ahead of every
         // semantic step below. Its provider may terminate this leg with a protocol input-required
         // signal, after which the client replays the whole tools/call — so anything resolved before
@@ -74,7 +78,7 @@ internal sealed class SingleTestScaffolder
         // the syntactic prompt context and the retry leg consumes the answer without rebuilding it,
         // leaving project resolution, compilation and sibling inference paid exactly once.
         var (sampledTestName, sampledSiblingsSkipped) = await SuggestSampledTestNameAsync(
-            request, requestedTypeName, workspaceId, solution, project, projectDirectory, testNameSuggestionProvider, ct).ConfigureAwait(false);
+            request, requestedTypeName, workspaceId, solution, project, testRoslynProject, projectDirectory, testNameSuggestionProvider, ct).ConfigureAwait(false);
 
         var typeInfo = await ResolveTargetTypeAndMethodAsync(
             solution, request.TestProjectName, requestedTypeName, request.TargetMethodName, ct).ConfigureAwait(false);
@@ -90,14 +94,11 @@ internal sealed class SingleTestScaffolder
         // compilation so usings can be trimmed to those actually referenced by the captured
         // surface (base list + ctor params). Without semantic resolution the scaffold pulls in
         // every using from the sibling fixture (typically 10+ unused imports).
-        var testRoslynProject = solution.Projects.FirstOrDefault(p =>
-            string.Equals(p.Name, project.Name, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(p.FilePath, project.FilePath, StringComparison.OrdinalIgnoreCase));
         var testProjectCompilation = testRoslynProject is null
             ? null
             : await testRoslynProject.GetCompilationAsync(ct).ConfigureAwait(false);
         var siblingInference = await InferSiblingTestPatternAsync(
-            workspaceId, request.ReferenceTestFile, projectDirectory, testFilePath, testProjectCompilation, ct).ConfigureAwait(false);
+            workspaceId, request.ReferenceTestFile, solution, testRoslynProject, projectDirectory, testFilePath, testProjectCompilation, ct).ConfigureAwait(false);
         var siblingWarnings = siblingInference.Warnings;
 
         var content = TestScaffoldRenderer.BuildTestContent(new BuildTestContentRequest(
@@ -127,6 +128,7 @@ internal sealed class SingleTestScaffolder
         string workspaceId,
         Solution solution,
         ProjectStatusDto project,
+        Project? testProject,
         string projectDirectory,
         ITestNameSuggestionProvider? provider,
         CancellationToken ct)
@@ -161,7 +163,7 @@ internal sealed class SingleTestScaffolder
         // would supply is out of reach here by design — see ScaffoldTestNameSuggestionContext.
         var siblings = await SiblingTestFileDiscovery.FindAsync(
             _validatePath, workspaceId, projectDirectory, destinationFilePath, ct).ConfigureAwait(false);
-        var siblingNames = CollectSiblingTestMethodNames(siblings.Allowed, maxNames: 6);
+        var siblingNames = CollectSiblingTestMethodNames(solution, testProject, siblings.Allowed, maxNames: 6);
         var context = new ScaffoldTestNameSuggestionContext(
             simpleTypeName,
             request.TargetMethodName,
@@ -440,6 +442,8 @@ internal sealed class SingleTestScaffolder
     private async Task<SiblingInferenceResult> InferSiblingTestPatternAsync(
         string workspaceId,
         string? referenceTestFile,
+        Solution solution,
+        Project? testProject,
         string projectDirectory,
         string destinationFilePath,
         Compilation? compilation,
@@ -486,7 +490,9 @@ internal sealed class SingleTestScaffolder
         try
         {
             var sourceText = _readAllText(resolved.ReadPath);
-            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(sourceText, Path.GetFileName(resolved.Path), compilation, resolved.Path);
+            var parseOptions = SiblingTestFileDiscovery.ResolveSiblingParseOptions(solution, testProject, resolved.Path);
+            var pattern = TestScaffoldRenderer.ExtractPatternFromSource(
+                sourceText, parseOptions, Path.GetFileName(resolved.Path), compilation, resolved.Path);
             return new SiblingInferenceResult(pattern, warnings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -500,6 +506,8 @@ internal sealed class SingleTestScaffolder
     }
 
     private SiblingTestMethodNameCollection CollectSiblingTestMethodNames(
+        Solution solution,
+        Project? testProject,
         IReadOnlyList<SiblingTestFile> siblings,
         int maxNames)
     {
@@ -509,7 +517,9 @@ internal sealed class SingleTestScaffolder
         {
             try
             {
-                var tree = CSharpSyntaxTree.ParseText(_readAllText(file.ReadPath));
+                var tree = CSharpSyntaxTree.ParseText(
+                    _readAllText(file.ReadPath),
+                    SiblingTestFileDiscovery.ResolveSiblingParseOptions(solution, testProject, file.Path));
                 var root = tree.GetRoot();
                 foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
                 {
@@ -1068,11 +1078,12 @@ internal static class TestScaffoldRenderer
     /// </summary>
     internal static SiblingTestPattern? ExtractPatternFromSource(
         string sourceText,
+        CSharpParseOptions parseOptions,
         string sourceFileName,
         Compilation? compilation,
         string? sourceFilePath)
     {
-        var tree = CSharpSyntaxTree.ParseText(sourceText);
+        var tree = CSharpSyntaxTree.ParseText(sourceText, parseOptions);
         var root = tree.GetCompilationUnitRoot();
 
         var classDecl = root.DescendantNodes()
