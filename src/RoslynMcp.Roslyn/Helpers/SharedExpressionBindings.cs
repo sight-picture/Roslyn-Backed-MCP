@@ -37,6 +37,12 @@ internal sealed class SharedExpressionBindings
     /// </summary>
     public bool CapturesAreByValueCopies { get; init; }
 
+    /// <summary>
+    /// Set on the example when it is compared with a generic helper body: each method type parameter of the example
+    /// and the helper's parameter that stands for it.
+    /// </summary>
+    public IReadOnlyDictionary<ITypeParameterSymbol, ITypeParameterSymbol>? TypeParameterMap { get; init; }
+
     public bool Matches(SharedExpressionBindings candidate, CancellationToken ct)
     {
         if (!ReferenceEquals(Context.Model.Compilation, candidate.Context.Model.Compilation) ||
@@ -384,20 +390,51 @@ internal sealed class SharedExpressionBindings
         _ => RefKind.None,
     };
 
-    private static bool SameMember(IMemberReferenceOperation a, IMemberReferenceOperation b) =>
+    private bool SameMember(IMemberReferenceOperation a, IMemberReferenceOperation b) =>
         SameSymbol(a.Member, b.Member) && SameType(a.ConstrainedToType, b.ConstrainedToType);
 
-    private static bool SameConversion(CommonConversion a, CommonConversion b) =>
+    private bool SameConversion(CommonConversion a, CommonConversion b) =>
         a.Exists == b.Exists && a.IsIdentity == b.IsIdentity && a.IsImplicit == b.IsImplicit &&
         a.IsNullable == b.IsNullable && a.IsNumeric == b.IsNumeric && a.IsReference == b.IsReference &&
         a.IsUserDefined == b.IsUserDefined &&
         SameSymbol(a.MethodSymbol, b.MethodSymbol) && SameType(a.ConstrainedToType, b.ConstrainedToType);
 
-    private static bool SameType(ITypeSymbol? a, ITypeSymbol? b) =>
+    private bool SameType(ITypeSymbol? a, ITypeSymbol? b) =>
         a?.TypeKind is not (TypeKind.Error or TypeKind.Dynamic) &&
         b?.TypeKind is not (TypeKind.Error or TypeKind.Dynamic) && SameSymbol(a, b);
 
-    private static bool SameSymbol(ISymbol? a, ISymbol? b) => SymbolEqualityComparer.Default.Equals(a, b);
+    /// <summary>
+    /// Symbol identity, reading this side's type parameters through <see cref="TypeParameterMap"/>. Symbol shapes not
+    /// listed stay unequal, which refuses the extraction.
+    /// </summary>
+    private bool SameSymbol(ISymbol? a, ISymbol? b)
+    {
+        if (SymbolEqualityComparer.Default.Equals(a, b)) return true;
+        if (TypeParameterMap is not { Count: > 0 } map || a is null || b is null) return false;
+
+        return (a, b) switch
+        {
+            (ITypeParameterSymbol x, ITypeParameterSymbol y) =>
+                map.TryGetValue(x, out var mapped) && SymbolEqualityComparer.Default.Equals(mapped, y),
+            (INamedTypeSymbol x, INamedTypeSymbol y) => SameDefinition(x, y) && SameSymbols(x.TypeArguments, y.TypeArguments),
+            (IArrayTypeSymbol x, IArrayTypeSymbol y) => x.Rank == y.Rank && SameSymbol(x.ElementType, y.ElementType),
+            (IPointerTypeSymbol x, IPointerTypeSymbol y) => SameSymbol(x.PointedAtType, y.PointedAtType),
+            (IMethodSymbol x, IMethodSymbol y) => SameDefinition(x, y) && SameSymbols(x.TypeArguments, y.TypeArguments),
+            (IParameterSymbol x, IParameterSymbol y) => SameDefinition(x, y),
+            (IFieldSymbol x, IFieldSymbol y) => SameDefinition(x, y),
+            (IPropertySymbol x, IPropertySymbol y) => SameDefinition(x, y),
+            (IEventSymbol x, IEventSymbol y) => SameDefinition(x, y),
+            _ => false,
+        };
+    }
+
+    // One declaration, constructed over containers that match through the map.
+    private bool SameDefinition(ISymbol a, ISymbol b) =>
+        SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, b.OriginalDefinition) &&
+        SameSymbol(a.ContainingSymbol, b.ContainingSymbol);
+
+    private bool SameSymbols(ImmutableArray<ITypeSymbol> a, ImmutableArray<ITypeSymbol> b) =>
+        a.Length == b.Length && a.Zip(b).All(pair => SameSymbol(pair.First, pair.Second));
 
     private static bool SameOptionalConstant(Optional<object?> a, Optional<object?> b) =>
         a.HasValue == b.HasValue && (!a.HasValue || SameConstant(a.Value, b.Value));

@@ -723,6 +723,60 @@ public sealed class ExtractSharedExpressionTests : IsolatedWorkspaceTestBase
         return AssertSharedRefusedAsync(source, expression, "declares a variable that code outside it uses");
     }
 
+    // The helper declares its own type parameter, so its body is compared with the selection through it.
+    [TestMethod]
+    [DataRow("typeof(T).Name + System.Collections.Generic.Comparer<T>.Default.Compare(x, y)")]
+    [DataRow("new T[] { x }.Length + x.CompareTo(y)")]
+    public Task ExtractSharedExpression_MethodTypeParameter_PreviewAppliesAndKeepsResult(string expression) =>
+        AssertSharedKeepsResultAsync(
+            $$"""
+            namespace SampleLib;
+            public static class Owner
+            {
+                static string Both<T>(T x, T y) where T : class, System.IComparable<T>
+                {
+                    var a = "" + ({{expression}});
+                    var b = "" + ({{expression}});
+                    return a + b;
+                }
+                public static string Run() => Both("a", "b") + Both("b", "a");
+            }
+            """,
+            expression);
+
+    [TestMethod]
+    public Task ExtractSharedExpression_TypeParametersOfDifferentMethods_AreRefused()
+    {
+        const string source = """
+            namespace SampleLib;
+            public static class Owner
+            {
+                static string First<T>() => typeof(T).Name + "x";
+                static string Second<T>() => typeof(T).Name + "x";
+            }
+            """;
+        return AssertSharedRefusedAsync(source, "typeof(T).Name + \"x\"", "provably equivalent bindings");
+    }
+
+    [TestMethod]
+    public Task ExtractSharedExpression_AttributedTypeParameter_IsRefused()
+    {
+        const string source = """
+            namespace SampleLib;
+            public static class Owner
+            {
+                sealed class MarkAttribute : System.Attribute { }
+                static string Both<[Mark] T>()
+                {
+                    var a = typeof(T).Name + "x";
+                    var b = typeof(T).Name + "x";
+                    return a + b;
+                }
+            }
+            """;
+        return AssertSharedRefusedAsync(source, "typeof(T).Name + \"x\"", "the type parameter 'T', whose attributes");
+    }
+
     private static string TwoMethods(string body) => $$"""
         using System.Linq;
         namespace SampleLib;

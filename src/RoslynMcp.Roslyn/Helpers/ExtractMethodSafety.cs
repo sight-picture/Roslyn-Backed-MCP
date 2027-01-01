@@ -600,6 +600,11 @@ internal static class ExtractMethodSafety
             ct);
 
     private static IEnumerable<ISymbol> BoundSymbols(SemanticModel model, IEnumerable<SimpleNameSyntax> names, CancellationToken ct) =>
+        BoundSymbolsAsWritten(model, names, ct).Select(symbol => symbol.OriginalDefinition);
+
+    /// <summary>What <paramref name="names"/> bind to, constructed symbols keeping their type arguments.</summary>
+    internal static IEnumerable<ISymbol> BoundSymbolsAsWritten(
+        SemanticModel model, IEnumerable<SimpleNameSyntax> names, CancellationToken ct) =>
         names
             // A named-argument label binds to a parameter of the callee; it is not a read of that parameter.
             .Where(name => name.Parent is not NameColonSyntax)
@@ -607,8 +612,7 @@ internal static class ExtractMethodSafety
             {
                 var info = model.GetSymbolInfo(name, ct);
                 return info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
-            })
-            .Select(symbol => symbol.OriginalDefinition);
+            });
 
     private static bool IsDeclaredOutside(ISymbol symbol, SyntaxNode member, IReadOnlyList<StatementSyntax> moved) =>
         symbol.DeclaringSyntaxReferences.Any(declaration =>
@@ -622,7 +626,6 @@ internal static class ExtractMethodSafety
         ILocalSymbol => "local",
         IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "local function",
         IParameterSymbol => "parameter",
-        ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } => "type parameter",
         _ => null,
     };
 

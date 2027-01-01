@@ -270,7 +270,9 @@ internal sealed class InterfaceMemberProjector
                     TypeParameters(method.TypeParameterList, sources),
                     parameters.WithParameters(ContractParameters(parameters.Parameters, sources)),
                     methodSymbol.IsOverride
-                        ? InheritedConstraints(methodSymbol)
+                        // An override inherits its constraints, so its syntax has none.
+                        ? CarriedTypeParameters.ConstraintClauses(
+                            methodSymbol.TypeParameters, type => type.ToDisplayString(_containingTypeFormat))
                         : SyntaxFactory.List(method.ConstraintClauses.Select(clause => Qualified(clause))),
                     body: null,
                     expressionBody: null,
@@ -306,41 +308,6 @@ internal sealed class InterfaceMemberProjector
             default:
                 throw InvalidOperationErrors.Internal("Interface member declaration does not match its symbol kind.");
         }
-    }
-
-    /// <summary>An override inherits its constraints from the base method, so its syntax has none: rebuild them from the symbol.</summary>
-    private static SyntaxList<TypeParameterConstraintClauseSyntax> InheritedConstraints(IMethodSymbol method)
-    {
-        var clauses = new List<TypeParameterConstraintClauseSyntax>();
-        foreach (var parameter in method.TypeParameters)
-        {
-            // Source order: class/struct/unmanaged, notnull, type constraints, new(), allows ref struct.
-            var constraints = new List<TypeParameterConstraintSyntax>();
-            if (parameter.HasReferenceTypeConstraint)
-            {
-                var reference = SyntaxFactory.ClassOrStructConstraint(SyntaxKind.ClassConstraint);
-                constraints.Add(parameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated
-                    ? reference.WithQuestionToken(SyntaxFactory.Token(SyntaxKind.QuestionToken))
-                    : reference);
-            }
-
-            if (parameter.HasUnmanagedTypeConstraint) constraints.Add(SyntaxFactory.TypeConstraint(SyntaxFactory.IdentifierName("unmanaged")));
-            else if (parameter.HasValueTypeConstraint) constraints.Add(SyntaxFactory.ClassOrStructConstraint(SyntaxKind.StructConstraint));
-            if (parameter.HasNotNullConstraint) constraints.Add(SyntaxFactory.TypeConstraint(SyntaxFactory.IdentifierName("notnull")));
-            constraints.AddRange(parameter.ConstraintTypes.Select(type =>
-                SyntaxFactory.TypeConstraint(SyntaxFactory.ParseTypeName(type.ToDisplayString(_containingTypeFormat)))));
-            if (parameter.HasConstructorConstraint && !parameter.HasValueTypeConstraint && !parameter.HasUnmanagedTypeConstraint)
-                constraints.Add(SyntaxFactory.ConstructorConstraint());
-            if (parameter.AllowsRefLikeType)
-                constraints.Add(SyntaxFactory.AllowsConstraintClause(SyntaxFactory.SingletonSeparatedList<AllowsConstraintSyntax>(SyntaxFactory.RefStructConstraint())));
-            if (constraints.Count > 0)
-            {
-                clauses.Add(SyntaxFactory.TypeParameterConstraintClause(SyntaxFactory.IdentifierName(IdentifierValidation.EscapeVariableName(parameter.Name)))
-                    .WithConstraints(SyntaxFactory.SeparatedList(constraints)));
-            }
-        }
-
-        return SyntaxFactory.List(clauses);
     }
 
     private static EventFieldDeclarationSyntax EventField(SyntaxList<AttributeListSyntax> attributes, TypeSyntax type, SyntaxToken identifier) =>

@@ -89,7 +89,21 @@ internal static class SharedExpressionProjectionVerifier
         }
 
         var context = new SharedExpressionBindings.BindingContext(model);
-        var original = new SharedExpressionBindings(example, context, helper.Captures(example, model), ct);
+        // The helper's type parameters stand for the ones the example names where it was written.
+        var typeParameterMap = new Dictionary<ITypeParameterSymbol, ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+        foreach (var parameter in methodSymbol.TypeParameters)
+        {
+            if (model.LookupSymbols(example.SpanStart, name: parameter.Name).OfType<ITypeParameterSymbol>()
+                    .FirstOrDefault() is { } written)
+            {
+                typeParameterMap[written] = parameter;
+            }
+        }
+
+        var original = new SharedExpressionBindings(example, context, helper.Captures(example, model), ct)
+        {
+            TypeParameterMap = typeParameterMap,
+        };
         var moved = new SharedExpressionBindings(body, context, methodSymbol.Parameters, ct)
         {
             CapturesAreByValueCopies = true,
