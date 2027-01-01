@@ -19,7 +19,7 @@ A handle for a type without a source position replays by name. The stored name w
 | Arity | Single-symbol `metadataName` resolution (for example `symbol_info`) and legacy handle replay select the arity-0 nested type over a same-named generic sibling. `go_to_definition` and `find_references` first collect every match by name, so they still report both arities as ambiguous. |
 | Candidate lists | Metadata types are deduplicated by display name, because a recipe can differ per target framework. |
 | Downgrade | Older servers ignore `UnboundType` and answer NotFound. A flag inside `ConstructedType` would have made them return the definition. |
-| Already issued | Handles for metadata generic and keyword types stay NotFound, and an issued `System.ValueTuple` handle (`TupleNames: []`) stays refused. Request a fresh handle. |
+| Already issued | Handles for metadata generic and keyword types, and for referenced types nested two or more levels deep, stay NotFound, and an issued `System.ValueTuple` handle (`TupleNames: []`) stays refused. Request a fresh handle. |
 
 ## Rejected
 
