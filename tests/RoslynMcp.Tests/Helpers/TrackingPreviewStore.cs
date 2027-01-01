@@ -61,6 +61,8 @@ internal sealed class TrackingPreviewStore(IPreviewStore inner) : IPreviewStore
         Prune();
     }
 
+    public void RevokeAll(string workspaceId) => inner.RevokeAll(workspaceId);
+
     public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion)
     {
         inner.InvalidateOnVersionBump(workspaceId, newWorkspaceVersion);

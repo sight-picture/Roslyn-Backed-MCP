@@ -103,6 +103,25 @@ public abstract class BoundedStore<TEntry> where TEntry : IBoundedStoreEntry
         }
     }
 
+    /// <summary>
+    /// Replaces every entry matching <paramref name="matches"/> with <paramref name="update"/>'s result.
+    /// Age and eviction order are kept.
+    /// </summary>
+    /// <remarks>Both delegates run while the store lock is held; they must not call back into the store.</remarks>
+    protected void UpdateWhere(Func<TEntry, bool> matches, Func<TEntry, TEntry> update)
+    {
+        lock (_gate)
+        {
+            ArgumentNullException.ThrowIfNull(matches);
+            ArgumentNullException.ThrowIfNull(update);
+            foreach (var kvp in _entries.ToArray())
+            {
+                if (matches(kvp.Value))
+                    _entries[kvp.Key] = update(kvp.Value);
+            }
+        }
+    }
+
     public string? PeekWorkspaceId(string token)
     {
         lock (_gate)

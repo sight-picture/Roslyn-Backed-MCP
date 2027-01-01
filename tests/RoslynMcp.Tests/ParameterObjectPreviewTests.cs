@@ -2687,6 +2687,8 @@ public sealed class ParameterObjectPreviewTests : OwnedRefactoringTestBase
 
         public void InvalidateAll(string? workspaceId) => throw new AssertFailedException("a refusal must not invalidate previews");
 
+        public void RevokeAll(string workspaceId) => throw new NotSupportedException();
+
         public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion)
             => throw new AssertFailedException("a refusal must not invalidate previews");
 

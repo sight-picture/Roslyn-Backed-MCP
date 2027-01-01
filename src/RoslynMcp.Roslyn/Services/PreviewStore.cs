@@ -173,7 +173,7 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
     public (string WorkspaceId, Solution OriginalSolution, Solution ModifiedSolution, int WorkspaceVersion, string Description, bool DiffTruncated)? Retrieve(string token)
     {
         var entry = RetrieveEntry(token);
-        if (entry is null) return null;
+        if (entry is null || entry.Revoked) return null;
         return (entry.WorkspaceId, entry.OriginalSolution, entry.ModifiedSolution, entry.WorkspaceVersion, entry.Description, entry.DiffTruncated);
     }
 
@@ -257,6 +257,15 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
     }
 
     /// <inheritdoc />
+    public void RevokeAll(string workspaceId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(workspaceId);
+        UpdateWhere(
+            entry => string.Equals(entry.WorkspaceId, workspaceId, StringComparison.Ordinal),
+            entry => entry with { Revoked = true });
+    }
+
+    /// <inheritdoc />
     public void InvalidateOnVersionBump(string workspaceId, int newWorkspaceVersion)
     {
         ArgumentException.ThrowIfNullOrEmpty(workspaceId);
@@ -279,5 +288,9 @@ public sealed class PreviewStore : BoundedStore<PreviewStore.PreviewEntry>, IPre
         PreviewKind Kind,
         // Set only by StoreRename; kept in the entry so every removal path releases it.
         PostApplyRenameHint? RenameHint,
-        DateTime CreatedAt) : IBoundedStoreEntry;
+        DateTime CreatedAt) : IBoundedStoreEntry
+    {
+        /// <summary>Set by <see cref="PreviewStore.RevokeAll"/>; the entry can no longer be redeemed.</summary>
+        public bool Revoked { get; init; }
+    }
 }

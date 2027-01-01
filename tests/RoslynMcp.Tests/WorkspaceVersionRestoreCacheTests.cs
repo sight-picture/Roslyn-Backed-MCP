@@ -92,6 +92,27 @@ public sealed class WorkspaceVersionRestoreCacheTests
         });
 
     [TestMethod]
+    public Task RestoreVersion_RevokesEveryHeldPreview_ButNotLaterOnes()
+    {
+        var previews = new PreviewStore();
+        return RealWorkspaceLifecycleFixture.RunAsync(previews, 1, async (manager, paths) =>
+        {
+            var id = (await manager.LoadAsync(paths[0], EvictPolicy.Strict, CancellationToken.None)).WorkspaceId;
+            string Preview() => previews.Store(id, manager.GetCurrentSolution(id), manager.GetCurrentVersion(id), "preview");
+            var beforeApply = Preview();
+            var lowered = await RealWorkspaceLifecycleFixture.BumpVersionAsync(manager, id, "// apply A");
+            var afterApply = Preview();
+
+            manager.RestoreVersion(id, lowered);
+
+            Assert.IsNull(previews.Retrieve(beforeApply));
+            Assert.IsNull(previews.Retrieve(afterApply), "A preview of the undone content must not re-write it.");
+            Assert.AreEqual(id, previews.PeekWorkspaceId(afterApply), "Apply must still route to its in-result refusal.");
+            Assert.IsNotNull(previews.Retrieve(Preview()));
+        });
+    }
+
+    [TestMethod]
     public Task Revert_WithNoRestoreWork_DoesNotLowerTheVersion() =>
         RealWorkspaceLifecycleFixture.RunAsync(1, async (manager, paths) =>
         {

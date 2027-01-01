@@ -1188,6 +1188,10 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
     {
         GetRequiredSession(workspaceId).SetVersion(version);
 
+        // A held preview may carry the content just undone; applying it would write that content
+        // back, and once the version number is reused nothing else can tell it is stale.
+        _previewStore.RevokeAll(workspaceId);
+
         // Version-keyed caches (compilations, test discovery, DI scan, ...) may hold entries written at
         // a version this call just lowered past; a later, different apply reuses that number and would
         // hit them. Evict through the same event a reload raises (subscribers only evict).

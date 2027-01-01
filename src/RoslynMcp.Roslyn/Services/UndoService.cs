@@ -663,7 +663,7 @@ public sealed class UndoService : IUndoService, IDisposable
 
     /// <summary>
     /// Reloads the workspace and, when <paramref name="restoreVersion"/> is given, lowers the workspace
-    /// version back to it so preview tokens created before the reverted apply stay valid. False when
+    /// version back to it (which revokes the held preview tokens). False when
     /// either step failed or the reload lost a project (<see cref="WorkspaceProjectLoss.FindLostProject"/>): the workspace is
     /// not synchronized and the caller must retain the snapshot. <paramref name="filesRestored"/> only
     /// selects what the warning says about the files on disk.
@@ -1268,9 +1268,8 @@ public sealed class UndoService : IUndoService, IDisposable
             }
         }
 
-        // Restore the workspace version to the pre-apply value so that preview tokens
-        // created before the reverted operation remain valid. The workspace state has
-        // been restored to its pre-apply form, so the pre-apply version is correct — but only
+        // Restore the workspace version to the pre-apply value: the workspace state has
+        // been restored to its pre-apply form, so that version is correct — but only
         // when something was actually restored; lowering the version under live version-keyed
         // caches for a revert that did nothing would let them serve stale entries.
         if (anyDiskWrite)
