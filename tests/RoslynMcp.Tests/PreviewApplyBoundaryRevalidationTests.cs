@@ -958,7 +958,7 @@ public sealed class PreviewApplyBoundaryRevalidationTests
         {
             SecurityOptionsSnapshot.Value = new SecurityOptions { SanctionedRoots = [sanctionedRoot] };
             var store = new ProjectMutationPreviewStore();
-            var token = store.Store(WorkspaceId, outsideProject, "<Project />", 1, "out-of-root project mutation", diffTruncated: false);
+            var token = store.Store(WorkspaceId, outsideProject, "<Project />", null, 1, "out-of-root project mutation", diffTruncated: false);
             var service = new RecordingProjectMutationService();
 
             var ex = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>

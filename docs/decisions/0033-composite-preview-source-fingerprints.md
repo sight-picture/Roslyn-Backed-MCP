@@ -94,8 +94,8 @@ same effect on records written while this one ran.
   expiry. The recovery is the same (re-issue the preview); the message says which cause applies.
 - Other `PreviewTokenStaleException` throw sites keep the existing "workspace was reloaded" envelope
   text, which is inaccurate for some of them. Only drift refusals carry their own message.
-- The solution-store `*_apply` routes and `apply_project_mutation` are memory-only and unchanged.
-  `apply_project_mutation` documents last-apply-wins; whether a project file edit between preview
-  and apply should refuse is a product decision that stays open.
+- The solution-store `*_apply` routes are memory-only and unchanged. `apply_project_mutation` refuses
+  a project file changed since its preview
+  ([ADR 0057 amendment](0057-refuse-on-drift.md#amendment-2027-01-01--apply_project_mutation)).
 - `CompositePreviewStore.Entry` gained a `SourceFingerprints` member (null only for format 1 and 2
   records); it is an internal seam of this server, not a tool contract.
