@@ -1596,6 +1596,7 @@ public sealed class WorkspaceCloseDrainTests
 
         public int GetCurrentVersion(string workspaceId) =>
             status?.WorkspaceVersion ?? throw new KeyNotFoundException();
+        public long GetCurrentRevision(string workspaceId) => status?.WorkspaceVersion ?? throw new KeyNotFoundException();
 
         public Solution GetCurrentSolution(string workspaceId) => throw new NotSupportedException();
 

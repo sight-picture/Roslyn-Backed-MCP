@@ -1123,7 +1123,18 @@ public sealed class DiagnosticQueryServiceRegressionTests
 
         public string WorkspaceId { get; } = workspaceId;
         public Solution Solution { get; private set; } = solution;
-        public int Version { get; set; } = initialVersion;
+        private int _version = initialVersion;
+        private long _revision = 1;
+
+        public int Version
+        {
+            get => _version;
+            set
+            {
+                _version = value;
+                _revision++;
+            }
+        }
         public IReadOnlyList<DiagnosticDto> WorkspaceDiagnostics { get; init; } = [];
         public int BlockedStatusRequestCount { get; init; }
         public Task BlockedStatusRequestsStarted => _blockedStatusRequestsStarted.Task;
@@ -1144,6 +1155,8 @@ public sealed class DiagnosticQueryServiceRegressionTests
             _releaseBlockedStatusRequests.TrySetResult();
 
         public int GetCurrentVersion(string workspaceId) => Version;
+
+        public long GetCurrentRevision(string workspaceId) => _revision;
 
         public Solution GetCurrentSolution(string workspaceId) => Solution;
 

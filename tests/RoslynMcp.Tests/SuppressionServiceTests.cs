@@ -1086,6 +1086,7 @@ public sealed class SuppressionServiceTests
             throw new NotSupportedException();
 
         public int GetCurrentVersion(string workspaceId) => throw new NotSupportedException();
+        public long GetCurrentRevision(string workspaceId) => throw new NotSupportedException();
 
         public Solution GetCurrentSolution(string workspaceId) => solution;
 

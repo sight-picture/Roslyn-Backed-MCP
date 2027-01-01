@@ -1179,6 +1179,11 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         return GetRequiredSession(workspaceId).Version;
     }
 
+    public long GetCurrentRevision(string workspaceId)
+    {
+        return GetRequiredSession(workspaceId).Revision;
+    }
+
     public void RestoreVersion(string workspaceId, int version)
     {
         GetRequiredSession(workspaceId).SetVersion(version);
@@ -1877,6 +1882,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
     private sealed class WorkspaceSession(string workspaceId, DateTimeOffset createdAtUtc, WorkspaceResourceDisposer disposer) : IDisposable
     {
         private int _version;
+        private long _revision;
 
         public string WorkspaceId { get; } = workspaceId;
         public SemaphoreSlim LoadLock { get; } = new(1, 1);
@@ -1901,8 +1907,20 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         public LoadedInputs? LoadedInputs { get; set; }
         public DateTimeOffset LastAccessedUtc { get; private set; } = createdAtUtc;
         public int Version => Volatile.Read(ref _version);
-        public int IncrementVersion() => Interlocked.Increment(ref _version);
-        public void SetVersion(int value) => Interlocked.Exchange(ref _version, value);
+        public long Revision => Interlocked.Read(ref _revision);
+
+        public int IncrementVersion()
+        {
+            var version = Interlocked.Increment(ref _version);
+            Interlocked.Increment(ref _revision);
+            return version;
+        }
+
+        public void SetVersion(int value)
+        {
+            Interlocked.Exchange(ref _version, value);
+            Interlocked.Increment(ref _revision);
+        }
 
         public void TouchAccess(DateTimeOffset now) => LastAccessedUtc = now;
 

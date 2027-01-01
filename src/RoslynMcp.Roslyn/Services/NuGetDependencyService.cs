@@ -40,7 +40,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
     // Guards bucket creation against close/reload eviction (see PrepareVulnerabilityScanAsync).
     private readonly object _vulnCacheSync = new();
 
-    private sealed record VulnCacheEntry(int Version, ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto> ByKey);
+    private sealed record VulnCacheEntry(long Revision, ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto> ByKey);
 
     private sealed record VulnCacheKey(string ProjectFilter, bool IncludeTransitive, string LockfileHash);
 
@@ -335,10 +335,10 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             ? status.LoadedPath
             : _executor.ResolveProject(workspaceId, projectFilter).FilePath;
 
-        // nuget-vuln-scan-caching: build the cache key from workspaceVersion + lockfile hash
+        // nuget-vuln-scan-caching: build the cache key from the workspace revision + lockfile hash
         // so external edits to Directory.Packages.props or packages.lock.json invalidate
-        // cleanly even if the workspace version didn't tick.
-        var version = _workspace.GetCurrentVersion(workspaceId);
+        // cleanly even if the workspace didn't change.
+        var revision = _workspace.GetCurrentRevision(workspaceId);
         var lockfileHash = ComputeLockfileHash(status.LoadedPath, status.Projects.Select(project => project.FilePath))
             ?? UncacheableLockfileHash;
         var projectFilterKey = projectFilter ?? "<all>";
@@ -346,7 +346,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
         // Publish the bucket only while the workspace is still open. The manager removes the session
         // before it raises WorkspaceClosed and the eviction handler takes the same lock, so a close that
-        // lands after the version read above can never be followed by a bucket for the closed session.
+        // lands after the revision read above can never be followed by a bucket for the closed session.
         // A workspace that is already gone gets a transient bucket that is never cached.
         VulnCacheEntry entry;
         lock (_vulnCacheSync)
@@ -354,11 +354,11 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             entry = _workspace.ContainsWorkspace(workspaceId)
                 ? _vulnCache.AddOrUpdate(
                     workspaceId,
-                    _ => new VulnCacheEntry(version, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>()),
-                    (_, existing) => existing.Version == version
+                    _ => new VulnCacheEntry(revision, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>()),
+                    (_, existing) => existing.Revision == revision
                         ? existing
-                        : new VulnCacheEntry(version, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>()))
-                : new VulnCacheEntry(version, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>());
+                        : new VulnCacheEntry(revision, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>()))
+                : new VulnCacheEntry(revision, new ConcurrentDictionary<VulnCacheKey, NuGetVulnerabilityScanResultDto>());
         }
 
         NuGetVulnerabilityScanResultDto? cached = null;
@@ -374,7 +374,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
         }
 
         return new VulnerabilityScanPlan(
-            workspaceId, targetPath, args, includeTransitive, projectFilterKey, lockfileHash, version, cached);
+            workspaceId, targetPath, args, includeTransitive, projectFilterKey, lockfileHash, revision, cached);
     }
 
     public async Task<NuGetVulnerabilityScanResultDto> RunVulnerabilityScanAsync(
@@ -421,7 +421,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
     /// <summary>
     /// nuget-vuln-scan-caching: store under the per-workspace entry only while the workspace
-    /// version still equals the plan's, so an edit (or close/reload) during the ungated command
+    /// revision still equals the plan's, so an edit (or close/reload) during the ungated command
     /// cannot cache a result for stale package references. Cap at 4 entries so memory stays
     /// bounded for chatty (projectFilter, includeTransitive) combos.
     /// </summary>
@@ -431,7 +431,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
 
         try
         {
-            if (_workspace.GetCurrentVersion(plan.WorkspaceId) != plan.WorkspaceVersion)
+            if (_workspace.GetCurrentRevision(plan.WorkspaceId) != plan.WorkspaceRevision)
             {
                 return;
             }
@@ -441,7 +441,7 @@ public sealed class NuGetDependencyService : INuGetDependencyService
             return;
         }
 
-        if (!_vulnCache.TryGetValue(plan.WorkspaceId, out var entry) || entry.Version != plan.WorkspaceVersion)
+        if (!_vulnCache.TryGetValue(plan.WorkspaceId, out var entry) || entry.Revision != plan.WorkspaceRevision)
         {
             return;
         }

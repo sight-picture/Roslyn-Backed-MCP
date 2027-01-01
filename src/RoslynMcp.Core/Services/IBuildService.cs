@@ -46,12 +46,12 @@ public interface IBuildService
     BuildResultDto CompleteBuildWithoutWorkspace(BuildCommandRun run);
 }
 
-/// <summary>A resolved build target plus the workspace version it was resolved against.</summary>
+/// <summary>A resolved build target plus the workspace revision it was resolved against.</summary>
 public sealed record BuildCommandPlan(
     string WorkspaceId,
     string TargetPath,
     IReadOnlyList<string> Arguments,
-    int WorkspaceVersion);
+    long WorkspaceRevision);
 
 /// <summary>A finished build command and how long it took (queue wait included).</summary>
 public sealed record BuildCommandRun(

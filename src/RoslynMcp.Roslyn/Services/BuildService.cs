@@ -52,7 +52,7 @@ public sealed class BuildService : IBuildService
             workspaceId,
             targetPath,
             ["build", targetPath, "--nologo"],
-            _workspaceManager.GetCurrentVersion(workspaceId));
+            _workspaceManager.GetCurrentRevision(workspaceId));
     }
 
     public BuildCommandPlan PrepareProjectBuild(string workspaceId, string projectName)
@@ -62,7 +62,7 @@ public sealed class BuildService : IBuildService
             workspaceId,
             project.FilePath,
             ["build", project.FilePath, "--nologo"],
-            _workspaceManager.GetCurrentVersion(workspaceId));
+            _workspaceManager.GetCurrentRevision(workspaceId));
     }
 
     public async Task<BuildCommandRun> RunBuildCommandAsync(BuildCommandPlan plan, CancellationToken ct)
@@ -81,7 +81,7 @@ public sealed class BuildService : IBuildService
     public async Task<BuildResultDto> CompleteBuildAsync(BuildCommandRun run, CancellationToken ct)
     {
         var workspaceId = run.Plan.WorkspaceId;
-        if (_workspaceManager.GetCurrentVersion(workspaceId) != run.Plan.WorkspaceVersion)
+        if (_workspaceManager.GetCurrentRevision(workspaceId) != run.Plan.WorkspaceRevision)
         {
             return CompleteBuildWithoutWorkspace(run);
         }

@@ -76,6 +76,22 @@ public sealed class WorkspaceVersionRestoreCacheTests
         });
 
     [TestMethod]
+    public Task GetCurrentRevision_DoesNotRepeatWhenARestoredVersionNumberIsReused() =>
+        RealWorkspaceLifecycleFixture.RunAsync(1, async (manager, paths) =>
+        {
+            var id = (await manager.LoadAsync(paths[0], EvictPolicy.Strict, CancellationToken.None)).WorkspaceId;
+            var lowered = await RealWorkspaceLifecycleFixture.BumpVersionAsync(manager, id, "// apply A");
+            var version = manager.GetCurrentVersion(id);
+            var revision = manager.GetCurrentRevision(id);
+
+            manager.RestoreVersion(id, lowered);
+            await RealWorkspaceLifecycleFixture.BumpVersionAsync(manager, id, "// apply B");
+
+            Assert.AreEqual(version, manager.GetCurrentVersion(id), "Fixture precondition: the number is reused.");
+            Assert.AreNotEqual(revision, manager.GetCurrentRevision(id));
+        });
+
+    [TestMethod]
     public Task Revert_WithNoRestoreWork_DoesNotLowerTheVersion() =>
         RealWorkspaceLifecycleFixture.RunAsync(1, async (manager, paths) =>
         {

@@ -128,7 +128,7 @@ public sealed partial class TestRunnerService : ITestRunnerService
             mtpPlan.RequiresMtpNative,
             mtpPlan.TreeNodeFilter,
             mtpPlan.NoRestore,
-            _workspaceManager.GetCurrentVersion(workspaceId));
+            _workspaceManager.GetCurrentRevision(workspaceId));
     }
 
     public async Task<TestRunResultDto> RunTestCommandAsync(TestRunPlan plan, CancellationToken ct)
@@ -241,7 +241,7 @@ public sealed partial class TestRunnerService : ITestRunnerService
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(result);
         return Task.FromResult(
-            _workspaceManager.GetCurrentVersion(plan.WorkspaceId) == plan.WorkspaceVersion
+            _workspaceManager.GetCurrentRevision(plan.WorkspaceId) == plan.WorkspaceRevision
                 ? result
                 : CompleteTestRunWithoutWorkspace(result));
     }

@@ -328,6 +328,7 @@ public sealed class WorkspaceCachePrewarmTests : IsolatedWorkspaceTestBase
             Task.FromResult<string?>(null);
 
         public int GetCurrentVersion(string workspaceId) => status.WorkspaceVersion;
+        public long GetCurrentRevision(string workspaceId) => status.WorkspaceVersion;
 
         public Solution GetCurrentSolution(string workspaceId) => throw new NotSupportedException();
 

@@ -799,7 +799,7 @@ public sealed class TestRunPublicProjectionTests
         public BuildResultDto CompleteBuildWithoutWorkspace(BuildCommandRun run) => result;
 
         private static BuildCommandPlan Plan(string workspaceId) =>
-            new(workspaceId, "target.sln", ["build", "target.sln", "--nologo"], WorkspaceVersion: 1);
+            new(workspaceId, "target.sln", ["build", "target.sln", "--nologo"], WorkspaceRevision: 1);
     }
 
     private sealed class PassthroughGate : IWorkspaceExecutionGate

@@ -136,13 +136,15 @@ public sealed class GateOperationDeadlineTests
     }
 
     [TestMethod]
-    public async Task BuildWorkspace_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BuildWorkspace_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun(bool restoredNumber)
     {
         var h = new Harness();
 
         var build = h.BuildWorkspaceAsync();
         await h.Runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        h.Manager.Version++;
+        h.Manager.MoveVersion(restoredNumber);
         h.Runner.Release();
 
         using var doc = JsonDocument.Parse(await build.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -168,13 +170,15 @@ public sealed class GateOperationDeadlineTests
     }
 
     [TestMethod]
-    public async Task BuildProject_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BuildProject_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun(bool restoredNumber)
     {
         var h = new Harness();
 
         var build = h.BuildProjectAsync();
         await h.Runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        h.Manager.Version++;
+        h.Manager.MoveVersion(restoredNumber);
         h.Runner.Release();
 
         using var doc = JsonDocument.Parse(await build.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -267,13 +271,15 @@ public sealed class GateOperationDeadlineTests
     }
 
     [TestMethod]
-    public async Task TestRun_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TestRun_WorkspaceVersionMovedDuringRun_ReportsWorkspaceChangedDuringRun(bool restoredNumber)
     {
         var h = new Harness();
 
         var run = h.RunTestsAsync();
         await h.Runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        h.Manager.Version++;
+        h.Manager.MoveVersion(restoredNumber);
         h.Runner.Release();
 
         using var doc = JsonDocument.Parse(await run.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -427,13 +433,15 @@ public sealed class GateOperationDeadlineTests
     }
 
     [TestMethod]
-    public async Task VulnerabilityScan_WorkspaceVersionMovedDuringRun_DoesNotCacheTheResult()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task VulnerabilityScan_WorkspaceVersionMovedDuringRun_DoesNotCacheTheResult(bool restoredNumber)
     {
         var h = new Harness();
 
         var first = h.ScanVulnerabilitiesAsync();
         await h.Runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        h.Manager.Version++;
+        h.Manager.MoveVersion(restoredNumber);
         h.Runner.Release();
         await first.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -508,7 +516,26 @@ public sealed class GateOperationDeadlineTests
 
     private sealed class BuildWorkspaceManager : IWorkspaceManager
     {
-        public int Version { get; set; } = 1;
+        private int _version = 1;
+        private long _revision = 1;
+
+        public int Version
+        {
+            get => _version;
+            set
+            {
+                _version = value;
+                _revision++;
+            }
+        }
+
+        // An edit during the command. With restoreFirst, an undo lowers the version before a
+        // different apply, so the number read when the plan was made comes back.
+        public void MoveVersion(bool restoreFirst)
+        {
+            if (restoreFirst) RestoreVersion("ws", Version - 1);
+            Version++;
+        }
 
         public bool Closed { get; set; }
 
@@ -569,6 +596,9 @@ public sealed class GateOperationDeadlineTests
 
         public int GetCurrentVersion(string workspaceId) =>
             Closed ? throw ((IWorkspaceManager)this).CreateWorkspaceNotFoundException(workspaceId) : Version;
+
+        public long GetCurrentRevision(string workspaceId) =>
+            Closed ? throw ((IWorkspaceManager)this).CreateWorkspaceNotFoundException(workspaceId) : _revision;
 
         public void RestoreVersion(string workspaceId, int version) => Version = version;
 

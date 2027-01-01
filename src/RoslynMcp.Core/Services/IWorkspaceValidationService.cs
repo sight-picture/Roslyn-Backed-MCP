@@ -60,7 +60,7 @@ public interface IWorkspaceValidationService
 
 /// <summary>Host-side validation snapshot; never serialized as a tool response.</summary>
 public sealed record WorkspaceValidationPlan(
-    string WorkspaceId, int WorkspaceVersion, bool WasStale, WorkspaceValidationDto Validation);
+    string WorkspaceId, long WorkspaceRevision, bool WasStale, WorkspaceValidationDto Validation);
 
 /// <summary>
 /// Aggregated output of <see cref="IWorkspaceValidationService.ValidateAsync"/>.
