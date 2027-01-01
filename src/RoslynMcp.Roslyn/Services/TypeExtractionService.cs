@@ -252,6 +252,21 @@ public sealed class TypeExtractionService : ITypeExtractionService
         if (lateBoundUses.Count > 0)
             throw new ExtractionPreservationUnverifiedException(lateBoundUses);
 
+        var identityDependents = TypeExtractionInstanceIdentity.Collect(semanticModel, analysisNodes, ct);
+        if (identityDependents.Count > 0)
+        {
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot extract type '{newTypeName}'",
+                [],
+                Warnings: null,
+                GuidanceMessage: "Cannot extract: moved member(s) " +
+                    string.Join(", ", identityDependents.Select(name => $"'{name}'")) +
+                    " depend on the object they run on (`this`, `base`, an inherited member, or " +
+                    "[MethodImpl(Synchronized)]), which the move changes to the new type. " +
+                    "Drop them from memberNames or remove that dependency, then preview again.");
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
