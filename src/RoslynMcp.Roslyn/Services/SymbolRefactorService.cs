@@ -700,7 +700,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             {
                 case MethodDeclarationSyntax method
                     when context.MemberToPartition.TryGetValue(method.Identifier.ValueText, out var partition):
-                    facadeMembers.Add(BuildForwardingMethod(method, partition.TypeName)
+                    facadeMembers.Add(BuildForwardingMethod(method, partition.TypeName, context.SemanticModel)
                         .WithAttributeLists(method.AttributeLists)
                         .WithLeadingTrivia(method.GetLeadingTrivia())
                         .WithTrailingTrivia(method.GetTrailingTrivia())
@@ -950,20 +950,30 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     private static bool IsStatic(SyntaxTokenList modifiers) =>
         modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword));
 
-    private static MethodDeclarationSyntax BuildForwardingMethod(MethodDeclarationSyntax original, string partitionTypeName)
+    private static MethodDeclarationSyntax BuildForwardingMethod(
+        MethodDeclarationSyntax original, string partitionTypeName, SemanticModel semanticModel)
     {
+        // Explicit type arguments: inference can fail, or bind a non-generic overload.
+        SimpleNameSyntax target = original.TypeParameterList is { } typeParameters
+            ? SyntaxFactory.GenericName(
+                original.Identifier.WithoutTrivia(),
+                SyntaxFactory.TypeArgumentList(SyntaxFactory.SeparatedList<TypeSyntax>(
+                    typeParameters.Parameters.Select(parameter =>
+                        SyntaxFactory.IdentifierName(parameter.Identifier.WithoutTrivia())))))
+            : SyntaxFactory.IdentifierName(original.Identifier.ValueText);
         var invocation = SyntaxFactory.InvocationExpression(
             SyntaxFactory.MemberAccessExpression(
                 SyntaxKind.SimpleMemberAccessExpression,
                 SyntaxFactory.IdentifierName(FacadePartitionFieldName(partitionTypeName)),
-                SyntaxFactory.IdentifierName(original.Identifier.ValueText)),
+                target),
             SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(
                 original.ParameterList.Parameters.Select(parameter =>
-                    SyntaxFactory.Argument(SyntaxFactory.IdentifierName(parameter.Identifier))))));
+                    SyntaxFactory.Argument(ForwardedValue(parameter, semanticModel))))));
 
         var body = IsVoidReturn(original.ReturnType)
             ? SyntaxFactory.Block(SyntaxFactory.ExpressionStatement(invocation))
-            : SyntaxFactory.Block(SyntaxFactory.ReturnStatement(invocation));
+            : SyntaxFactory.Block(SyntaxFactory.ReturnStatement(
+                original.ReturnType is RefTypeSyntax ? SyntaxFactory.RefExpression(invocation) : invocation));
 
         // split-service-with-di-broken-output: strip `async` from the forwarding stub. The stub
         // body is a sync `return _field.Method(args)` (no `await`); copying `async` verbatim
@@ -978,7 +988,27 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             .WithModifiers(modifiers)
             .WithTypeParameterList(original.TypeParameterList)
             .WithParameterList(original.ParameterList)
+            .WithConstraintClauses(original.ConstraintClauses)
             .WithBody(body);
+    }
+
+    /// <summary>
+    /// A by-value <c>dynamic</c> argument would bind the stub's call at run time, possibly to another
+    /// overload, so it is cast to <c>object</c> to bind it statically.
+    /// </summary>
+    private static ExpressionSyntax ForwardedValue(ParameterSyntax parameter, SemanticModel semanticModel)
+    {
+        var value = SyntaxFactory.IdentifierName(parameter.Identifier);
+        var symbol = semanticModel.GetDeclaredSymbol(parameter)!;
+        if (symbol.RefKind != RefKind.None || symbol.Type.TypeKind != TypeKind.Dynamic)
+        {
+            return value;
+        }
+
+        TypeSyntax cast = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ObjectKeyword));
+        return SyntaxFactory.CastExpression(
+            symbol.NullableAnnotation == NullableAnnotation.Annotated ? SyntaxFactory.NullableType(cast) : cast,
+            value);
     }
 
     private static bool IsVoidReturn(TypeSyntax returnType)

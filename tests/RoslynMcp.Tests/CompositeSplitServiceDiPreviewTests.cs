@@ -187,6 +187,9 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         "public sealed class MovedFieldGuardService\n{\n    private readonly string _name;\n" +
         "    public MovedFieldGuardService(string name) { _name = name ?? throw new System.ArgumentNullException(nameof(_name)); }\n" +
         "    public int Alpha() => _name.Length;\n    public int Beta() => 2;\n}\n")]
+    // A private listed method gets no stub, so being static does not matter.
+    [DataRow("PrivateStaticService",
+        "public sealed class PrivateStaticService\n{\n    public int Alpha() => 1;\n    private static int Beta() => 2;\n}\n")]
     public async Task Split_Service_With_Di_Preview_Emits_Compiling_Output(string typeName, string declaration)
     {
         await using var workspace = await ApplySplitAsync(typeName, "namespace SampleLib;\n\n" + declaration);
@@ -308,7 +311,13 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
         "private readonly string _n; public RefusedService(string n) { _n = n; } protected override void Init() => Alpha(); public void Alpha() { }",
         "public class RefusedService : InitBase",
         "public abstract class InitBase { protected InitBase() { Init(); } protected virtual void Init() { } }")]
-    [DataRow("Alpha", "virtual or override", "public virtual int Alpha() => 1;", "public class RefusedService")]
+    [DataRow("Alpha", "virtual, abstract or override", "public virtual int Alpha() => 1;", "public class RefusedService")]
+    [DataRow("Alpha", "virtual, abstract or override", "public abstract int Alpha();", "public abstract class RefusedService")]
+    [DataRow("Alpha", "is static", "public static int Alpha() => 1;")]
+    [DataRow("Alpha", "explicit interface implementation", "int IAlpha.Alpha() => 1;",
+        "public sealed class RefusedService : IAlpha", "public interface IAlpha { int Alpha(); }")]
+    [DataRow("Alpha", "takes '__arglist'", "public int Alpha(__arglist) => 1;")]
+    [DataRow("Alpha", "is generic", "public int Alpha() => 1;", "public sealed class RefusedService<T>")]
     [DataRow("Alpha", "is a record", "public int Alpha() => 1;", "public sealed record RefusedService")]
     [DataRow("Alpha", "mutable state '_n'", "private int _n; public int Alpha() => ++_n;", "public struct RefusedService")]
     [DataRow("Alpha", "disabled '#if'", "public int Alpha() => 1;\n#if FOO\n    public void Extra() { }\n#endif")]
@@ -320,7 +329,7 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
     [DataRow("Alpha", "mutable state 'N'",
         "private int N { get => ++field; } public int Alpha() => N; public object Copy() => MemberwiseClone();")]
     [DataRow("Alpha", "CS1620", "public void Alpha(ref int value) => value++;")]
-    [DataRow("Alpha", "CS0411", "public void Alpha<T>() where T : class { }")]
+    [DataRow("Alpha", "CS0106", "public readonly int Alpha() => 1;", "public struct RefusedService")]
     public async Task Split_Service_With_Di_Preview_Refuses_Splits_That_Would_Change_Behavior(
         string members, string expectedFragment, string body,
         string header = "public sealed class RefusedService", string sibling = "")
@@ -334,6 +343,30 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
             PreviewSplitAsync(workspace, serviceFilePath, "RefusedService", members.Split(',')));
 
         StringAssert.Contains(error.Message, expectedFragment);
+    }
+
+    // Guards: a stub calls exactly the moved signature. Breaks if the call drops type arguments,
+    // constraints or a `ref` return, or binds `dynamic` late to another overload.
+    [TestMethod]
+    [DataRow("DynamicOverloadService",
+        "public string Alpha(dynamic d) => \"dyn\"; public string Alpha(string s) => \"str\"; " +
+        "public string Kept() => Alpha((object)\"x\") + Alpha(\"x\");", "dynstr")]
+    [DataRow("RefReturnService",
+        "private int _n = 1; public ref int Alpha() => ref _n; " +
+        "public string Kept() { Alpha() = 7; return Alpha().ToString(); }", "7")]
+    [DataRow("ConstrainedService",
+        "public string Alpha<T>() where T : class => typeof(T).Name; public string Kept() => Alpha<string>();", "String")]
+    [DataRow("GenericOverloadService",
+        "public string Alpha(int x) => \"plain\"; public string Alpha<T>(int x) => \"generic\"; " +
+        "public string Kept() => Alpha<long>(1) + Alpha(1);", "genericplain")]
+    public async Task Split_Service_With_Di_Preview_Forwarding_Stubs_Call_The_Moved_Signature(
+        string typeName, string members, string expected)
+    {
+        var source = $"namespace SampleLib;\n\npublic sealed class {typeName}\n{{\n    {members}\n}}\n";
+        await using var workspace = await ApplySplitAsync(typeName, source, "Alpha");
+
+        await WithSampleLibAsync(workspace, assembly =>
+            Assert.AreEqual(expected, Invoke(Construct(assembly.GetType("SampleLib." + typeName, throwOnError: true)!), "Kept")));
     }
 
     // Guards: a clone inherited from a base class in a referenced project is seen; breaks if only the
@@ -833,12 +866,12 @@ public sealed class CompositeSplitServiceDiPreviewTests : IsolatedWorkspaceTestB
                 "namespace SampleLib;\n\npublic sealed class ListedStaticGuardService\n{\n    private readonly string _name;\n" +
                 "    public ListedStaticGuardService(string name) { _name = name ?? throw A(); }\n" +
                 "    public static System.Exception A() => new();\n    public int B() => _name.Length;\n}\n",
-                "'A'"),
+                "reaches 'A'"),
             ("ListedInstanceGuardService",
                 "namespace SampleLib;\n\npublic sealed class ListedInstanceGuardService\n{\n    private readonly string _name;\n" +
                 "    public ListedInstanceGuardService(string name) { _name = name ?? throw new System.ArgumentException(A()); }\n" +
                 "    public string A() => string.Empty;\n    public int B() => _name.Length;\n}\n",
-                "'A'"),
+                "reaches 'A'"),
             // Partition construction is appended to the body, where a directive region could swallow it.
             ("ConditionalCopyService",
                 "namespace SampleLib;\n\npublic sealed class ConditionalCopyService\n{\n    private readonly string _name;\n" +
