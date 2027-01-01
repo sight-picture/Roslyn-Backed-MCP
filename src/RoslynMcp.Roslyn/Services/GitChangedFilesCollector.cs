@@ -103,6 +103,9 @@ internal sealed class GitChangedFilesCollector
             }, false, null);
         }
 
+        // Process.Dispose leaves an accessed redirected stream open; the accessor owns it.
+        using var standardOutput = process.StandardOutput;
+        using var standardError = process.StandardError;
         using var readerCancellation = new CancellationTokenSource();
         Task<string> stdoutTask = Task.FromResult(string.Empty);
         Task<string> stderrTask = Task.FromResult(string.Empty);
@@ -113,8 +116,8 @@ internal sealed class GitChangedFilesCollector
         try
         {
             process.StandardInput.Close();
-            stdoutTask = _readOutputAsync(process.StandardOutput, readerCancellation.Token);
-            stderrTask = _readOutputAsync(process.StandardError, readerCancellation.Token);
+            stdoutTask = _readOutputAsync(standardOutput, readerCancellation.Token);
+            stderrTask = _readOutputAsync(standardError, readerCancellation.Token);
             outputTask = Task.WhenAll(stdoutTask, stderrTask);
             await _waitForGitExitAsync(process, timeoutCts.Token).ConfigureAwait(false);
             var output = await outputTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);

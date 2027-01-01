@@ -1,7 +1,10 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
+using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -107,6 +110,46 @@ public class DotnetCommandRunnerPipeLifetimeTests
 
         Assert.AreEqual(0, execution.ExitCode, execution.StdErr);
         StringAssert.Contains(execution.StdOut, "stdin-length=0");
+    }
+
+    [TestMethod]
+    [TestCategory("Process")]
+    [Timeout(60_000)]
+    [DataRow("early-kill")]
+    [DataRow("cancellation")]
+    public async Task RunAsync_ClosesRedirectedOutputStreamsAsync(string outcome)
+    {
+        var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
+        using var cancellation = new CancellationTokenSource();
+        SafeHandle[]? handles = null;
+        var runner = new DotnetCommandRunner(12_000, process =>
+        {
+            handles ??=
+            [
+                RedirectedStreamHandle.Of(process.StandardOutput.BaseStream),
+                RedirectedStreamHandle.Of(process.StandardError.BaseStream),
+            ];
+            // Cancelling from inside the kill seam fixes the order: handles captured, then cancellation.
+            if (outcome == "cancellation" && !cancellation.IsCancellationRequested)
+                cancellation.Cancel();
+            process.Kill(entireProcessTree: true);
+        });
+
+        var run = runner.RunAsync(
+            repoRoot,
+            "stream-probe",
+            ["-NoProfile", "-Command", "Write-Output 'ready-marker'; Start-Sleep -Seconds 45"],
+            [new EarlyKillPattern(new System.Text.RegularExpressions.Regex("ready-marker"), "stream-probe")],
+            executablePath: OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh",
+            cancellation.Token);
+
+        if (outcome == "cancellation")
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run);
+        else
+            Assert.AreEqual("stream-probe", (await run).EarlyKillReason);
+
+        Assert.IsNotNull(handles);
+        Assert.IsTrue(handles.All(handle => handle.IsClosed), "Both output handles must be closed when the run ends.");
     }
 
     [TestMethod]

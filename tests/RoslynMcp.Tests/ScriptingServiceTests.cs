@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -163,6 +165,113 @@ public sealed class ScriptingServiceTests
         StringAssert.Contains(result.Error ?? string.Empty, "bounded IPC output limit");
         Assert.AreEqual(0, service.ActiveEvaluationCount);
         Assert.AreEqual(0, service.AbandonedEvaluationCount);
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    [DataRow("handoff-failure")]
+    [DataRow("success")]
+    [DataRow("terminated")]
+    [DataRow("held-pipe")]
+    public async Task ScriptWorkerProcess_ReclaimsRedirectedStreamsAndReadersAsync(string outcome)
+    {
+        var fixtureRoot = Path.Combine(TestTempRoot.Current, "script-worker-streams", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixtureRoot);
+        var pidPath = Path.Combine(fixtureRoot, "sleeper.pid");
+        var readers = new List<Task<string>>();
+        var handles = new List<SafeHandle>();
+        SafeHandle? standardInput = null;
+        System.Diagnostics.Process? sleeper = null;
+        var handoffFailure = new IOException("handoff-failure-sentinel");
+        var worker = new ScriptWorkerProcess(
+            NullLogger.Instance,
+            onStarted: outcome != "handoff-failure" ? null : process =>
+            {
+                // Touch only stdin: reading the output properties changes what Process.Dispose closes.
+                standardInput = RedirectedStreamHandle.Of(process.StandardInput.BaseStream);
+                throw handoffFailure;
+            },
+            readOutputAsync: (reader, token) =>
+            {
+                handles.Add(RedirectedStreamHandle.Of(reader.BaseStream));
+                var task = reader.ReadToEndAsync(token);
+                readers.Add(task);
+                return task;
+            });
+        var code = outcome switch
+        {
+            "terminated" => "System.Threading.Thread.Sleep(60000); 42",
+            // The sleeper inherits the worker's output pipes and keeps them open after the worker exits.
+            "held-pipe" =>
+                "var type = System.Type.GetType(\"System.Diagnostics.Process, System.Diagnostics.Process\", true)!; " +
+                "var child = type.GetMethod(\"Start\", new[] { typeof(string), typeof(string) })!.Invoke(null, " +
+                "new object[] { \"pwsh\", \"-NoProfile -NonInteractive -Command Start-Sleep -Seconds 45\" })!; " +
+                $"System.IO.File.WriteAllText(@\"{pidPath}\", type.GetProperty(\"Id\")!.GetValue(child)!.ToString()); 42",
+            _ => "20 + 22",
+        };
+        var request = new ScriptWorkerRequest(code, Imports: null, TimeoutSeconds: 45);
+
+        try
+        {
+            if (outcome == "handoff-failure")
+            {
+                var thrown = await Assert.ThrowsExactlyAsync<IOException>(
+                    () => worker.StartAsync(request, CancellationToken.None));
+
+                Assert.AreSame(handoffFailure, thrown);
+                Assert.IsNotNull(standardInput);
+                Assert.IsTrue(standardInput.IsClosed, "A failed handoff must close the redirected stdin handle.");
+                return;
+            }
+
+            using var session = await worker.StartAsync(request, CancellationToken.None);
+            if (outcome == "terminated")
+            {
+                session.Terminate();
+            }
+            else
+            {
+                while (!session.WaitForExit(100))
+                {
+                }
+            }
+
+            if (outcome == "success")
+            {
+                var response = session.GetOutcome();
+                Assert.AreEqual(ScriptExecutionOutcomeKind.Success, response.Kind, response.Error);
+                Assert.AreEqual("42", response.ResultValue);
+            }
+            else if (outcome == "held-pipe")
+            {
+                sleeper = System.Diagnostics.Process.GetProcessById(int.Parse(
+                    await File.ReadAllTextAsync(pidPath), System.Globalization.CultureInfo.InvariantCulture));
+                _ = sleeper.SafeHandle;
+                Assert.IsTrue(readers.All(task => !task.IsCompleted), "The sleeper must still hold both pipes.");
+            }
+
+            session.Dispose();
+
+            Assert.HasCount(2, handles);
+            Assert.IsTrue(handles.All(handle => handle.IsClosed), "Both output handles must be closed on dispose.");
+            if (outcome != "held-pipe" || OperatingSystem.IsWindows())
+            {
+                Assert.IsTrue(readers.All(task => task.IsCompleted), "Dispose must settle both reads.");
+            }
+        }
+        finally
+        {
+            if (sleeper is not null)
+            {
+                if (!sleeper.HasExited)
+                {
+                    sleeper.Kill(entireProcessTree: true);
+                    await sleeper.WaitForExitAsync();
+                }
+                sleeper.Dispose();
+            }
+            TestFixtureFileSystem.DeleteDirectoryIfExists(fixtureRoot);
+        }
     }
 
     [TestMethod]
