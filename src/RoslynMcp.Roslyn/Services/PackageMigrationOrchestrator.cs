@@ -93,7 +93,10 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
 
         if (edits.Count == 0)
         {
-            throw new InvalidOperationException($"No project references to '{oldPackageId}' were found in the loaded workspace.");
+            throw new PublicInvalidOperationException(referencing.Count == 0
+                ? $"No project references to '{oldPackageId}' were found in the loaded workspace."
+                : $"Migrating '{oldPackageId}' to '{newPackageId}' {newVersion} would change nothing: " +
+                    "no project file or central package version needs an edit.");
         }
 
         var description = $"Migrate package '{oldPackageId}' to '{newPackageId}'";
@@ -327,6 +330,11 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                     warnings.Add(CentralPackagePolicy.ConsumerScan.SkippedLinksWarning);
                 }
 
+                if (scan.Unsearched.Count > 0)
+                {
+                    warnings.Add(scan.UnsearchedWarning);
+                }
+
                 if (scan.Consumers.Count > 0)
                 {
                     warnings.Add(
@@ -339,6 +347,11 @@ public sealed class PackageMigrationOrchestrator : IPackageMigrationOrchestrator
                     warnings.Add($"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': " + (scan.Anchors.Count == 0
                         ? "consumers were not searched: no search directory is inside the configured roots."
                         : $"consumers were searched only under {scan.SearchedDirectories}; projects elsewhere may still reference it."));
+                }
+                else if (scan.Unsearched.Count > 0)
+                {
+                    warnings.Add($"Kept central PackageVersion '{oldPackageId}' in '{oldDeclaringFile}': " +
+                        "some files or directories could not be searched.");
                 }
                 else
                 {
