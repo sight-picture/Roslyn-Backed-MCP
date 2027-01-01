@@ -62,6 +62,7 @@ public sealed class UndoService : IUndoService, IDisposable
     private readonly object _registrySync = new();
     private readonly ILogger<UndoService> _logger;
     private readonly IWorkspaceManager _workspaceManager;
+    private readonly IPreviewStore _previewStore;
     private readonly IChangeTracker? _changeTracker;
 
     /// <summary>Test seam: runs immediately before <see cref="RevertBySequenceAsync"/> enters the critical section that resolves, dependency-checks and claims the target.</summary>
@@ -85,10 +86,12 @@ public sealed class UndoService : IUndoService, IDisposable
     public UndoService(
         ILogger<UndoService> logger,
         IWorkspaceManager workspaceManager,
+        IPreviewStore previewStore,
         IChangeTracker? changeTracker = null)
     {
         _logger = logger;
         _workspaceManager = workspaceManager;
+        _previewStore = previewStore;
         _changeTracker = changeTracker;
         _workspaceManager.WorkspaceClosed += Clear;
         if (_changeTracker is not null)
@@ -663,8 +666,7 @@ public sealed class UndoService : IUndoService, IDisposable
 
     /// <summary>
     /// Reloads the workspace and, when <paramref name="restoreVersion"/> is given, lowers the workspace
-    /// version back to it (which revokes the held preview tokens). False when
-    /// either step failed or the reload lost a project (<see cref="WorkspaceProjectLoss.FindLostProject"/>): the workspace is
+    /// version back to it. False when either step failed or the reload lost a project (<see cref="WorkspaceProjectLoss.FindLostProject"/>): the workspace is
     /// not synchronized and the caller must retain the snapshot. <paramref name="filesRestored"/> only
     /// selects what the warning says about the files on disk.
     /// </summary>
@@ -728,6 +730,8 @@ public sealed class UndoService : IUndoService, IDisposable
         if (RefusesDriftedTarget(snapshot, targets))
             return false;
 
+        RevokePreviewsBeforeRestore(workspaceId);
+
         foreach (var (filePath, preImage) in targets)
         {
             try
@@ -790,6 +794,12 @@ public sealed class UndoService : IUndoService, IDisposable
             : new FileMutationSnapshot(Existed: true, !file.OriginalBytes.IsDefault
                 ? file.OriginalBytes.ToArray()
                 : SourceFileEncoding.EncodeWithPreamble(SourceFileEncoding.FromSourceText(null), file.OriginalText));
+
+    /// <summary>
+    /// A held preview may carry the content about to be undone, so revoke before the first write: a partial,
+    /// cancelled or unreloaded restore rewrites files without ever lowering the workspace version.
+    /// </summary>
+    private void RevokePreviewsBeforeRestore(string workspaceId) => _previewStore.RevokeAll(workspaceId);
 
     /// <summary>
     /// True when any target holds neither its pre-apply content (already restored) nor the content the
@@ -1235,6 +1245,8 @@ public sealed class UndoService : IUndoService, IDisposable
         if (diskRestores.Count > 0)
             snapshot.PendingDiskRestores = diskRestores;
 
+        // TryApplyChanges writes document files itself.
+        RevokePreviewsBeforeRestore(workspaceId);
         var workspaceApplied = workspace.TryApplyChanges(workspaceId, targetSolution);
         if (!workspaceApplied)
         {

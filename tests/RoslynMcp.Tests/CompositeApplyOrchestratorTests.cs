@@ -744,7 +744,7 @@ public sealed class CompositeApplyOrchestratorTests
             1,
             "unadmitted session",
             [new CompositeFileMutation(target, "replaced", CompositeFileMutationMode.Edit)]);
-        using var undoService = withUndoService ? new UndoService(NullLogger<UndoService>.Instance, workspace) : null;
+        using var undoService = withUndoService ? new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore()) : null;
         var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService: undoService);
 
         if (persistent)
@@ -847,7 +847,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var changeTracker = new ChangeTracker(workspace);
         using var undoService = new UndoService(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<UndoService>.Instance,
-            workspace,
+            workspace, new PreviewStore(),
             changeTracker);
 
         // A previous, independently revertable apply on an unrelated file.
@@ -915,7 +915,7 @@ public sealed class CompositeApplyOrchestratorTests
     {
         const string workspaceId = "ws-1";
         var workspace = new RecordingWorkspaceManager();
-        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
         undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
@@ -948,7 +948,7 @@ public sealed class CompositeApplyOrchestratorTests
     {
         const string workspaceId = "ws-1";
         var workspace = new RecordingWorkspaceManager();
-        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
         undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
@@ -973,7 +973,7 @@ public sealed class CompositeApplyOrchestratorTests
     {
         const string workspaceId = "ws-1";
         var workspace = new RecordingWorkspaceManager();
-        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
         var written = Path.Combine(_tempDir, "written.cs");
         var unreached = Path.Combine(_tempDir, "unreached.cs");
         var blocker = Path.Combine(_tempDir, "blocker");
@@ -1001,7 +1001,7 @@ public sealed class CompositeApplyOrchestratorTests
     {
         const string workspaceId = "ws-1";
         var workspace = new RecordingWorkspaceManager();
-        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
         var priorPath = Path.Combine(_tempDir, "prior.cs");
         await File.WriteAllTextAsync(priorPath, "prior-applied");
         undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
@@ -1043,7 +1043,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var changeTracker = new ChangeTracker(workspace);
         using var undoService = new UndoService(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<UndoService>.Instance,
-            workspace,
+            workspace, new PreviewStore(),
             changeTracker);
         var upperPath = Path.Combine(_tempDir, "Feature.cs");
         var lowerPath = Path.Combine(_tempDir, "feature.cs");
@@ -1113,7 +1113,7 @@ public sealed class CompositeApplyOrchestratorTests
         using var changeTracker = new ChangeTracker(workspace);
         using var undoService = new UndoService(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<UndoService>.Instance,
-            workspace,
+            workspace, new PreviewStore(),
             changeTracker);
         var upperPath = Path.Combine(_tempDir, "Feature.cs");
         var lowerPath = Path.Combine(_tempDir, "feature.cs");
