@@ -77,6 +77,26 @@ public sealed class CentralPackageMutationPolicyTests : TestBase
         StringAssert.Contains(Warnings(preview), "Outside.csproj");
     }
 
+    // Breaks when a project file the search cannot read lets a central version be dropped without a warning.
+    [TestMethod]
+    public async Task Central_Version_Changes_Report_A_Consumer_Search_That_Could_Not_Read_A_Project()
+    {
+        await using var fixture = await CpmTree.CreateAsync(
+            ("Directory.Packages.props", Props(CpmOn + Versions(("Old.Package", "1.0.0")))),
+            ("App/App.csproj", Project(references: "Old.Package")),
+            ("Outside/Outside.csproj", Project(references: "Old.Package")));
+        using var denial = ReadDenial.Apply(fixture.FullPath("Outside/Outside.csproj"));
+
+        var removal = await RemoveAsync(fixture, "Old.Package");
+        StringAssert.Contains(Warnings(removal), "Outside.csproj");
+
+        var migration = await MigrateAsync(fixture);
+        StringAssert.Contains(Warnings(migration), "could not be searched");
+        await ApplyCompositeAsync(migration);
+        Assert.IsTrue(fixture.Elements("Directory.Packages.props", "PackageVersion")
+            .Any(element => (string?)element.Attribute("Include") == "Old.Package"));
+    }
+
     // Breaks when one of two conditional declarations is removed silently.
     [TestMethod]
     public async Task RemoveCentralVersion_Conditional_Pair_Returns_Guidance_And_No_Token()
