@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -177,8 +179,8 @@ public sealed class ScriptingServiceTests
         Directory.CreateDirectory(fixtureRoot);
         var pidPath = Path.Combine(fixtureRoot, "sleeper.pid");
         var readers = new List<Task<string>>();
-        var streams = new List<Stream>();
-        Stream? standardInput = null;
+        var handles = new List<SafeHandle>();
+        SafeHandle? standardInput = null;
         System.Diagnostics.Process? sleeper = null;
         var handoffFailure = new IOException("handoff-failure-sentinel");
         var worker = new ScriptWorkerProcess(
@@ -186,12 +188,12 @@ public sealed class ScriptingServiceTests
             onStarted: outcome != "handoff-failure" ? null : process =>
             {
                 // Touch only stdin: reading the output properties changes what Process.Dispose closes.
-                standardInput = process.StandardInput.BaseStream;
+                standardInput = RedirectedStreamHandle.Of(process.StandardInput.BaseStream);
                 throw handoffFailure;
             },
             readOutputAsync: (reader, token) =>
             {
-                streams.Add(reader.BaseStream);
+                handles.Add(RedirectedStreamHandle.Of(reader.BaseStream));
                 var task = reader.ReadToEndAsync(token);
                 readers.Add(task);
                 return task;
@@ -218,7 +220,7 @@ public sealed class ScriptingServiceTests
 
                 Assert.AreSame(handoffFailure, thrown);
                 Assert.IsNotNull(standardInput);
-                Assert.IsFalse(standardInput.CanWrite, "A failed handoff must close the redirected stdin handle.");
+                Assert.IsTrue(standardInput.IsClosed, "A failed handoff must close the redirected stdin handle.");
                 return;
             }
 
@@ -250,8 +252,8 @@ public sealed class ScriptingServiceTests
 
             session.Dispose();
 
-            Assert.HasCount(2, streams);
-            Assert.IsTrue(streams.All(stream => !stream.CanRead), "Both output handles must be closed on dispose.");
+            Assert.HasCount(2, handles);
+            Assert.IsTrue(handles.All(handle => handle.IsClosed), "Both output handles must be closed on dispose.");
             if (outcome != "held-pipe" || OperatingSystem.IsWindows())
             {
                 Assert.IsTrue(readers.All(task => task.IsCompleted), "Dispose must settle both reads.");

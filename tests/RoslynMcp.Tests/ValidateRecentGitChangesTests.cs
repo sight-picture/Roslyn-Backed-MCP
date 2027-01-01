@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
@@ -656,7 +657,7 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
         using var cancellation = new CancellationTokenSource();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var readers = new List<Task<string>>();
-        var streams = new List<Stream>();
+        var handles = new List<SafeHandle>();
         var readyCount = 0;
         Process? observedProcess = null;
         var reported = new List<Exception>();
@@ -693,10 +694,10 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
             },
             readOutputAsync: (reader, token) =>
             {
-                streams.Add(reader.BaseStream);
+                handles.Add(RedirectedStreamHandle.Of(reader.BaseStream));
                 if (outcome == "partial-start")
                 {
-                    if (streams.Count == 2)
+                    if (handles.Count == 2)
                         throw primaryFailure;
                     // No ready-line handshake: the kill may land before the child writes anything.
                     var only = reader.ReadToEndAsync(token);
@@ -753,8 +754,8 @@ public sealed class ValidateRecentGitChangesTests : IsolatedWorkspaceTestBase
                 Assert.HasCount(2, readers);
             }
             Assert.IsTrue(readers.All(task => task.IsCompletedSuccessfully), "Every started pipe read must reach EOF before returning.");
-            Assert.HasCount(2, streams);
-            Assert.IsTrue(streams.All(stream => !stream.CanRead), "Both redirected stream handles must be closed on return.");
+            Assert.HasCount(2, handles);
+            Assert.IsTrue(handles.All(handle => handle.IsClosed), "Both redirected stream handles must be closed on return.");
         }
         finally
         {

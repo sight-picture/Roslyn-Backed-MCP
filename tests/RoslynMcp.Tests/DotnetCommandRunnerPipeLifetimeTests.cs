@@ -1,8 +1,10 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Helpers;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -119,11 +121,15 @@ public class DotnetCommandRunnerPipeLifetimeTests
     {
         var repoRoot = TestFixtureFileSystem.FindRepositoryRoot();
         using var cancellation = new CancellationTokenSource();
-        Stream[]? streams = null;
+        SafeHandle[]? handles = null;
         var runner = new DotnetCommandRunner(12_000, process =>
         {
-            streams ??= [process.StandardOutput.BaseStream, process.StandardError.BaseStream];
-            // Cancelling from inside the kill seam fixes the order: streams captured, then cancellation.
+            handles ??=
+            [
+                RedirectedStreamHandle.Of(process.StandardOutput.BaseStream),
+                RedirectedStreamHandle.Of(process.StandardError.BaseStream),
+            ];
+            // Cancelling from inside the kill seam fixes the order: handles captured, then cancellation.
             if (outcome == "cancellation" && !cancellation.IsCancellationRequested)
                 cancellation.Cancel();
             process.Kill(entireProcessTree: true);
@@ -142,8 +148,8 @@ public class DotnetCommandRunnerPipeLifetimeTests
         else
             Assert.AreEqual("stream-probe", (await run).EarlyKillReason);
 
-        Assert.IsNotNull(streams);
-        Assert.IsTrue(streams.All(stream => !stream.CanRead), "Both output handles must be closed when the run ends.");
+        Assert.IsNotNull(handles);
+        Assert.IsTrue(handles.All(handle => handle.IsClosed), "Both output handles must be closed when the run ends.");
     }
 
     [TestMethod]
