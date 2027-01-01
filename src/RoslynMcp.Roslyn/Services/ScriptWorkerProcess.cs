@@ -22,11 +22,17 @@ internal interface IScriptWorkerSession : IDisposable
     void Terminate();
 }
 
-internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
+internal sealed class ScriptWorkerProcess(
+    ILogger logger,
+    Action<Process>? onStarted = null,
+    Func<StreamReader, CancellationToken, Task<string>>? readOutputAsync = null) : IScriptWorkerProcess
 {
     internal const int MaxIpcCharacters = 1024 * 1024;
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(30);
     private const int TerminationTimeoutMilliseconds = 5_000;
+
+    private readonly Func<StreamReader, CancellationToken, Task<string>> _readOutputAsync =
+        readOutputAsync ?? ReadBoundedAsync;
 
     public async Task<IScriptWorkerSession> StartAsync(
         ScriptWorkerRequest request,
@@ -53,6 +59,7 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
 
             try
             {
+                onStarted?.Invoke(process);
                 await WriteRequestAsync(process.StandardInput, serializedRequest)
                     .WaitAsync(StartupTimeout, cancellationToken)
                     .ConfigureAwait(false);
@@ -63,11 +70,11 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
                     $"The script worker IPC handoff did not complete within {StartupTimeout.TotalSeconds:F0} seconds.",
                     ex);
             }
-            var stdout = ReadBoundedAsync(process.StandardOutput);
-            var stderr = ReadBoundedAsync(process.StandardError);
-
             logger.LogDebug("evaluate_csharp: started isolated worker process {WorkerProcessId}.", process.Id);
-            return new Session(process, stdout, stderr, logger);
+            var readCancellation = new CancellationTokenSource();
+            var stdout = _readOutputAsync(process.StandardOutput, readCancellation.Token);
+            var stderr = _readOutputAsync(process.StandardError, readCancellation.Token);
+            return new Session(process, stdout, stderr, readCancellation, logger);
         }
         catch (Exception startFailure)
         {
@@ -104,6 +111,20 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
         catch (Exception ex)
         {
             failure = ex;
+        }
+
+        try
+        {
+            // The base stream: closing the writer would flush into a broken pipe.
+            process.StandardInput.BaseStream.Dispose();
+        }
+        catch (InvalidOperationException)
+        {
+            // Process.Start failed before stdin was redirected.
+        }
+        catch (Exception ex)
+        {
+            failure = failure is null ? ex : new AggregateException(failure, ex);
         }
 
         try
@@ -172,13 +193,13 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
         return string.IsNullOrWhiteSpace(configuredHost) ? "dotnet" : configuredHost;
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader)
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
     {
         var buffer = new char[4096];
         var value = new StringBuilder();
         while (true)
         {
-            var count = await reader.ReadAsync(buffer).ConfigureAwait(false);
+            var count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
             if (count == 0)
             {
                 return value.ToString();
@@ -203,6 +224,7 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
         Process process,
         Task<string> stdout,
         Task<string> stderr,
+        CancellationTokenSource readCancellation,
         ILogger logger) : IScriptWorkerSession
     {
         private int _disposed;
@@ -255,7 +277,29 @@ internal sealed class ScriptWorkerProcess(ILogger logger) : IScriptWorkerProcess
             {
                 return;
             }
-            process.Dispose();
+
+            // Terminate returns early once the worker has exited, so reads can still be pending
+            // when a descendant holds the pipes open.
+            try
+            {
+                readCancellation.Cancel();
+                Task reads = Task.WhenAll(stdout, stderr);
+                // WaitAny does not throw for a faulted or cancelled read; Exception observes the fault.
+                var settled = Task.WaitAny([reads], TerminationTimeoutMilliseconds) == 0;
+                _ = reads.Exception;
+                if (!settled)
+                {
+                    throw new TimeoutException("The isolated script worker output reads did not stop within the cleanup bound.");
+                }
+            }
+            finally
+            {
+                // Process.Dispose leaves an accessed redirected stream open; the accessor owns it.
+                process.StandardOutput.Dispose();
+                process.StandardError.Dispose();
+                process.Dispose();
+                readCancellation.Dispose();
+            }
         }
 
         private void ThrowIfReaderFailed()

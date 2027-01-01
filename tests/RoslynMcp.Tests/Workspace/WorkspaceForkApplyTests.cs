@@ -386,7 +386,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => service.RestoreForkAsync(
                 fork.GetPath("SampleLib", "SampleLib.csproj"), Path.Combine(fork.RootPath, "source"), fork.RootPath,
-                CancellationToken.None));
+                new Dictionary<string, string?>(), TimeSpan.Zero, CancellationToken.None));
 
         StringAssert.Contains(exception.Message, "exit code 1");
         using var envelope = JsonDocument.Parse(ToolExecutionTestHarness.ClassifyAndFormat(exception, "workspace_fork_apply"));
@@ -419,7 +419,7 @@ public sealed class WorkspaceForkApplyTests : IsolatedWorkspaceTestBase
         var actual = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
             service.RestoreForkAsync(
                 fork.GetPath("SampleLib", "SampleLib.csproj"), Path.Combine(fork.RootPath, "source"), fork.RootPath,
-                CancellationToken.None));
+                new Dictionary<string, string?>(), TimeSpan.Zero, CancellationToken.None));
 
         Assert.AreSame(expected, actual,
             "Only the service-owned timeout token may be reclassified as TimeoutException.");

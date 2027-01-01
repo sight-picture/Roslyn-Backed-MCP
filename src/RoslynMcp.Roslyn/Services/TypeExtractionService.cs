@@ -143,6 +143,10 @@ public sealed class TypeExtractionService : ITypeExtractionService
 
         var identifierCore = newTypeName[0] == '@' ? newTypeName[1..] : newTypeName;
         var fieldName = "_" + char.ToLowerInvariant(identifierCore[0]) + identifierCore[1..];
+        // Analyzed on the original solution; refused only before a token is issued, so inputs that
+        // already fail keep their refusal. A hit also keeps method-group nameof refused by the compile gate.
+        var lateBoundUses = await TypeExtractionLateBoundAnalysis.CollectAsync(
+            solution, sourceDocument, typeDecl, semanticModel, typeSymbol, analysisNodes, ct).ConfigureAwait(false);
         var (rewrittenTypeDecl, referencedExtractedNames) = TypeExtractionSameFileConsumerRewriter.Rewrite(
             typeDecl,
             semanticModel,
@@ -150,6 +154,7 @@ public sealed class TypeExtractionService : ITypeExtractionService
             newTypeName,
             fieldName,
             sourceTypeName,
+            rewriteMethodGroupNameof: lateBoundUses.Count == 0,
             ct);
         var (_, rewrittenMembersToKeep, _) = PartitionMembers(rewrittenTypeDecl, memberNames, sourceTypeName);
 
@@ -243,6 +248,9 @@ public sealed class TypeExtractionService : ITypeExtractionService
         {
             return uncovered;
         }
+
+        if (lateBoundUses.Count > 0)
+            throw new ExtractionPreservationUnverifiedException(lateBoundUses);
 
         var token = _previewStore.Store(
             workspaceId,
