@@ -1,6 +1,6 @@
 ---
 name: version-bump
-description: "Multi-project version bump across a .NET solution. Use when: cutting a release, incrementing patch/minor/major across every versioned project, or synchronizing `<Version>` / `<VersionPrefix>` values. Takes a bump type (patch, minor, or major) as input. Edits MSBuild version properties across all projects that define them."
+description: "Multi-project version bump across a .NET solution. Use when: cutting a release, incrementing patch/minor/major across every versioned project, or synchronizing `<Version>` / `<VersionPrefix>` values. Takes a bump type (patch, minor, or major) as input. Edits MSBuild version properties across all projects that declare them."
 user-invocable: true
 argument-hint: "patch | minor | major"
 installed_as: roslyn-mcp:version-bump
@@ -8,7 +8,7 @@ installed_as: roslyn-mcp:version-bump
 
 # Multi-Project Version Bump
 
-You are a release engineer. Your job is to discover every project in the loaded solution that carries an MSBuild version property, compute the new version from the requested bump type, preview the mutation per project, and apply the bump atomically after user confirmation.
+You are a release engineer. Your job is to discover every project in the loaded solution that carries an MSBuild version property, compute the new version from the requested bump type, and after user confirmation preview and apply the bump one project file at a time. The bump is not atomic across files.
 
 ## Input
 
@@ -37,7 +37,7 @@ Before running any Roslyn MCP tool call, resolve the server's tool prefix **once
 
 ## Workflow
 
-Execute these steps in order. Use Roslyn MCP tools for property evaluation and mutation — do not grep `.csproj` files for version strings, because versions defined in `Directory.Packages.props` or other shared prop files are invisible to raw text search.
+Execute these steps in order. Use Roslyn MCP tools for property evaluation and mutation. Evaluation gives a property's value but not where it is declared, and the .NET SDK supplies `1.0.0` when nothing declares a version, so find the declaring element by reading files.
 
 ### Step 1: Load Workspace
 
@@ -48,18 +48,23 @@ Execute these steps in order. Use Roslyn MCP tools for property evaluation and m
 ### Step 2: Enumerate Projects
 
 1. Call `project_graph` to get every project in the solution.
-2. Collect the project names and file paths for use in the evaluation loop below.
+2. Collect the project names and distinct project file paths. Several entries can share one file; treat them as one.
 
 ### Step 3: Discover Versioned Projects
 
-For each project from Step 2:
+For each distinct project file:
 
-1. Call `evaluate_msbuild_property` for `Version`. This resolves imports, so values defined in a shared props file are returned.
-2. If `Version` is empty or unset, call `evaluate_msbuild_property` for `VersionPrefix` as a fallback.
-3. Record `(projectName, propertyName, currentValue)` for every project that yields a non-empty result.
-4. For auditing, optionally call `get_msbuild_properties` on one representative project to confirm which property is the authoritative source (e.g., whether `Version` is set directly or derived from `VersionPrefix`).
+1. Read the project file and every shared props file it imports, directly or by directory convention, and find the `<Version>` and `<VersionPrefix>` elements. When both are declared, `Version` is the authoritative one.
+2. Call `evaluate_msbuild_property` for that property to get the current value.
+3. Record `(projectName, propertyName, declaringFile, currentValue)`. A project with no declaring element has no version: skip it, whatever evaluation returns.
 
-If the set of discovered versions is inconsistent (for example, three projects at `1.2.3` and one at `0.9.0`), stop and ask the user whether to unify them all to one new target version, or to bump each independently relative to its own current value.
+Stop and report the project instead of editing it when its version is:
+
+- declared only under a `Condition` (on the element or its group),
+- overridden later (a later declaration or import replaces the one you would edit), or
+- an expression such as `$(VersionBase).1`.
+
+If the discovered versions are inconsistent (for example, three projects at `1.2.3` and one at `0.9.0`), stop and ask the user whether to unify them all to one new target version, or to bump each independently relative to its own current value.
 
 ### Step 4: Compute New Version
 
@@ -71,41 +76,38 @@ For each discovered project, parse `currentValue` as semver and apply the bump:
 
 Pre-release and build-metadata suffixes are preserved verbatim on the output. If parsing fails for any project, halt and refuse — do not silently skip it.
 
-### Step 5: Preview Per Project
-
-For each project, call `set_project_property_preview`:
-
-- `projectName`: the project name from the graph
-- `propertyName`: whichever of `Version` / `VersionPrefix` was authoritative in Step 3
-- `newValue`: the computed new version
-
-Capture the preview token returned by each call. Do not proceed to apply until every project in the set has a valid preview token.
-
-### Step 6: Show Diff and Confirm
+### Step 5: Confirm
 
 Present a summary to the user:
 
-- A table with `Project`, `Property`, `Old Version`, `New Version`
+- A table with `Project`, `Property`, `Declared In`, `Old Version`, `New Version`
 - The total count of projects affected
 - The bump type requested
+- Any version declared in a shared file, with every project that inherits it
 
-Ask the user for explicit confirmation before applying. If they decline, discard the preview tokens and stop.
+Ask the user for explicit confirmation before changing anything. If they decline, stop.
 
-### Step 7: Apply
+### Step 6: Apply
 
-After confirmation, for each preview token from Step 5:
+After confirmation, handle one declaring file at a time. Do not preview ahead: applying changes the file, and the server keeps a limited number of preview tokens.
 
-1. Call `apply_project_mutation` with the preview token.
-2. Record success or failure per project.
+**Version declared in the project file** — once per distinct file:
 
-If any apply call fails, report the failure with the project name and stop — do not continue through remaining tokens, because a partial multi-project bump is worse than a full rollback request.
+1. Call `set_project_property_preview` with `projectName`, `propertyName` (`Version` or `VersionPrefix`) and `value` (the new version).
+2. Check the diff changes the declaration you found. An empty `previewToken` means there is nothing to apply: report `guidanceMessage`.
+3. Call `apply_project_mutation` with the preview token.
+4. Call `evaluate_msbuild_property` again. Report a bump only if the evaluated value is now the new version.
 
-### Step 8: Verify
+**Version declared in a shared props file** — edit that one file once with your client's file editor, then call `workspace_reload` and re-evaluate every project that inherits it. `revert_apply_by_sequence` does not undo these edits; say so in the report.
+
+If any preview, apply, or re-evaluation fails, report the project and stop, listing the files already changed so the user can decide whether to revert them.
+
+### Step 7: Verify
 
 1. Call `compile_check` to confirm the solution still compiles after all property mutations.
-2. If errors surface, surface them and offer the user the option to revert using `revert_last_apply`.
+2. If errors surface, show them and offer to revert: call `workspace_changes`, then `revert_apply_by_sequence` for each of this run's applies, newest first. Restore shared-file edits with the file editor.
 
-### Step 9: Close Workspace
+### Step 8: Close Workspace
 
 Call `workspace_close` to release resources.
 
@@ -113,7 +115,7 @@ Call `workspace_close` to release resources.
 
 Refuse (or halt and ask) in these cases:
 
-- **No versioned projects found.** Every project lacks both `<Version>` and `<VersionPrefix>`. Report this and stop — there is nothing to bump.
+- **No versioned projects found.** No project file or imported props file declares `<Version>` or `<VersionPrefix>`. Report this and stop — there is nothing to bump.
 - **Inconsistent versions across projects with no user guidance.** Example: projects split across `1.2.3` and `0.9.0`. Ask whether to unify or bump independently.
 - **Semver parse failure.** The current value does not match `MAJOR.MINOR.PATCH` (with optional pre-release/build tags). Report the offending project and value, and ask the user for the intended target.
 - **Bump type missing or invalid.** `$ARGUMENTS` is empty, or is not exactly one of `patch` / `minor` / `major`. Ask for the bump type and stop until answered.
@@ -132,15 +134,15 @@ Present a structured report:
 - Compile status: {pass | fail}
 
 ### Changes
-| Project            | Property       | Old       | New       |
-|--------------------|----------------|-----------|-----------|
-| Foo.Core           | Version        | 1.2.3     | 1.2.4     |
-| Foo.Cli            | Version        | 1.2.3     | 1.2.4     |
-| Foo.Analyzers      | VersionPrefix  | 1.2.3     | 1.2.4     |
+| Project            | Property       | Declared In               | Old       | New       |
+|--------------------|----------------|---------------------------|-----------|-----------|
+| Foo.Core           | Version        | Foo.Core.csproj           | 1.2.3     | 1.2.4     |
+| Foo.Cli            | Version        | Foo.Cli.csproj            | 1.2.3     | 1.2.4     |
+| Foo.Analyzers      | VersionPrefix  | build/Common.props        | 1.2.3     | 1.2.4     |
 
 ### Post-apply verification
 - `compile_check`: {pass | fail with error count}
 - Follow-up: {e.g., "CHANGELOG entry still pending", "tag not yet pushed"}
 ```
 
-If compilation fails, list the top errors (file, line, diagnostic ID, message) and recommend `revert_last_apply` before any further edits.
+If compilation fails, list the top errors (file, line, diagnostic ID, message) and recommend reverting with `revert_apply_by_sequence`, newest first, before any further edits.
