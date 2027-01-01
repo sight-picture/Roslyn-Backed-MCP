@@ -134,6 +134,9 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
             // Commands run non-interactively. Closing a dedicated stdin pipe prevents the child
             // process tree from inheriting the stdio host's long-lived MCP protocol input stream.
             process.StandardInput.Close();
+            // Process.Dispose leaves an accessed redirected stream open; the accessor owns it.
+            using var standardOutput = process.StandardOutput;
+            using var standardError = process.StandardError;
 
             using var cancellationRegistration = ct.Register(static state =>
             {
@@ -148,15 +151,15 @@ public sealed class DotnetCommandRunner : IDotnetCommandRunner
                 : null;
 
             // The pumps read the pipe handles directly, so they must have stopped before the
-            // process (and with it the handles) is disposed on any path out of this method.
+            // readers and process are disposed on any path out of this method.
             using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var exitTask = process.WaitForExitAsync(ct);
             Func<bool> hasExited = () => exitTask.IsCompletedSuccessfully;
             var filters = new TestFilterRedaction(arguments);
             var publicStdOut = filters.HasFilters ? filters.CreateCollector(_outputLimit) : null;
             var publicStdErr = filters.HasFilters ? filters.CreateCollector(_outputLimit) : null;
-            var stdOutTask = PumpAsync(process.StandardOutput, earlyKill, publicStdOut, hasExited, pumpCts.Token);
-            var stdErrTask = PumpAsync(process.StandardError, earlyKill, publicStdErr, hasExited, pumpCts.Token);
+            var stdOutTask = PumpAsync(standardOutput, earlyKill, publicStdOut, hasExited, pumpCts.Token);
+            var stdErrTask = PumpAsync(standardError, earlyKill, publicStdErr, hasExited, pumpCts.Token);
 
             string stdOut;
             string stdErr;
