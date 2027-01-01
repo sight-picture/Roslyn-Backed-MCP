@@ -13,8 +13,8 @@ using RoslynMcp.Tests.Helpers;
 // copy under TestTempRoot.Current; the FileWatcherService root/identity watchers are filtered to that exact
 // directory/solution name, and WorkspaceClosed handlers ignore every id but the test's own. Tests 3-4 use a
 // private WorkspaceManager with a fake watcher and gate. Negative-timing assertions (not retired while a read
-// is held; Dispose blocked on the gate) cannot flip under load, and positive waits carry 10 s budgets. Verified
-// with 3x runs alone, 3x alongside its wave-16 siblings, and 3x in a concurrent fixture-copy mix, green every time.
+// is held; Dispose blocked on the gate) cannot flip under load. Positive waits carry 10 s or 30 s budgets that
+// do not include the solution load.
 [TestClass]
 public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBase
 {
@@ -210,7 +210,7 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
     {
         var solutionPath = CreateSampleSolutionCopy();
         var root = Path.GetDirectoryName(solutionPath)!;
-        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var guard = new CancellationTokenSource(TestHangBackstop.Delay);
         using var release = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var watcher = new SignalingFileWatcher
@@ -234,6 +234,7 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
         {
             var manager = provider.GetRequiredService<IWorkspaceManager>();
             var status = await manager.LoadAsync(solutionPath, EvictPolicy.Strict, guard.Token);
+            guard.CancelAfter(TimeSpan.FromSeconds(30)); // Bounds the behavior under test, not the load.
             File.Delete(solutionPath);
             watcher.RaiseRootMissing(status.WorkspaceId);
             await entered.Task.WaitAsync(guard.Token);
@@ -264,7 +265,7 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
     {
         var solutionPath = CreateSampleSolutionCopy();
         var root = Path.GetDirectoryName(solutionPath)!;
-        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var guard = new CancellationTokenSource(TestHangBackstop.Delay);
         var clock = new RetirementClock();
         var watcher = new SignalingFileWatcher();
         var logger = new RetirementLogger();
@@ -284,6 +285,7 @@ public sealed class MissingWorkspaceRootRetirementTests : SharedWorkspaceTestBas
         {
             var manager = (WorkspaceManager)provider.GetRequiredService<IWorkspaceManager>();
             var status = await manager.LoadAsync(solutionPath, EvictPolicy.Strict, guard.Token);
+            guard.CancelAfter(TimeSpan.FromSeconds(30)); // Bounds the behavior under test, not the load.
             _ = provider.GetRequiredService<PausedProviderDisposal>();
             if (resolveGate)
                 _ = provider.GetRequiredService<IWorkspaceExecutionGate>();

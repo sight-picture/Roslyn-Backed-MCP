@@ -103,9 +103,10 @@ public sealed class WorkspaceLoadRestoreFailureWireTests : SharedWorkspaceTestBa
         var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
         try
         {
-            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var guard = new CancellationTokenSource(TestHangBackstop.Delay);
             await using var manager = CreateIsolatedManager();
             var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            guard.CancelAfter(TimeSpan.FromSeconds(30)); // Bounds the behavior under test, not the load.
             var runner = new HoldingRunner(signalBuildStarted: false);
             await using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);

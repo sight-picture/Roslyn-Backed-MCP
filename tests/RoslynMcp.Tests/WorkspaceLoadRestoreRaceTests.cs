@@ -441,9 +441,10 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
         try
         {
-            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var guard = new CancellationTokenSource(TestHangBackstop.Delay);
             await using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
             var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            guard.CancelAfter(TimeSpan.FromSeconds(30)); // Bounds the behavior under test, not the load.
             var runner = new GateProbeCommandRunner(holdRestore: true);
             await using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);
@@ -552,9 +553,10 @@ public sealed class WorkspaceLoadRestoreRaceTests : SharedWorkspaceTestBase
         var copiedRoot = Path.GetDirectoryName(copiedSolutionPath)!;
         try
         {
-            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var guard = new CancellationTokenSource(TestHangBackstop.Delay);
             await using var manager = CreateIsolatedManager(restoreRaceWaitMs: 0);
             var status = await manager.LoadAsync(copiedSolutionPath, guard.Token);
+            guard.CancelAfter(TimeSpan.FromSeconds(30)); // Bounds the behavior under test, not the load.
             var runner = new GateProbeCommandRunner(signalBuildStarted: false);
             await using var executor = new GatedCommandExecutor(
                 manager, runner, NullLogger<GatedCommandExecutor>.Instance);
