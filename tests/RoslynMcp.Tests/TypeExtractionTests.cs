@@ -2736,15 +2736,15 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
 
     /// <summary>
     /// extract-type-nested-namespace-identity, static shape: nothing retained references the new type, so
-    /// the old emitter SUCCEEDED with the type in the wrong namespace. Conditional-compilation rows pin that
-    /// the namespace comes from the active syntax only and never copies siblings or directive trivia.
+    /// the old emitter SUCCEEDED with the type in the wrong namespace. The guarded-sibling row pins that a
+    /// conditional which does not surround the type brings neither the sibling nor its directives along.
+    /// Switched namespace layouts are in <see cref="ExtractionNamespaceIdentityTests"/>.
     /// </summary>
     [TestMethod]
     [DataRow("namespace SampleLib\n{\n    namespace Inner\n    {\n", "    }\n}\n", "SampleLib.Inner")]
     [DataRow("namespace A.B\n{\n    namespace C\n    {\n", "    }\n}\n", "A.B.C")]
     [DataRow("namespace SampleLib\n{\n    namespace @event\n    {\n", "    }\n}\n", "SampleLib.@event")]
     [DataRow("namespace SampleLib;\n", "", "SampleLib")]
-    [DataRow("namespace SampleLib\n{\n#if NEVER_DEFINED_SYMBOL\n    namespace Wrong\n    {\n#else\n    namespace Inner\n    {\n#endif\n", "    }\n}\n", "SampleLib.Inner")]
     [DataRow("namespace SampleLib\n{\n    namespace Inner\n    {\n#if !NEVER_DEFINED_SYMBOL\n        public class ActiveSibling { }\n#endif\n", "    }\n}\n", "SampleLib.Inner")]
     public async Task ExtractType_NestedNamespace_UnreferencedStaticMove_EmitsFullNamespace(
         string opening, string closing, string expectedNamespace)
@@ -2768,7 +2768,6 @@ public sealed class TypeExtractionTests : TypeExtractionTestBase
         var addedText = (await added.GetTextAsync(CancellationToken.None)).ToString();
         Assert.IsFalse(addedText.Contains("#if", StringComparison.Ordinal), addedText);
         Assert.IsFalse(addedText.Contains("Sibling", StringComparison.Ordinal), addedText);
-        Assert.IsFalse(addedText.Contains("Wrong", StringComparison.Ordinal), addedText);
     }
 
     [TestMethod]
