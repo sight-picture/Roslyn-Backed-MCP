@@ -1109,5 +1109,27 @@ public sealed class ChangeSignaturePreviewTests : ChangeSignatureTestBase
         StringAssert.Contains(applied, "Build(\"c\", 2, Directory.CreateDirectory, \"d\")", applied);
         var validation = await Call("compile_check", new() { ["workspaceId"] = id });
         Assert.AreEqual(0, validation["errorCount"]!.GetValue<int>(), validation.ToJsonString());
+
+        // With both inputs, defaultValue is the declaration default and callsiteExpression wins at the callers.
+        var both = await Call("change_signature_preview", new()
+        {
+            ["workspaceId"] = id,
+            ["filePath"] = path,
+            ["line"] = 4,
+            ["column"] = 26,
+            ["op"] = "add",
+            ["name"] = "limit",
+            ["parameterType"] = "int",
+            ["defaultValue"] = "0",
+            ["callsiteExpression"] = "int.MaxValue",
+        });
+        await Call("preview_multi_file_edit_apply", new() { ["previewToken"] = both["previewToken"]!.GetValue<string>() });
+
+        applied = await File.ReadAllTextAsync(path);
+        StringAssert.Contains(applied, "string name, int limit = 0)", applied);
+        StringAssert.Contains(applied, "Build(\"a\", 1, Directory.CreateDirectory, \"b\", int.MaxValue)", applied);
+        StringAssert.Contains(applied, "Build(\"c\", 2, Directory.CreateDirectory, \"d\", int.MaxValue)", applied);
+        validation = await Call("compile_check", new() { ["workspaceId"] = id });
+        Assert.AreEqual(0, validation["errorCount"]!.GetValue<int>(), validation.ToJsonString());
     }
 }
