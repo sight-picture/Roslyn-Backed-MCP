@@ -53,8 +53,7 @@ internal static class TypeExtractionNamespace
             return (null, SymbolLimitRefusal);
 
         var source = sourceRoot.SyntaxTree.GetText(ct);
-        var configurations = Configurations(
-            source, (CSharpParseOptions)sourceRoot.SyntaxTree.Options, typeDecl.Identifier.SpanStart, symbols, ct);
+        var configurations = Configurations(sourceRoot, typeDecl, symbols, ct);
         if (Holds(emitted.ToFullString(), newTypeName, configurations, ct))
             return (pending, null);
 
@@ -126,15 +125,13 @@ internal static class TypeExtractionNamespace
         return depth == 0;
     }
 
-    /// <summary>
-    /// Every on/off setting of <paramref name="symbols"/> under which the source parses. The type is the one
-    /// whose name sits at the loaded declaration's position, since every setting reads the same text.
-    /// </summary>
+    /// <summary>Every on/off setting of <paramref name="symbols"/> under which the source parses.</summary>
     private static List<Configuration> Configurations(
-        SourceText source, CSharpParseOptions loaded, int typePosition, string[] symbols, CancellationToken ct)
+        CompilationUnitSyntax sourceRoot, TypeDeclarationSyntax typeDecl, string[] symbols, CancellationToken ct)
     {
+        var loaded = (CSharpParseOptions)sourceRoot.SyntaxTree.Options;
         var held = loaded.PreprocessorSymbolNames.Except(symbols, StringComparer.Ordinal).ToArray();
-        var text = source.ToString();
+        var text = sourceRoot.SyntaxTree.GetText(ct).ToString();
         var configurations = new List<Configuration>();
         for (var mask = 0; mask < 1 << symbols.Length; mask++)
         {
@@ -144,12 +141,27 @@ internal static class TypeExtractionNamespace
             if (Parse(text, options, ct) is not { } root)
                 continue;
 
-            var type = root.DescendantNodes().OfType<TypeDeclarationSyntax>()
-                .FirstOrDefault(candidate => candidate.Identifier.SpanStart == typePosition);
+            var type = Counterpart(root, sourceRoot, typeDecl);
             configurations.Add(new Configuration(options, type is not null, type is null ? [] : Scopes(type, root)));
         }
 
         return configurations;
+    }
+
+    /// <summary>
+    /// The declaration of the loaded type in another setting's tree of the same text. A switched header keeps
+    /// the closing brace of the shared body, and switched braces keep the name. An alternate whole declaration
+    /// keeps neither: it is the same name and arity written where the loaded setting reads disabled text.
+    /// </summary>
+    private static TypeDeclarationSyntax? Counterpart(
+        CompilationUnitSyntax root, CompilationUnitSyntax loadedRoot, TypeDeclarationSyntax typeDecl)
+    {
+        var types = root.DescendantNodes().OfType<TypeDeclarationSyntax>().ToArray();
+        return types.FirstOrDefault(type => type.CloseBraceToken.SpanStart == typeDecl.CloseBraceToken.SpanStart
+                || type.Identifier.SpanStart == typeDecl.Identifier.SpanStart)
+            ?? types.FirstOrDefault(type => type.Identifier.ValueText == typeDecl.Identifier.ValueText
+                && type.Arity == typeDecl.Arity
+                && loadedRoot.FindTrivia(type.Identifier.SpanStart).IsKind(SyntaxKind.DisabledTextTrivia));
     }
 
     private static CompilationUnitSyntax? Parse(string text, CSharpParseOptions options, CancellationToken ct)

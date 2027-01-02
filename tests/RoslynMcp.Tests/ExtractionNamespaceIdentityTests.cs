@@ -18,6 +18,8 @@ public sealed class ExtractionNamespaceIdentityTests : TypeExtractionTestBase
     private const string Members =
         "public class Src\n{\n    private object Move() => typeof(Pick);\n    public object Keep() => Move();\n}\n";
 
+    private const string StaticMove = "    private static int Move() => 1;\n";
+
     private const string FlatLayoutSiblingRefused =
         "#if !" + Symbol + "\nnamespace Lib.Flat;\n#else\nnamespace Lib\n{\n    namespace Nested\n    {\n        public class Extra { }\n#endif\n" +
         "public class Src\n{\n    private static int Move() => 1;\n}\n" +
@@ -84,6 +86,29 @@ public sealed class ExtractionNamespaceIdentityTests : TypeExtractionTestBase
         Assert.HasCount(1, loaded.GetSymbolsWithName("Worker", SymbolFilter.Type).ToList());
         var excluded = await CompileAsync(preview, defined: true);
         Assert.HasCount(0, excluded.GetSymbolsWithName("Worker", SymbolFilter.Type).ToList());
+    }
+
+    /// <summary>
+    /// The source declares the type in both configurations, but through a different header or declaration:
+    /// the emitted unguarded file already holds, so it is kept.
+    /// </summary>
+    [TestMethod]
+    [DataRow("#if " + Symbol + "\npublic class Src\n#else\ninternal class Src\n#endif\n{\n" + StaticMove + "}\n")]
+    [DataRow("#if " + Symbol + "\npublic class Src : System.IDisposable\n{\n    public void Dispose() { }\n#else\npublic class Src\n{\n#endif\n" + StaticMove + "}\n")]
+    [DataRow("#if " + Symbol + "\npublic class Src\n{\n" + StaticMove + "}\n#else\npublic class Src\n{\n" + StaticMove + "}\n#endif\n")]
+    public async Task SwitchedDeclaration_KeepsTheEmittedFile(string declaration)
+    {
+        var preview = await PreviewAsync("namespace SampleLib;\n" + declaration, "Src");
+
+        foreach (var defined in new[] { false, true })
+        {
+            var worker = (INamedTypeSymbol)(await CompileAsync(preview, defined))
+                .GetSymbolsWithName("Worker", SymbolFilter.Type).Single();
+            Assert.AreEqual("SampleLib", worker.ContainingNamespace.ToDisplayString());
+        }
+
+        var text = (await AddedDocument(preview).GetTextAsync()).ToString();
+        Assert.IsFalse(text.Contains("#if", StringComparison.Ordinal), text);
     }
 
     /// <summary>A layout the new file cannot repeat in every configuration yields no token.</summary>
