@@ -155,5 +155,5 @@ public sealed class WorkspaceForkApplyCancellationTests
         CopyDirectoryMethod.Invoke(null, [sourceDir, destinationDir, new[] { Path.GetFullPath(destinationDir) }, ct]);
 
     private static void InvokeDeleteDirectoryIfExists(string path, CancellationToken ct) =>
-        DeleteDirectoryIfExistsMethod.Invoke(null, [path, ct]);
+        DeleteDirectoryIfExistsMethod.Invoke(null, [path, ct, Array.Empty<IDisposable>()]);
 }

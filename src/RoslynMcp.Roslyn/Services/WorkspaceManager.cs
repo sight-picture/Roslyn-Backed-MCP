@@ -168,7 +168,7 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
                 (retained.Count > 0 && !FileSystemPath.Comparer.Equals(retained.PhysicalLoadedPath, physicalPath)) ||
                 _forkStorageDeletions.Any(root => ForkPathAdmission.Contains(root, physicalPath)) ||
                 !File.Exists(physicalPath))
-                throw new PublicInvalidOperationException("The fork source backing file changed or is being deleted. Reopen the source and recreate the preview before retrying.");
+                throw ForkSourceChanged();
             if (_sourceOperationCount++ == 0)
                 _sourceOperationsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _sourceOperations[session] = new(retained.Count + 1, physicalPath);
@@ -177,6 +177,12 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeCancellation.Token);
+            // Registration is invisible to peer hosts; the outermost owner's source hold is not.
+            var owners = ForkAdmissionMaterial.FindContainingOwned(physicalPath);
+            using var sourceHold = owners.Count == 0 ? null : await ForkAdmissionMaterial.AcquireSharedHoldAsync(
+                owners[0].ForkRoot, ForkAdmissionMaterial.SourceHoldFileName, linked.Token).ConfigureAwait(false);
+            // A peer may have deleted the source while this one waited.
+            if (!File.Exists(physicalPath)) throw ForkSourceChanged();
             return await operation(linked.Token).ConfigureAwait(false);
         }
         finally
@@ -191,6 +197,9 @@ public sealed class WorkspaceManager : IWorkspaceManager, ILoadedInputSource, ID
             }
         }
     }
+
+    private static PublicInvalidOperationException ForkSourceChanged() =>
+        new("The fork source backing file changed or is being deleted. Reopen the source and recreate the preview before retrying.");
 
     /// <summary>
     /// Atomically admits deletion against logical source registration, including sources

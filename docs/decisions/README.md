@@ -2,7 +2,7 @@
 
 Architecture decision records (ADRs) for breaking, compatibility, and security decisions on the public surface. Breaking changes require an ADR here plus a `CHANGELOG.md` migration note (see [release-policy.md](../release-policy.md)).
 
-Numbering runs 0001 to 0059 with 51 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
+Numbering runs 0001 to 0060 with 52 ADR files. Gaps 0014, 0017 and 0020 to 0025 are intentional: those numbers were never published.
 
 | File | Purpose | Status |
 |------|---------|--------|
@@ -27,7 +27,7 @@ Numbering runs 0001 to 0059 with 51 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0027](0027-validation-scope-and-test-run-diagnostics.md) | Explicit empty validation scope, safe pagination endpoints, actionable test-run diagnostics | Accepted 2026-10-15; shipped 5.0.0 |
 | [0028](0028-editorconfig-assignment-grammar-refusals.md) | Refuse non-single-line editorconfig assignments; `add_pragma_suppression` takes one id | Accepted 2026-10-20; shipped 5.0.0 |
 | [0029](0029-fork-source-session-lifecycle.md) | Retain fork source sessions, refuse busy close, drain fork operations before provider teardown | Accepted 2026-10-24; shipped 5.0.0 |
-| [0030](0030-retained-fork-storage-and-lifetime.md) | Authorized sibling storage, native working-directory preflight, ancestor lifetime ownership for retained forks | Accepted 2026-10-24 |
+| [0030](0030-retained-fork-storage-and-lifetime.md) | Authorized sibling storage, native working-directory preflight, ancestor lifetime ownership for retained forks | Accepted 2026-10-24; partially superseded by [0060](0060-fork-ownership-across-processes.md) |
 | [0031](0031-modelcontextprotocol-2-3-servicing.md) | ModelContextProtocol 2.2.0 to 2.3.0 servicing, stdio-only, ADR 0007 pair amendment | Accepted 2026-10-26 |
 | [0032](0032-persisted-composite-token-workspace-identity.md) | Bind persisted composite tokens to the loaded solution path (format 2) | Accepted 2026-11-06 |
 | [0033](0033-composite-preview-source-fingerprints.md) | Composite target drift detection and exclusive new-file publish (format 4) | Accepted 2026-11-07, amended 2026-11-11 |
@@ -57,3 +57,4 @@ Numbering runs 0001 to 0059 with 51 ADR files. Gaps 0014, 0017 and 0020 to 0025 
 | [0057](0057-refuse-on-drift.md) | Undo and `apply_project_mutation` refuse, writing nothing, when a file changed since it was last read or applied | Accepted 2026-12-29 |
 | [0058](0058-split-service-facade-owns-partitions.md) | `split_service_with_di_preview` keeps the source constructor and creates its partitions; DI registration rewrite and `hostRegistrationFile` removed | Accepted 2026-12-29 |
 | [0059](0059-metadata-named-type-symbol-handle.md) | Handles for metadata generic, keyword, tuple and deeply nested types and unbound generics replay; `UnboundType` payload field; arity-0 nested type wins by name | Accepted 2027-01-01 |
+| [0060](0060-fork-ownership-across-processes.md) | Hold files exclude expiry and cleanup from fork work in other server processes; released-host residual | Accepted 2027-01-01 |

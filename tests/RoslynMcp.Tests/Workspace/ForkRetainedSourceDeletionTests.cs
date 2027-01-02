@@ -173,7 +173,7 @@ public sealed class ForkRetainedSourceDeletionTests
             foreach (var pair in authority.Bytes.Where(pair => pair.Key != victim.Project))
                 CollectionAssert.AreEqual(pair.Value, File.ReadAllBytes(pair.Key), pair.Key);
 
-            WorkspaceForkApplyService.DeleteDirectoryIfExists(victim.Root, fixture.Token);
+            WorkspaceForkApplyService.DeleteDirectoryIfExists(victim.Root, fixture.Token, []);
             Assert.IsFalse(Directory.Exists(victim.Root));
             var missingRoot = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => fixture.Service.ApplyAsync(
                 loaded.WorkspaceId, authority.PreviewToken, "keep", false, null, "missing-root", force: false, fixture.Token));

@@ -316,7 +316,7 @@ internal static class AtomicFileWriter
         return exception is UnauthorizedAccessException { HResult: unchecked((int)0x80070005) };
     }
 
-    private static bool IsSharingViolation(IOException exception) =>
+    internal static bool IsSharingViolation(IOException exception) =>
         exception.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
 
     private static bool TempHandleStillNamesPath(string path, FileStream stream)
