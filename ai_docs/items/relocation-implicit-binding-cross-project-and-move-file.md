@@ -1,6 +1,6 @@
 # relocation-implicit-binding-cross-project-and-move-file — Keep bindings in cross-project moves and move_file namespace updates
 
-**row:** `relocation-implicit-binding-cross-project-and-move-file` · **pri:** `Medium` · **size:** `M` · **verified:** `24f07ddac36f7766c6d34a349a850ad8d4c1e0b8` · **deps:** `relocation-preserve-ambient-declaration-bindings`
+**row:** `relocation-implicit-binding-cross-project-and-move-file` · **pri:** `Medium` · **size:** `M` · **verified:** `24f07ddac36f7766c6d34a349a850ad8d4c1e0b8`
 
 ## Anchors
 

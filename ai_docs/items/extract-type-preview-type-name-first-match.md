@@ -1,6 +1,6 @@
 # extract-type-preview-type-name-first-match — Refuse or address an ambiguous typeName in extract_type_preview
 
-**row:** `extract-type-preview-type-name-first-match` · **pri:** `Medium` · **size:** `S` · **verified:** `24f07ddac36f7766c6d34a349a850ad8d4c1e0b8` · **deps:** `cross-project-type-name-first-match`
+**row:** `extract-type-preview-type-name-first-match` · **pri:** `Medium` · **size:** `S` · **verified:** `24f07ddac36f7766c6d34a349a850ad8d4c1e0b8`
 
 ## Anchors
 

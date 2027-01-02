@@ -15,3 +15,7 @@
 
 - Reach, priority, origin: P2, L2, pre-existing.
 - Code reading, PR 2448 plan; not reproduced.
+
+## Notes
+
+PR 2558 (merged 2027-01-02) records the written files in the change ledger. Remaining: the response still reports AppliedFiles=[] and "Failed to apply".

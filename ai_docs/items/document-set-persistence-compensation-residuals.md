@@ -18,3 +18,7 @@
 ## Evidence
 
 - Each item was observed by the PR 1963 implementer or cold reviewers; none was introduced by that PR.
+
+## Notes
+
+From PR 2558 planning: a transiently unreadable path is treated as foreign or never attempted, so the failure record can omit or include it.
