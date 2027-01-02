@@ -267,6 +267,26 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     "Drop them from memberNames or remove that dependency, then preview again.");
         }
 
+        // Last, so it decides only between the emitted file, a replacement and a refusal: every input that
+        // throws or refuses above still does so unchanged.
+        var (reconciled, layoutRefusal) = await TypeExtractionNamespace.ReconcileAsync(
+            solution, newSolution, newDoc.Id, sourceRoot, typeDecl, newFileRoot, newTypeName, ct).ConfigureAwait(false);
+        if (reconciled is null)
+        {
+            return new RefactoringPreviewDto(
+                string.Empty,
+                $"Cannot extract type '{newTypeName}'",
+                [],
+                Warnings: null,
+                GuidanceMessage: layoutRefusal);
+        }
+
+        if (reconciled != newSolution)
+        {
+            newSolution = reconciled;
+            changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
+        }
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
