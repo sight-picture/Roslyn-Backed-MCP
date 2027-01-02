@@ -562,7 +562,10 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             SyntaxAnnotation Annotation, string? ExternAlias, bool Short, bool TypeAlias, bool ExpressionName,
             SyntaxAnnotation? ImportOwner);
         private sealed record OldImport(SyntaxAnnotation Annotation, IReadOnlySet<AssemblyIdentity> Contributors, string? ExternAlias);
-        private sealed record Lookup(SyntaxAnnotation Annotation, string OriginalBinding, bool ImplicitExtension);
+        // TypeName is set where a source-document node names a type that can be requalified if the move rebinds it.
+        private sealed record Lookup(
+            SyntaxAnnotation Annotation, string OriginalBinding, bool ImplicitExtension, QualifiableType? TypeName = null);
+        private sealed record QualifiableType(string Definition, string Container);
         private sealed record ImportOperand(SyntaxAnnotation Annotation, TypeSyntax Syntax, IReadOnlyList<OperandPart> Parts);
         private sealed record OperandPart(SyntaxAnnotation Annotation, string Binding, NameSyntax Qualifier);
         private sealed record DocumentBindings(
@@ -647,6 +650,22 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                         tracksGlobalImport |= import.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword);
                     }
 
+                    if (ImplicitBindingReader.IsImplicitBindingNode(node))
+                    {
+                        if (bindings.ReadImplicit(model, node, projected: false, ct) is not { } implicitBinding)
+                            continue;
+                        if (ReferenceEquals(implicitBinding, ImplicitBinding.Unreadable))
+                        {
+                            throw new PublicInvalidOperationException(
+                                "The namespace change cannot verify a compiler-chosen call in " +
+                                $"{Path.GetFileName(document.FilePath)}:{node.GetLocation().GetLineSpan().StartLinePosition.Line + 1}. " +
+                                "Write that call explicitly, then preview again.");
+                        }
+                        captured.Lookups.Add(new Lookup(Track(node), implicitBinding.Identity,
+                            implicitBinding.Methods.Any(bindings.IsMovedExtensionMember)));
+                        continue;
+                    }
+
                     if (!IsLookup(node))
                         continue;
                     var symbol = ReadBinding(model, node, ct);
@@ -682,8 +701,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
 
                     if (bindings.BindingIdentity(symbol, projected: false) is { } identity)
                         captured.Lookups.Add(new Lookup(Track(node), identity,
-                            symbol is IMethodSymbol { ReducedFrom: { } extension } &&
-                            bindings.IsSelected(extension.ContainingType, projected: false)));
+                            symbol is IMethodSymbol { ReducedFrom: not null } or
+                            { ContainingType.IsExtension: true } && bindings.IsMovedExtensionMember(symbol),
+                            document.Id == source.Id ? bindings.QualifiableTypeName(model, node, symbol, ct) : null));
                 }
 
                 // MovedDeclarationFileWriter may synthesize a using operand from its symbol.
@@ -830,6 +850,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             solution = await RepairReferencesAsync(solution, relevant, destination.Id, shortReferences: false, ct)
                 .ConfigureAwait(false);
             solution = await RepairCarriedOperandBindingsAsync(solution, destination.Id, ct).ConfigureAwait(false);
+            // A moved extension member binds for a consumer only once its own signature resolves, so the
+            // declaration is repaired before the consumer trials as well as after them.
+            solution = (await RepairMovedDeclarationAsync(solution, destination.Id, ct).ConfigureAwait(false)).Solution;
 
             foreach (var id in relevant)
             {
@@ -907,7 +930,43 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             NamespaceContributors(target).Contains(selectedType.ContainingAssembly.Identity);
 
         private bool HasOriginalLookup(Lookup lookup, SyntaxNode node, SemanticModel model, CancellationToken ct) =>
-            ReadBinding(model, node, ct) is { } symbol && BindingIdentity(symbol, projected: true) == lookup.OriginalBinding;
+            NodeIdentity(model, node, ct) == lookup.OriginalBinding;
+
+        // The one reader of what a tracked node binds in a projected solution.
+        private string? NodeIdentity(SemanticModel model, SyntaxNode node, CancellationToken ct) =>
+            ImplicitBindingReader.IsImplicitBindingNode(node)
+                ? ReadImplicit(model, node, projected: true, ct)?.Identity
+                : ReadBinding(model, node, ct) is { } symbol ? BindingIdentity(symbol, projected: true) : null;
+
+        private ImplicitBinding? ReadImplicit(SemanticModel model, SyntaxNode node, bool projected, CancellationToken ct) =>
+            ImplicitBindingReader.Read(model, node, method => MethodIdentity(method, projected),
+                type => TypeIdentity(type, projected), ct);
+
+        private bool IsMovedExtensionMember(ISymbol symbol)
+        {
+            var member = symbol is IMethodSymbol method ? method.ReducedFrom ?? method : symbol;
+            return (member is IMethodSymbol { IsExtensionMethod: true } || member.ContainingType?.IsExtension == true) &&
+                IsWithinSelected(member.ContainingType);
+        }
+
+        // An extension block is a nested type of the static class that declares it.
+        private bool IsWithinSelected(INamedTypeSymbol? type) =>
+            type is not null && (IsSelected(type, projected: false) || IsWithinSelected(type.ContainingType));
+
+        private QualifiableType? QualifiableTypeName(SemanticModel model, SyntaxNode node, ISymbol symbol, CancellationToken ct)
+        {
+            if (TypeDenotedBy(node, symbol) is not INamedTypeSymbol { TypeKind: not TypeKind.Error } type ||
+                IsWithinSelected(type) || node is IdentifierNameSyntax name && (name.IsVar || model.GetAliasInfo(name, ct) is not null))
+            {
+                return null;
+            }
+
+            var container = type.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                ?? (type.ContainingNamespace.IsGlobalNamespace
+                    ? "global"
+                    : type.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+            return new QualifiableType(TypeIdentity(type.OriginalDefinition, projected: false), container);
+        }
 
         private async Task<bool> ImportAffectsLinkedViewAsync(
             Solution solution, Document document, DocumentId destination, CancellationToken ct)
@@ -1025,8 +1084,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 {
                     var missing = sites.Where(pair => pair.Value.ExternAlias is { } alias && !IsExternAliasInScope(pair.Key, alias))
                         .Select(pair => pair.Value.ExternAlias!).ToArray();
-                    var qualified = root.ReplaceNodes(sites.Keys, (original, rewritten) =>
-                        Qualify(rewritten, sites[original]));
+                    var qualified = root.ReplaceNodes(sites.Keys, (original, rewritten) => Qualify(rewritten,
+                        CreateQualifiedDestination(sites[original].ExternAlias), sites[original].ExpressionName));
                     rewrites.Add((id, DeclareExternAliases(qualified, missing)));
                 }
             }
@@ -1145,17 +1204,17 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         }
 
 
-        private SyntaxNode Qualify(SyntaxNode node, Reference reference)
+        private static SyntaxNode Qualify(SyntaxNode node, NameSyntax prefix, bool expressionName)
         {
-            var prefix = CreateQualifiedDestination(reference.ExternAlias);
             SyntaxNode replacement = node switch
             {
-                SimpleNameSyntax shortName when reference.ExpressionName => SyntaxFactory.MemberAccessExpression(
+                // A bare `global` prefix has no member-access form; it stays an alias-qualified name.
+                SimpleNameSyntax shortName when expressionName && prefix is not IdentifierNameSyntax => SyntaxFactory.MemberAccessExpression(
                     SyntaxKind.SimpleMemberAccessExpression, SyntaxFactory.ParseExpression(prefix.ToString()),
                     shortName.WithoutLeadingTrivia().WithoutAnnotations(AnnotationKind)),
                 NameSyntax name => QualifyName(name, prefix),
-                MemberAccessExpressionSyntax member => member.WithExpression(
-                    WithQualifierTrivia(SyntaxFactory.ParseExpression(prefix.ToString()), member.Expression)),
+                MemberAccessExpressionSyntax member => member.WithExpression(member.Expression.CopyAnnotationsTo(
+                    WithQualifierTrivia(SyntaxFactory.ParseExpression(prefix.ToString()), member.Expression))),
                 AttributeSyntax attribute => attribute.WithName(QualifyName(attribute.Name, prefix)),
                 TypeCrefSyntax cref when cref.Type is NameSyntax name => cref.WithType(QualifyName(name, prefix)),
                 QualifiedCrefSyntax cref => cref.WithContainer(WithQualifierTrivia(prefix, cref.Container)),
@@ -1173,7 +1232,8 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             switch (name)
             {
                 case QualifiedNameSyntax qualified:
-                    qualifier = WithQualifierTrivia(qualifier, qualified.Left);
+                    // The replaced qualifier may itself be a tracked outer type.
+                    qualifier = qualified.Left.CopyAnnotationsTo(WithQualifierTrivia(qualifier, qualified.Left));
                     separator = qualified.DotToken;
                     break;
                 case AliasQualifiedNameSyntax alias:
@@ -1214,10 +1274,10 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
         /// <summary>
         /// Restores the bindings of the moved declaration that the projection broke. Breakage is a
         /// captured lookup that no longer binds its original symbol, or a compile error the original
-        /// declaration did not have (implicit bindings such as foreach or extension members are not
-        /// recorded lookups). Each enclosing namespace of the old one is trial-imported, nearest first,
-        /// and kept only when it binds that namespace, reduces the breakage and changes no other
-        /// binding. Anything still broken refuses.
+        /// declaration did not have. Each enclosing namespace of the old one is trial-imported, nearest
+        /// first, and kept only when it binds that namespace, reduces the breakage and changes no other
+        /// binding. A destination member outranks an import, so type names still bound elsewhere are then
+        /// qualified with their original container. Anything still broken refuses.
         /// </summary>
         private async Task<(Solution Solution, bool Broken)> RepairMovedDeclarationAsync(
             Solution solution, DocumentId destinationId, CancellationToken ct)
@@ -1262,8 +1322,41 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                 breakage = trialBreakage;
             }
 
+            if (breakage > 0)
+            {
+                var qualified = await QualifyReboundTypeNamesAsync(current, destinationId, ct).ConfigureAwait(false);
+                var qualifiedBreakage = await MovedDeclarationBreakageAsync(qualified, destinationId, ct).ConfigureAwait(false);
+                if (qualifiedBreakage < breakage &&
+                    !await ChangesUnrelatedBindingAsync(current, qualified, destinationId, destinationId, ct).ConfigureAwait(false))
+                {
+                    current = qualified;
+                    breakage = qualifiedBreakage;
+                }
+            }
+
             // Still broken: the service refuses after the collision check, so a same-name collision wins.
             return (current, breakage > 0);
+        }
+
+        private async Task<Solution> QualifyReboundTypeNamesAsync(Solution solution, DocumentId destinationId, CancellationToken ct)
+        {
+            var document = solution.GetDocument(destinationId)
+                ?? throw InvalidOperationErrors.Internal("The moved declaration document is unavailable.");
+            var (root, model) = await GetDocumentBindingAsync(document, ct).ConfigureAwait(false);
+            var declaration = root.GetAnnotatedNodes(Declaration).SingleOrDefault()
+                ?? throw InvalidOperationErrors.Internal("The projected moved declaration could not be located.");
+            var lookups = GetBindings(destinationId, destinationId).Lookups.Where(lookup => lookup.TypeName is not null);
+            // Only the type's own definition counts: a generic name whose argument rebound keeps its spelling.
+            var sites = MarkedNodes(root, lookups, lookup => lookup.Annotation)
+                .Where(pair => CanQualify(pair.Node) && pair.Node.AncestorsAndSelf().Contains(declaration) &&
+                    !(ReadBinding(model, pair.Node, ct) is { } symbol &&
+                        TypeDenotedBy(pair.Node, symbol) is { } type &&
+                        TypeIdentity(type.OriginalDefinition, projected: true) == pair.Item.TypeName!.Definition))
+                .ToDictionary(pair => pair.Node, pair => pair.Item.TypeName!.Container);
+            if (sites.Count == 0)
+                return solution;
+            return solution.WithDocumentSyntaxRoot(destinationId, root.ReplaceNodes(sites.Keys, (original, rewritten) =>
+                Qualify(rewritten, SyntaxFactory.ParseName(sites[original]), IsExpressionName(original))));
         }
 
         private async Task<int> MovedDeclarationBreakageAsync(Solution solution, DocumentId destinationId, CancellationToken ct)
@@ -1349,12 +1442,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
             var previousByAnnotation = MarkedNodes(previousRoot, lookups, item => item.Annotation).ToLookup(pair => pair.Item.Annotation);
             foreach (var (lookup, node) in MarkedNodes(nextRoot, lookups, item => item.Annotation))
             {
-                var binding = ReadBinding(nextModel, node, ct);
-                if (binding is not null && BindingIdentity(binding, projected: true) == lookup.OriginalBinding)
+                if (HasOriginalLookup(lookup, node, nextModel, ct))
                     continue;
-                var beforeBindings = previousByAnnotation[lookup.Annotation].Select(pair => ReadBinding(previousModel, pair.Node, ct));
-                if (beforeBindings.Any(symbol => symbol is not null &&
-                    BindingIdentity(symbol, projected: true) == lookup.OriginalBinding))
+                if (previousByAnnotation[lookup.Annotation].Any(pair => HasOriginalLookup(lookup, pair.Node, previousModel, ct)))
                 {
                     return true;
                 }
@@ -1422,7 +1512,7 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                             Translate(node.Span.End, extras, asEnd: true));
                         var matches = bySpan[span];
                         var match = matches.FirstOrDefault(item => item.RawKind == node.RawKind)
-                            ?? matches.FirstOrDefault(item => IsLookup(node) && IsLookup(item));
+                            ?? matches.FirstOrDefault(item => IsBindingNode(node) && IsBindingNode(item));
                         if (match is null)
                             throw LinkedBindingConflict();
                         if (!markers.TryGetValue(match, out var annotations))
@@ -1459,6 +1549,9 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
 
         private static PublicInvalidOperationException BindingConflict() =>
             new("The namespace change could not preserve every consumer binding. Choose another destination namespace.");
+
+        private static bool IsBindingNode(SyntaxNode node) =>
+            IsLookup(node) || ImplicitBindingReader.IsImplicitBindingNode(node);
 
         private static bool IsLookup(SyntaxNode node) => node switch
         {
@@ -1698,6 +1791,12 @@ public sealed class NamespaceRelocationService : INamespaceRelocationService
                     .Select(property => property.Name + ":" + TypeIdentity(property.Type, projected))) + "}";
             }
             var definition = symbol.OriginalDefinition;
+            // An extension block has a generated name; its receiver type identifies it.
+            if (definition.IsExtension)
+            {
+                return TypeIdentity(definition.ContainingType, projected) +
+                    ".extension(" + TypeIdentity(definition.ExtensionParameter?.Type, projected) + ")";
+            }
             var key = IsSelected(definition, projected) ? "<selected>" : definition.MetadataName;
             if (definition.ContainingType is not null)
                 key = $"{TypeIdentity(symbol.ContainingType, projected)}.{key}";
