@@ -125,7 +125,7 @@ public sealed class EditService : IEditService
         try
         {
             coreResult = await ApplyTextEditsCoreAsync(workspaceId, filePath, edits, document, sourceText, newSourceText,
-                () => workspaceApplied = true, ct, canonicalWritePath: pinnedWritePath).ConfigureAwait(false);
+                fileSnapshots[0], () => workspaceApplied = true, ct, canonicalWritePath: pinnedWritePath).ConfigureAwait(false);
         }
         finally
         {
@@ -224,17 +224,14 @@ public sealed class EditService : IEditService
         finally
         {
             if (ownedSnapshots.Count > 0 && preparedUndo is not null)
-                batchCapture = _undoService!.Publish(preparedUndo, ownedSnapshots, UndoRecoveryMode.Full);
-            // A batch with no successful result, returned or thrown, records only the owned files that still differ.
-            if (results?.Any(result => result.Success) != true)
-                RecordFailedBatch(workspaceId, ownedSnapshots, toolName, batchCapture);
-        }
+            {
+                batchCapture = _undoService!.Publish(
+                    preparedUndo with { Description = $"Apply edits to {ownedSnapshots.Count} file(s)" },
+                    ownedSnapshots,
+                    UndoRecoveryMode.Full);
+            }
 
-        if (results.Any(result => result.Success))
-        {
-            var batchAffectedFiles = ownedSnapshots.Select(snapshot => snapshot.FilePath).ToList();
-            _changeTracker?.RecordChange(workspaceId, $"Apply text edits to {fileEdits.Count} file(s)",
-                batchAffectedFiles, toolName, batchCapture);
+            RecordBatch(workspaceId, fileSnapshots, results, ownedSnapshots, toolName, batchCapture);
         }
 
         VerifyOutcomeDto? verification = null;
@@ -262,18 +259,29 @@ public sealed class EditService : IEditService
             verification);
     }
 
-    private void RecordFailedBatch(
+    /// <summary>Lists the owned files a leg succeeded on or that still differ, whether the batch returned or threw.</summary>
+    /// <param name="results">Index-aligned with <paramref name="fileSnapshots"/>; null when the batch threw.</param>
+    private void RecordBatch(
         string workspaceId,
+        IReadOnlyList<FileSnapshotDto> fileSnapshots,
+        IReadOnlyList<TextEditResultDto>? results,
         IReadOnlyList<FileSnapshotDto> ownedSnapshots,
         string toolName,
         UndoCaptureId capture)
     {
-        var changed = ownedSnapshots.Where(UndoService.DiffersFromPreImage).Select(snapshot => snapshot.FilePath).ToList();
-        if (changed.Count > 0)
+        var succeeded = fileSnapshots.Where((_, index) => results?[index].Success == true).ToHashSet();
+        var written = ownedSnapshots
+            .Where(snapshot => succeeded.Contains(snapshot) || UndoService.DiffersFromPreImage(snapshot))
+            .Select(snapshot => snapshot.FilePath)
+            .ToList();
+        if (written.Count == 0)
         {
-            _changeTracker?.RecordChange(workspaceId, $"Failed text edits to {changed.Count} file(s)",
-                changed, toolName, capture);
+            return;
         }
+
+        var verb = succeeded.Count > 0 ? "Apply" : "Failed";
+        _changeTracker?.RecordChange(workspaceId, $"{verb} text edits to {written.Count} file(s)",
+            written, toolName, capture);
     }
 
     private static async Task<List<(Document Document, SourceText SourceText, FileEditsDto FileEdit)>> ResolveBatchSnapshotsAsync(
@@ -341,6 +349,7 @@ public sealed class EditService : IEditService
                 document,
                 sourceText,
                 merged,
+                fileSnapshot,
                 () =>
                 {
                     workspaceChanged = true;
@@ -745,7 +754,11 @@ public sealed class EditService : IEditService
     /// responsible for snapshotting before invoking this method (single-file path
     /// snapshots once; multi-file path snapshots once at the batch boundary).
     /// </summary>
-    /// <param name="onWorkspaceApplied">Records acceptance before disk persistence.</param>
+    /// <param name="preImage">The target's state before the apply; a failed persist is judged against it.</param>
+    /// <param name="onWorkspaceApplied">
+    /// Claims the file for undo. Invoked unless disk and workspace are both proven back at the pre-image,
+    /// including when this method throws after the workspace apply.
+    /// </param>
     /// <param name="canonicalWritePath">
     /// Optional boundary-canonicalized target the physical write must land on, pinned by the caller's
     /// path validation (<c>path-boundary-link-swap-toctou</c>). <c>null</c> writes to the resolved
@@ -758,40 +771,81 @@ public sealed class EditService : IEditService
         Document document,
         SourceText sourceText,
         SourceText newSourceText,
+        FileSnapshotDto preImage,
         Action onWorkspaceApplied,
         CancellationToken ct,
         string? canonicalWritePath = null)
     {
-        var originalText = sourceText.ToString();
-
         var newDocument = document.WithText(newSourceText);
         var newSolution = newDocument.Project.Solution;
 
         var applied = _workspace.TryApplyChanges(workspaceId, newSolution);
         if (!applied)
         {
-            return new TextEditResultDto(false, filePath, 0, [], null);
+            return Failed();
         }
 
-        if (!sourceText.ContentEquals(newSourceText))
-            onWorkspaceApplied();
-
-        // Mirror RefactoringService — MSBuildWorkspace may not flush text edits to disk.
-        var persisted = await PersistDocumentTextToDiskAsync(workspaceId, document.Id, ct, canonicalWritePath).ConfigureAwait(false);
-        if (!persisted)
+        var textChanged = !sourceText.ContentEquals(newSourceText);
+        var provenUnchanged = false;
+        try
         {
-            return new TextEditResultDto(false, filePath, 0, [], null);
+            // Mirror RefactoringService — MSBuildWorkspace may not flush text edits to disk.
+            if (await PersistDocumentTextToDiskAsync(workspaceId, document.Id, ct, canonicalWritePath).ConfigureAwait(false))
+            {
+                return Succeeded();
+            }
+
+            // The workspace apply writes the file too, so disk decides the outcome, not the second write.
+            // Checked before the intended text so an identical-text edit that fails to persist stays failed.
+            if (!UndoService.DiffersFromPreImage(preImage))
+            {
+                // The restore writes the file as well, hence the second check.
+                provenUnchanged = textChanged
+                    && TryRestoreWorkspaceText(workspaceId, document.Id, sourceText)
+                    && !UndoService.DiffersFromPreImage(preImage);
+                return Failed();
+            }
+
+            return HoldsText(preImage.FilePath, newSourceText) ? Succeeded() : Failed();
+        }
+        finally
+        {
+            if (textChanged && !provenUnchanged)
+            {
+                onWorkspaceApplied();
+            }
         }
 
-        // Compute bounded unified diff (hunk-based, 16 KB cap, truncation marker on overflow).
-        // Previously emitted every line with "+ " / "- " / "  " prefixes — produced unbounded
-        // output for large files and a format that was "unified-diff-like" rather than valid.
-        var newText = newSourceText.ToString();
-        var unified = DiffGenerator.GenerateUnifiedDiff(originalText, newText, filePath);
-        var fileChange = new FileChangeDto(filePath, unified);
+        TextEditResultDto Failed() => new(false, filePath, 0, [], null);
 
-        return new TextEditResultDto(true, filePath, edits.Count, [fileChange], null);
+        TextEditResultDto Succeeded()
+        {
+            // Compute bounded unified diff (hunk-based, 16 KB cap, truncation marker on overflow).
+            var unified = DiffGenerator.GenerateUnifiedDiff(sourceText.ToString(), newSourceText.ToString(), filePath);
+            return new TextEditResultDto(true, filePath, edits.Count, [new FileChangeDto(filePath, unified)], null);
+        }
     }
+
+    private bool TryRestoreWorkspaceText(string workspaceId, DocumentId documentId, SourceText originalText)
+    {
+        try
+        {
+            var current = _workspace.GetCurrentSolution(workspaceId);
+            return current.GetDocument(documentId) is not null
+                && _workspace.TryApplyChanges(workspaceId, current.WithDocumentText(documentId, originalText));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _logger.LogWarning(ex, "Failed to restore workspace text after a failed persist in '{WorkspaceId}'.", workspaceId);
+            return false;
+        }
+    }
+
+    private static bool HoldsText(string path, SourceText text) =>
+        FileMutationSnapshot.TryRead(path) is { } current
+        && current.SameAs(new FileMutationSnapshot(
+            Existed: true,
+            SourceFileEncoding.EncodeWithPreamble(SourceFileEncoding.FromSourceText(text.Encoding), text.ToString())));
 
     /// <summary>
     /// edit-syntax-check-project-parse-options: the distinct parse options of every loaded context of

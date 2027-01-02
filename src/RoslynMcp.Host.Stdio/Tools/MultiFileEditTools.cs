@@ -35,7 +35,7 @@ public static class MultiFileEditTools
     [McpServerTool(Name = "apply_multi_file_edit", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false),
      McpToolMetadata("editing", "experimental", false, true,
         "Apply direct text edits to multiple files; optional verify + auto-revert on new compile errors."),
-     Description("Apply text edits to multiple files under one atomic pre-apply snapshot. Prefer preview_multi_file_edit + preview_multi_file_edit_apply for review workflows.")]
+     Description("Apply text edits to multiple files with one undo snapshot. Not all-or-nothing: check success and per-file editsApplied. Prefer preview_multi_file_edit + preview_multi_file_edit_apply for review.")]
     public static Task<string> ApplyMultiFileEdit(
         McpServer server,
         IWorkspaceExecutionGate gate,
