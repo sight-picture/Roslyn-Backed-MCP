@@ -714,6 +714,10 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         "public unsafe void Run(Source s) { fixed (int* p = s) { } }", DisplayName = "fixed")]
     [DataRow(PlainSource, "extension(Source) { public static Source operator +(Source a, Source b) => a; }",
         "public Source Run(Source s) => s + s;", DisplayName = "extension operator")]
+    [DataRow("public class Bag<T> : System.Collections.IEnumerable { System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; }",
+        "public static void Add<T>(this Bag<T> bag, T item) { }",
+        "static void Take<T>(T item, Bag<T> bag) { } public void Run() => Take(new { A = 1 }, [new { A = 2 }]);",
+        DisplayName = "collection expression of anonymous objects")]
     public async Task Preview_Refuses_A_Destination_Extension_That_Would_Take_An_Unwritten_Call(
         string types, string extension, string use)
     {
@@ -798,6 +802,19 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
                         foreach (var x in new List<Selected<T>> { item }) { }
                         var query = from i in new List<int> { n } let doubled = i * 2 select new { i, doubled };
                         return query.Count();
+                    }
+
+                    // Collection expressions whose target or element type cannot be written.
+                    public static void Take<TItem>(TItem item, List<TItem> list) { }
+
+                    public void Unspeakable(dynamic loose)
+                    {
+                        Take(new { A = 1 }, [new { A = 2 }]);
+                        var items = new[] { new { B = new { C = 3 } } };
+                        Take(items[0], [.. items]);
+                        var lambda = (int x = 1) => x;
+                        Take(lambda, [lambda]);
+                        List<object> objects = [loose];
                     }
                 }
             }

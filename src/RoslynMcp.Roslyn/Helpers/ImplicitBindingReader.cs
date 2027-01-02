@@ -172,7 +172,9 @@ internal static class ImplicitBindingReader
             }).ToArray());
 
     // A collection expression of a type without a builder calls Add, which may be an extension. The semantic
-    // model does not report that call, so each one is bound as written code at the same position.
+    // model does not report that call. Where both sides can be written, each one is bound as written code at
+    // the same position. Where a type has no written form (an anonymous type, a lambda's own delegate type)
+    // or the call binds nothing static (a dynamic element), the applicable Add methods are looked up instead.
     private static string? Additions(
         SemanticModel model, CollectionExpressionSyntax collection, Func<IMethodSymbol, string> method,
         ref bool unreadable, CancellationToken ct)
@@ -183,23 +185,59 @@ internal static class ImplicitBindingReader
         if (target is null || !CallsAdd(target))
             return null;
 
-        var receiver = DefaultValue(target);
         var calls = new List<string?>();
         foreach (var element in collection.Elements)
         {
-            var argument = element switch
-            {
-                ExpressionElementSyntax item => item.Expression.WithoutTrivia(),
-                SpreadElementSyntax spread when SpreadLoop(model, spread)?.ElementType is { } type => DefaultValue(type),
-                _ => null,
-            };
-            var added = argument is null ? null : Invoked(model, collection.SpanStart, receiver, "Add", argument);
-            if (added is null)
+            var written = (element as ExpressionElementSyntax)?.Expression;
+            var spread = element is SpreadElementSyntax spreadElement
+                ? SpreadLoop(model, spreadElement)?.ElementType : null;
+            if (written is null && spread is null)
                 return Fail(ref unreadable);
-            calls.Add(method(added));
+
+            if (CanBeWritten(target) && (spread is null || CanBeWritten(spread)) &&
+                Invoked(model, collection.SpanStart, DefaultValue(target), "Add",
+                    written?.WithoutTrivia() ?? DefaultValue(spread!)) is { } added)
+            {
+                calls.Add(method(added));
+                continue;
+            }
+
+            var applicable = ApplicableAdds(model, collection.SpanStart, target, written, spread);
+            if (applicable.Length == 0)
+                return Fail(ref unreadable);
+            calls.Add(string.Join("|", applicable.Select(method).Order(StringComparer.Ordinal)));
         }
 
         return Join(calls);
+    }
+
+    private static bool CanBeWritten(ITypeSymbol type) => type switch
+    {
+        IArrayTypeSymbol array => CanBeWritten(array.ElementType),
+        IPointerTypeSymbol pointer => CanBeWritten(pointer.PointedAtType),
+        INamedTypeSymbol named => (named.IsTupleType || named.CanBeReferencedByName) &&
+            named.TypeArguments.All(CanBeWritten) &&
+            (named.ContainingType is null || CanBeWritten(named.ContainingType)),
+        _ => true,
+    };
+
+    // An applicable instance method always beats an extension, so extensions count only without one.
+    private static IMethodSymbol[] ApplicableAdds(
+        SemanticModel model, int position, ITypeSymbol target, ExpressionSyntax? written, ITypeSymbol? spread)
+    {
+        bool Accepts(IMethodSymbol add) =>
+            add.Parameters.Length > 0 && add.Parameters.Skip(1).All(extra => extra.IsOptional || extra.IsParams) &&
+            // A type argument left to inference is accepted: a wider set is compared on both sides alike.
+            (add.TypeArguments.Any(argument => argument.TypeKind == TypeKind.TypeParameter) ||
+                (written is not null
+                    ? model.ClassifyConversion(written, add.Parameters[0].Type).IsImplicit
+                    : model.Compilation.ClassifyCommonConversion(spread!, add.Parameters[0].Type).IsImplicit));
+
+        var applicable = model.LookupSymbols(position, target, "Add", includeReducedExtensionMethods: true)
+            .OfType<IMethodSymbol>().Where(add => !add.IsStatic && Accepts(add)).ToArray();
+        var instance = applicable.Where(add => add.ReducedFrom is null && add.ContainingType?.IsExtension != true)
+            .ToArray();
+        return instance.Length > 0 ? instance : applicable;
     }
 
     private static bool CallsAdd(ITypeSymbol type)
