@@ -38,6 +38,9 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         if (string.IsNullOrWhiteSpace(request.Op))
             throw new PublicArgumentException(
                 "Parameter 'op' is required. Valid values: add, remove, rename, reorder.", "op");
+        if (request.CallsiteExpression is not null && !string.Equals(request.Op, "add", StringComparison.OrdinalIgnoreCase))
+            throw new PublicArgumentException(
+                "Parameter 'callsiteExpression' applies only to op='add'.", "callsiteExpression");
 
         // Parenthesized display signatures are not metadata names; retain actionable guidance.
         if (locator.HasMetadataName && locator.MetadataName!.Contains('('))
@@ -246,6 +249,10 @@ public sealed class ChangeSignatureService : IChangeSignatureService
                 $"(method has {method.Parameters.Length} existing parameter(s); " +
                 $"valid position is 0..{method.Parameters.Length}, or omit position to append at end).",
                 "position");
+        if (request.CallsiteExpression is not null
+            && SyntaxFactory.ParseExpression(request.CallsiteExpression).ContainsDiagnostics)
+            throw new PublicArgumentException(
+                "Parameter 'callsiteExpression' must be a single C# expression.", "callsiteExpression");
 
         // change-signature-preview-brace-concat-on-add-op:
         // Parse only the new parameter with SyntaxFactory.ParseParameterList — the parser produces a
@@ -256,7 +263,7 @@ public sealed class ChangeSignatureService : IChangeSignatureService
         var paramText = string.IsNullOrWhiteSpace(request.DefaultValue)
             ? $"{request.ParameterType} {request.Name}"
             : $"{request.ParameterType} {request.Name} = {request.DefaultValue}";
-        var argText = request.DefaultValue ?? "default";
+        var argText = request.CallsiteExpression ?? request.DefaultValue ?? "default";
 
         var (accumulator, changes, callsiteUpdates, warnings) = await ApplyAddRemoveAsync(
             solution, method,

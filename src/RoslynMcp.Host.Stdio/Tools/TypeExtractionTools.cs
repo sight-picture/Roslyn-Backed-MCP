@@ -23,7 +23,7 @@ public static class TypeExtractionTools
         ITypeExtractionService typeExtractionService,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file containing the type")] string filePath,
-        [Description("Name of the source type to extract from")] string typeName,
+        [Description("Name of the source type to extract from. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Names of members to extract into the new type")] string[] memberNames,
         [Description("Name for the new type")] string newTypeName,
         [Description("Optional: target file path for the new type. If omitted, defaults to {NewTypeName}.cs in the same directory")] string? newFilePath = null,
