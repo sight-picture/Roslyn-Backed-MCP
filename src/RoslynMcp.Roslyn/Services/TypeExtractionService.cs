@@ -43,9 +43,22 @@ public sealed class TypeExtractionService : ITypeExtractionService
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Semantic model could not be created.");
 
-        var typeDecl = sourceRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(t => string.Equals(t.Identifier.Text, sourceTypeName, StringComparison.Ordinal))
-            ?? throw new InvalidOperationException($"Type '{sourceTypeName}' not found in {filePath}.");
+        var candidates = sourceRoot.DescendantNodes().OfType<TypeDeclarationSyntax>().ToArray();
+        // The declaration this name always picked: analyzed so that every existing refusal is unchanged.
+        var exactPick = candidates.FirstOrDefault(t => string.Equals(t.Identifier.Text, sourceTypeName, StringComparison.Ordinal));
+        // An exact pick is matched by its value, so a spelling the selector does not parse still finds its namesakes.
+        var matches = TypeDeclarationSelector.Matching(
+            candidates, exactPick?.Identifier.ValueText ?? sourceTypeName ?? string.Empty);
+        var ambiguous = TypeDeclarationSelector.NamesSeveralTypes(matches);
+        // No such declaration: there is no old behaviour to keep, so nothing is analyzed for an ambiguous name.
+        if (exactPick is null && ambiguous)
+            return AmbiguousTypeName(newTypeName);
+
+        var typeDecl = exactPick ?? (matches.Count > 0
+            ? matches[0]
+            : throw new InvalidOperationException($"Type '{sourceTypeName}' not found in {filePath}."));
+        // Later text names the selected declaration, never the caller's qualified spelling.
+        sourceTypeName = typeDecl.Identifier.Text;
 
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDecl, ct) as INamedTypeSymbol
             ?? throw new InvalidOperationException($"Could not resolve type '{sourceTypeName}'.");
@@ -287,6 +300,10 @@ public sealed class TypeExtractionService : ITypeExtractionService
             changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
         }
 
+        // Last, so an input that throws or refuses above still does; no token comes from a source-order pick.
+        if (ambiguous)
+            return AmbiguousTypeName(newTypeName);
+
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
@@ -299,6 +316,13 @@ public sealed class TypeExtractionService : ITypeExtractionService
             token, description, changes,
             Warnings: null);
     }
+
+    private static RefactoringPreviewDto AmbiguousTypeName(string newTypeName) => new(
+        string.Empty,
+        $"Cannot extract type '{newTypeName}'",
+        [],
+        Warnings: null,
+        GuidanceMessage: TypeDeclarationSelector.AmbiguousMessage);
 
     private static List<BlockingDependencyDto> CollectBaseConstructorDispatchBlockers(
         SemanticModel semanticModel, INamedTypeSymbol typeSymbol, TypeDeclarationSyntax typeDecl,

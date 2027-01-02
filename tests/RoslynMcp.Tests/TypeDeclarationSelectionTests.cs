@@ -31,6 +31,7 @@ public sealed class TypeDeclarationSelectionTests : IsolatedWorkspaceTestBase
     private const string Wire = "extract_and_wire_interface_preview";
     private const string SplitClass = "split_class_preview";
     private const string SplitService = "split_service_with_di_preview";
+    private const string ExtractType = "extract_type_preview";
 
     private static readonly string[] Tools = [Move, Extract, CrossProject, Invert, Wire, SplitClass, SplitService];
 
@@ -240,6 +241,75 @@ public sealed class TypeDeclarationSelectionTests : IsolatedWorkspaceTestBase
         StringAssert.Contains(payload["message"]!.GetValue<string>(), "Moving a nested type");
     }
 
+    // A token from either Target would be a pick by declaration order; the refusal is a success payload.
+    [TestMethod]
+    [DataRow(Legacy)]
+    [DataRow(Modern)]
+    public async Task ExtractType_Issues_No_Token_For_An_Ambiguous_Name(string protocol)
+    {
+        await using var session = await OpenAsync(protocol);
+        var files = Snapshot(_fixture.RootPath);
+
+        var (isError, payload) = await session.CallAsync(ExtractType, "Target");
+
+        AssertAmbiguousGuidance(isError, payload, "Target");
+        AssertSnapshot(files);
+        Assert.AreEqual(files.Count, Snapshot(_fixture.RootPath).Count);
+    }
+
+    [TestMethod]
+    [DataRow("SampleLib.Target`0", 1)]
+    [DataRow("SampleLib.Outer.Target", 0)]
+    public async Task ExtractType_Qualified_Name_Extracts_From_That_Declaration(string typeName, int selected)
+    {
+        await using var session = await OpenAsync(Modern);
+
+        var pending = await session.PreviewAsync(ExtractType, typeName);
+
+        var after = await ClassesAsync(pending, "Target.cs", "Target");
+        var before = CSharpSyntaxTree.ParseText(Sources["Target.cs"]).GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>().Where(type => type.Identifier.ValueText == "Target").ToArray();
+        Assert.AreNotEqual(Normalized(before[selected]), Normalized(after[selected]), "the named declaration must change");
+        Assert.AreEqual(Normalized(before[1 - selected]), Normalized(after[1 - selected]), "the namesake must not change");
+        var (_, payload) = await session.CallAsync(ExtractType, typeName);
+        StringAssert.Contains(payload["description"]!.GetValue<string>(), "from 'Target'");
+    }
+
+    // The ambiguity refusal comes last: an input that already failed keeps its failure.
+    [TestMethod]
+    public async Task ExtractType_Ambiguous_Name_Keeps_An_Earlier_Refusal()
+    {
+        await using var session = await OpenAsync(Modern);
+
+        var (isError, payload) = await session.CallAsync(ExtractType, "Target", member: "Missing");
+
+        Assert.IsTrue(isError, payload.ToJsonString());
+        Assert.AreEqual("InvalidOperation", payload["category"]!.GetValue<string>(), payload.ToJsonString());
+        // The message is redacted on the wire; the structured blocker carries the refusal text.
+        var blocker = payload["blockingDependencies"]!.AsArray().Single()!;
+        Assert.AreEqual("Member 'Missing' not found in type 'Target'.", blocker["reason"]!.GetValue<string>());
+    }
+
+    // No declaration was ever picked for a qualified spelling, so nothing is analyzed for an ambiguous one.
+    [TestMethod]
+    public async Task ExtractType_Ambiguous_Qualified_Name_Is_Refused_Before_Analysis()
+    {
+        await using var session = await OpenAsync(Modern);
+
+        var (isError, payload) = await session.CallAsync(ExtractType, "SampleLib.Mover", "Mover.cs", "Missing");
+
+        AssertAmbiguousGuidance(isError, payload, "Mover");
+    }
+
+    private static void AssertAmbiguousGuidance(bool isError, JsonObject payload, string name)
+    {
+        Assert.IsFalse(isError, payload.ToJsonString());
+        Assert.AreEqual(string.Empty, payload["previewToken"]!.GetValue<string>(), payload.ToJsonString());
+        var guidance = payload["guidanceMessage"]!.GetValue<string>();
+        StringAssert.Contains(guidance, "matches more than one declaration");
+        Assert.IsFalse(guidance.Contains(name, StringComparison.Ordinal), guidance);
+    }
+
     private static string Normalized(SyntaxNode node) => node.NormalizeWhitespace(eol: "\n").ToString();
 
     private static async Task<Microsoft.CodeAnalysis.Text.SourceText> DocumentAsync(Solution solution, string name) =>
@@ -296,6 +366,10 @@ public sealed class TypeDeclarationSelectionTests : IsolatedWorkspaceTestBase
                 case SplitClass:
                     arguments["memberNames"] = new[] { member };
                     arguments["newFileName"] = "Target.Split.cs";
+                    break;
+                case ExtractType:
+                    arguments["memberNames"] = new[] { member };
+                    arguments["newTypeName"] = "EchoHelper";
                     break;
                 default:
                     arguments["partitions"] = new[] { new { typeName = "SplitPartition", memberNames = new[] { member } } };
