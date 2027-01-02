@@ -56,6 +56,11 @@ internal static class ToolDispatch
     public const string ForceApplyDescription =
         "Apply even when the preview diff was truncated. Default false. Does not override stale-token, path or conflict refusals.";
 
+    /// <summary>Shared tail of the type-name parameter description on the previews that select a declaration by name.</summary>
+    public const string QualifiedTypeNameDescription =
+        "If the simple name matches more than one declaration, qualify it: namespace and containing types, " +
+        "`N for type-parameter count, global:: for the global namespace.";
+
     /// <summary>
     /// Narrows an optional workspace id after read-path auto-resolution. The middleware
     /// normally fills the value; this guard provides a structured corrective error when no
