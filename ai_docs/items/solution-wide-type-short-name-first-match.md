@@ -16,3 +16,7 @@
 
 - Trigger -> harm: two types share a short name -> the replacement targets whichever is enumerated first.
 - P2, reach L2, origin pre-existing, I5. Code reading on 24f07dda; not run.
+
+## Notes
+
+Same mechanism, code reading 2027-01-02: TypeScaffolder.cs:155-160 resolves a short base or interface name to whichever type enumerates first.

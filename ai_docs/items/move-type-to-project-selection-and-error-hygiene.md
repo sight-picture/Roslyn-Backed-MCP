@@ -19,3 +19,5 @@
 ## Notes
 
 Slice 3 worker (#2202) sketch: TypeMoveService.PreviewMoveTypeToFileAsync has the same two raw InvalidOperationException throws (ratcheted baseline) and its name lookup duplicates CrossProjectRefactoringService.FindMovableTypeDeclaration; fold both into this row (add src/RoslynMcp.Roslyn/Services/TypeMoveService.cs as an anchor when worked).
+
+PR 2556 (merged 2027-01-02) discharged acceptance 1 (arity/ambiguity refusal). Remaining: the error-construction work.
