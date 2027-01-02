@@ -21,7 +21,7 @@ public static class InterfaceExtractionTools
         IInterfaceExtractionService interfaceExtractionService,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file containing the type")] string filePath,
-        [Description("Name of the concrete type to extract from")] string typeName,
+        [Description("Name of the concrete type to extract from. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Name for the new interface (e.g., IMyService)")] string interfaceName,
         [Description("Optional: specific member names to include. Pass as a native JSON array, not a JSON-encoded string. Example: [\"GetValue\", \"SetValue\"]. If omitted, all public instance members are included.")] string[]? memberNames = null,
         [Description("If true, retype the concrete type as the interface in parameter, field, local, return-type and generic-argument positions; a rewrite that would not compile is refused (default: false)")] bool replaceUsages = false,

@@ -35,15 +35,17 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
         CancellationToken ct)
     {
         var workspaceVersion = _workspace.GetCurrentVersion(workspaceId);
-        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
-        IdentifierValidation.ThrowIfInvalidPublicIdentifier(resolvedInterfaceName, nameof(interfaceName), allowContextualKeywords: false);
+        // A supplied name is refused before any lookup; a derived one is validated once the type is selected.
+        if (!string.IsNullOrWhiteSpace(interfaceName))
+            IdentifierValidation.ThrowIfInvalidPublicIdentifier(interfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var currentSolution = _workspace.GetCurrentSolution(workspaceId);
 
-        var (modifiedSolution, afterRepin) = await _crossProjectRefactoringService.BuildExtractInterfaceSolutionAsync(
-            workspaceId, currentSolution, filePath, typeName, resolvedInterfaceName, targetProjectName,
-            "extract_and_wire_interface_preview",
-            (type, typeParameters) => ThrowIfAlreadyImplemented(currentSolution, type, resolvedInterfaceName, typeParameters.Arity),
-            ct).ConfigureAwait(false);
+        var (modifiedSolution, afterRepin, sourceType, sourceProjectId, resolvedInterfaceName) =
+            await _crossProjectRefactoringService.BuildExtractInterfaceSolutionAsync(
+                workspaceId, currentSolution, filePath, typeName, interfaceName, targetProjectName,
+                "extract_and_wire_interface_preview",
+                (type, name, typeParameters) => ThrowIfAlreadyImplemented(currentSolution, type, name, typeParameters.Arity),
+                ct).ConfigureAwait(false);
         var generatedInterface = await ResolveGeneratedInterfaceAsync(currentSolution, modifiedSolution, resolvedInterfaceName, ct).ConfigureAwait(false);
         modifiedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(currentSolution, afterRepin, modifiedSolution,
             generatedInterface.DocumentId.ProjectId,
@@ -51,12 +53,14 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
 
         if (updateDiRegistrations)
         {
-            var implementationSymbol = await ResolveImplementationSymbolAsync(modifiedSolution, filePath, typeName, ct).ConfigureAwait(false);
+            var implementationSymbol = await CrossProjectRefactoringService.ResolveUpdatedTypeAsync(
+                    modifiedSolution, sourceProjectId, sourceType, ct).ConfigureAwait(false)
+                ?? throw InvalidOperationErrors.Internal($"Implementation type '{sourceType.Name}' could not be resolved for DI registration rewriting.");
             var registrations = await _diRegistrationService.GetDiRegistrationsAsync(workspaceId, null, ct).ConfigureAwait(false);
             var candidateFiles = new HashSet<string>(FileSystemPath.Comparer);
             foreach (var registration in registrations.Where(registration =>
-                         string.Equals(ShortTypeName(registration.ImplementationType), typeName, StringComparison.Ordinal) ||
-                         string.Equals(ShortTypeName(registration.ServiceType), typeName, StringComparison.Ordinal)))
+                         string.Equals(ShortTypeName(registration.ImplementationType), sourceType.Name, StringComparison.Ordinal) ||
+                         string.Equals(ShortTypeName(registration.ServiceType), sourceType.Name, StringComparison.Ordinal)))
             {
                 candidateFiles.Add(registration.FilePath);
             }
@@ -78,7 +82,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
                     if (File.Exists(candidateFile))
                     {
                         var diskContent = await File.ReadAllTextAsync(candidateFile, ct).ConfigureAwait(false);
-                        if (DiRegistrationBinding.ContainsUnmappedGenericRegistrationSyntax(diskContent, typeName))
+                        if (DiRegistrationBinding.ContainsUnmappedGenericRegistrationSyntax(diskContent, sourceType.Name))
                             throw new PublicInvalidOperationException(
                                 "A DI registration file is not mapped to a C# document in the workspace. Include the registration file in a loaded C# project and retry.");
                     }
@@ -113,7 +117,7 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
             throw new InvalidOperationException("The extract-and-wire orchestration did not produce any file changes.");
         }
 
-        var description = $"Extract interface '{resolvedInterfaceName}' from '{typeName}' and wire consumers";
+        var description = $"Extract interface '{resolvedInterfaceName}' from '{sourceType.Name}' and wire consumers";
         var token = _compositePreviewStore.Store(workspaceId, workspaceVersion, description, edits.Select(edit => edit.Mutation).ToArray());
         return new RefactoringPreviewDto(token, description, changes, null);
     }
@@ -141,29 +145,6 @@ public sealed class ExtractAndWireOrchestrator : IExtractAndWireOrchestrator
             $"The selected type already implements an interface with the requested name and arity{projectHint}. " +
             "extract_and_wire_interface_preview cannot create a duplicate. " +
             "If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
-    }
-
-    private static async Task<INamedTypeSymbol> ResolveImplementationSymbolAsync(
-        Solution solution,
-        string filePath,
-        string typeName,
-        CancellationToken ct)
-    {
-        var sourceDocument = SymbolResolver.FindDocument(solution, filePath);
-        if (sourceDocument is not null)
-        {
-            var root = await sourceDocument.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-            var declaration = root?.DescendantNodes().OfType<TypeDeclarationSyntax>()
-                .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, typeName, StringComparison.Ordinal));
-            if (declaration is not null)
-            {
-                var model = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false);
-                if (model?.GetDeclaredSymbol(declaration, ct) is INamedTypeSymbol symbol)
-                    return symbol;
-            }
-        }
-
-        throw InvalidOperationErrors.Internal($"Implementation type '{typeName}' could not be resolved for DI registration rewriting.");
     }
 
     private static async Task<(INamedTypeSymbol Symbol, DocumentId DocumentId)> ResolveGeneratedInterfaceAsync(

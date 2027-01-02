@@ -198,7 +198,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
 
         await MovedTypeProjectionGate.ValidateAsync(solution, updatedSolution, ct).ConfigureAwait(false);
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
-        var description = $"Move type '{typeName}' to project '{targetProject.Name}'";
+        var description = $"Move type '{typeSymbol.Name}' to project '{targetProject.Name}'";
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
@@ -212,31 +212,34 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         CancellationToken ct)
     {
         var solution = _workspace.GetCurrentSolution(workspaceId);
-        var (updatedSolution, afterRepin) = await BuildExtractInterfaceSolutionAsync(workspaceId, solution, filePath, typeName,
-            interfaceName, targetProjectName, "extract_interface_cross_project_preview", static (_, _) => { }, ct).ConfigureAwait(false);
-        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
+        var (updatedSolution, afterRepin, sourceType, _, resolvedInterfaceName) = await BuildExtractInterfaceSolutionAsync(
+            workspaceId, solution, filePath, typeName, interfaceName, targetProjectName,
+            "extract_interface_cross_project_preview", static (_, _, _) => { }, ct).ConfigureAwait(false);
         updatedSolution = await InterfaceLinkedDocumentReconciler.ReconcileLinkedCopiesAsync(solution, afterRepin, updatedSolution,
             InterfaceLinkedDocumentReconciler.ResolveGeneratedInterfaceProjectId(solution, updatedSolution, resolvedInterfaceName),
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
         await InterfacePreviewCompilationGate.ValidateAsync(solution, updatedSolution, InterfacePreviewCompilationGate.ReceivingProjectRemedy, ct).ConfigureAwait(false);
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
-        var description = $"Extract interface '{resolvedInterfaceName}' from '{typeName}'";
+        var description = $"Extract interface '{resolvedInterfaceName}' from '{sourceType.Name}'";
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
 
     /// <param name="refuseSourceType">
-    /// Called with the source type and the interface's type parameters, which only the projection decides, before the
-    /// name is checked against existing types: a caller's own refusal for that shape wins over the generic conflict.
+    /// Called with the source type, the interface name and the interface's type parameters, which only the projection
+    /// decides, before the name is checked against existing types: a caller's own refusal for that shape wins over the
+    /// generic conflict.
     /// </param>
     /// <returns>
     /// The solution, and the same solution just after the re-pin (before the base list): documents that differ between the two
-    /// are the ones this route edited in one copy only, the ones a linked-copy reconciliation has to propagate.
+    /// are the ones this route edited in one copy only, the ones a linked-copy reconciliation has to propagate. Then the
+    /// selected source type, its project, and the interface name that was used.
     /// </returns>
-    internal async Task<(Solution Solution, Solution AfterRepin)> BuildExtractInterfaceSolutionAsync(
+    internal async Task<(Solution Solution, Solution AfterRepin, INamedTypeSymbol SourceType, ProjectId SourceProjectId, string InterfaceName)>
+        BuildExtractInterfaceSolutionAsync(
         string workspaceId, Solution solution, string filePath, string typeName,
         string? interfaceName, string? targetProjectName, string toolName,
-        Action<INamedTypeSymbol, InterfaceTypeParameters> refuseSourceType, CancellationToken ct)
+        Action<INamedTypeSymbol, string, InterfaceTypeParameters> refuseSourceType, CancellationToken ct)
     {
         var sourceDocument = SymbolResolver.FindDocument(solution, filePath)
             ?? throw new PublicInvalidOperationException(
@@ -254,7 +257,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             throw new PublicInvalidOperationException("Extract interface currently supports classes and structs only.");
         }
 
-        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
+        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeSymbol.Name}" : interfaceName;
         IdentifierValidation.ThrowIfInvalidPublicIdentifier(resolvedInterfaceName, nameof(interfaceName), allowContextualKeywords: false);
         var targetProject = string.IsNullOrWhiteSpace(targetProjectName)
             ? sourceDocument.Project
@@ -277,7 +280,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (interfaceRoot, referencedTypes, typeParameters) = CreateInterfaceCompilationUnit(sourceRoot, typeDeclaration, typeSymbol, resolvedInterfaceName, namespaceName, isCrossProject,
             ReceivingNamespaceFactory.RequireCSharpOptions(targetProject.ParseOptions), projector,
             destinationGlobalPlainNamespaces, semanticModel, ct);
-        refuseSourceType(typeSymbol, typeParameters);
+        refuseSourceType(typeSymbol, resolvedInterfaceName, typeParameters);
         // Only the projected contract decides the arity, and a name is taken per arity.
         await DetectExistingTypeConflictAsync(
             workspaceId, _compilationCache, solution, namespaceName, typeParameters.MetadataName(resolvedInterfaceName), ct).ConfigureAwait(false);
@@ -296,7 +299,19 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var (finished, _, afterRepin) = await AddGeneratedInterfaceAndReferencesAsync(
             solution, sourceDocument, targetProject, typeDeclaration, resolvedInterfaceName,
             interfaceFilePath, interfaceRoot, nullableProjection, referencedTypes, ct).ConfigureAwait(false);
-        return (finished, afterRepin);
+        return (finished, afterRepin, typeSymbol, sourceDocument.Project.Id, resolvedInterfaceName);
+    }
+
+    /// <summary>
+    /// The same type in an edited solution, or <see langword="null"/>. A symbol-identity lookup, not a display-string
+    /// metadata name: the display string escapes keyword namespace segments (`@namespace.Type`), which no metadata
+    /// lookup finds.
+    /// </summary>
+    internal static async Task<INamedTypeSymbol?> ResolveUpdatedTypeAsync(
+        Solution updated, ProjectId projectId, INamedTypeSymbol original, CancellationToken ct)
+    {
+        var compilation = await updated.GetProject(projectId)!.GetCompilationAsync(ct).ConfigureAwait(false);
+        return compilation is null ? null : SymbolFinder.FindSimilarSymbols(original, compilation, ct).FirstOrDefault();
     }
 
     public async Task<RefactoringPreviewDto> PreviewDependencyInversionAsync(
@@ -319,7 +334,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration, ct) as INamedTypeSymbol
             ?? throw new PublicInvalidOperationException(TypeResolutionCorrection);
 
-        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeName}" : interfaceName;
+        var resolvedInterfaceName = string.IsNullOrWhiteSpace(interfaceName) ? $"I{typeSymbol.Name}" : interfaceName;
         var (updatedSolution, interfaceDocumentId, afterRepin) = await CreateInterfaceExtractionSolutionAsync(
             workspaceId,
             _compilationCache,
@@ -333,11 +348,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             interfaceProjectName,
             ct).ConfigureAwait(false);
 
-        // A symbol-identity lookup, not a display-string metadata name: the display string escapes keyword namespace
-        // segments (`@namespace.Type`), which no metadata lookup finds.
-        var updatedSourceCompilation = await updatedSolution.GetProject(sourceDocument.Project.Id)!
-            .GetCompilationAsync(ct).ConfigureAwait(false);
-        var updatedConcreteType = (updatedSourceCompilation is null ? null : SymbolFinder.FindSimilarSymbols(typeSymbol, updatedSourceCompilation, ct).FirstOrDefault())
+        var updatedConcreteType = await ResolveUpdatedTypeAsync(updatedSolution, sourceDocument.Project.Id, typeSymbol, ct).ConfigureAwait(false)
             ?? throw new PublicInvalidOperationException(
                 "The selected type could not be resolved after interface extraction. Check its declaration and project references before previewing again.");
 
@@ -425,7 +436,7 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
             InterfaceLinkedDocumentReconciler.CrossProjectRemedy, ct).ConfigureAwait(false);
         await InterfacePreviewCompilationGate.ValidateAsync(solution, updatedSolution, InterfacePreviewCompilationGate.ReceivingProjectRemedy, ct).ConfigureAwait(false);
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, updatedSolution, ct).ConfigureAwait(false);
-        var description = $"Extract interface '{resolvedInterfaceName}' from '{typeName}' and update constructor dependencies";
+        var description = $"Extract interface '{resolvedInterfaceName}' from '{typeSymbol.Name}' and update constructor dependencies";
         var token = _previewStore.Store(workspaceId, updatedSolution, _workspace.GetCurrentVersion(workspaceId), description, changes);
         return new RefactoringPreviewDto(token, description, changes, null);
     }
@@ -879,35 +890,35 @@ public sealed class CrossProjectRefactoringService : ICrossProjectRefactoringSer
     }
 
     /// <summary>
-    /// Finds the class/struct/record/interface declaration named <paramref name="typeName"/>. A same-named
+    /// Finds the class/struct/record/interface declaration <paramref name="typeName"/> names. A same-named
     /// enum or delegate is refused by kind (not reported as missing), and only when no type declaration matched.
     /// </summary>
     private static TypeDeclarationSyntax FindTypeDeclaration(
         CompilationUnitSyntax root, string typeName, string toolName, string supportedKinds)
     {
-        SyntaxNode? unsupported = null;
-        foreach (var node in FindTypeLikeNodes(root, typeName))
-        {
-            if (node is TypeDeclarationSyntax declaration) return declaration;
-            unsupported ??= node;
-        }
-
-        throw unsupported is not null
-            ? UnsupportedTypeKindRefusal.Create(unsupported.Kind(), toolName, supportedKinds)
-            : TypeNotFound();
+        var matches = FindTypeLikeDeclarations(root, typeName);
+        return TypeDeclarationSelector.SingleType(matches.OfType<TypeDeclarationSyntax>().ToArray())
+            ?? throw (matches.Count > 0
+                ? UnsupportedTypeKindRefusal.Create(matches[0].Kind(), toolName, supportedKinds)
+                : TypeNotFound());
     }
 
     /// <summary>
-    /// Finds the first type-like declaration (class, struct, record, interface, enum or delegate) named
-    /// <paramref name="typeName"/>: every kind the move route can relocate.
+    /// Finds the type-like declaration (class, struct, record, interface, enum or delegate) <paramref name="typeName"/>
+    /// names: every kind the move route can relocate. Only a top-level type can move, so top-level matches hide nested
+    /// namesakes; with none, a nested match is returned for the nested-type refusal.
     /// </summary>
-    private static MemberDeclarationSyntax FindMovableTypeDeclaration(CompilationUnitSyntax root, string typeName) =>
-        FindTypeLikeNodes(root, typeName).OfType<MemberDeclarationSyntax>().FirstOrDefault()
-        ?? throw TypeNotFound();
+    private static MemberDeclarationSyntax FindMovableTypeDeclaration(CompilationUnitSyntax root, string typeName)
+    {
+        var matches = FindTypeLikeDeclarations(root, typeName);
+        var topLevel = matches.Where(NamespaceMemberClassifier.IsDirectNamespaceMember).ToArray();
+        return (topLevel.Length > 0 ? TypeDeclarationSelector.SingleType(topLevel) : matches.FirstOrDefault())
+            ?? throw TypeNotFound();
+    }
 
-    private static IEnumerable<SyntaxNode> FindTypeLikeNodes(CompilationUnitSyntax root, string typeName) =>
-        root.DescendantNodes().Where(node =>
-            string.Equals(NamespaceMemberClassifier.GetTypeLikeName(node), typeName, StringComparison.Ordinal));
+    private static IReadOnlyList<MemberDeclarationSyntax> FindTypeLikeDeclarations(CompilationUnitSyntax root, string typeName) =>
+        TypeDeclarationSelector.Matching(
+            root.DescendantNodes().Where(NamespaceMemberClassifier.IsTypeLike).Cast<MemberDeclarationSyntax>(), typeName);
 
     private static PublicInvalidOperationException TypeNotFound() =>
         new("Type was not found in the source document. Select a declaration from that document and retry.");

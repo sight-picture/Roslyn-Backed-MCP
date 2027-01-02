@@ -22,7 +22,7 @@ public static class CrossProjectRefactoringTools
         ICrossProjectRefactoringService crossProjectRefactoringService,
         [Description("Workspace session id from workspace_load.")] string workspaceId,
         [Description("Absolute path to the source file containing the type.")] string sourceFilePath,
-        [Description("Name of the top-level type declaration to move")] string typeName,
+        [Description("Name of the top-level type declaration to move. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Target project name or project file path")] string targetProjectName,
         [Description("Optional: explicit namespace for the moved type. When null and preserveNamespace is false, uses the target project's default namespace.")] string? targetNamespace = null,
         CancellationToken ct = default,
@@ -49,7 +49,7 @@ public static class CrossProjectRefactoringTools
         ICrossProjectRefactoringService crossProjectRefactoringService,
         [Description("Workspace session id from workspace_load.")] string workspaceId,
         [Description("Absolute path to the source file containing the type.")] string filePath,
-        [Description("Name of the type declaration to extract from")] string typeName,
+        [Description("Name of the type declaration to extract from. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Optional: interface name. Defaults to I + type name")] string? interfaceName = null,
         [Description("Optional: target project name or project file path")] string? targetProjectName = null,
         CancellationToken ct = default)
@@ -74,7 +74,7 @@ public static class CrossProjectRefactoringTools
         ICrossProjectRefactoringService crossProjectRefactoringService,
         [Description("Workspace session id from workspace_load.")] string workspaceId,
         [Description("Absolute path to the source file containing the concrete type.")] string filePath,
-        [Description("Name of the concrete type to invert dependencies around")] string typeName,
+        [Description("Name of the concrete type to invert dependencies around. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Target project name or project file path for the extracted interface")] string interfaceProjectName,
         [Description("Optional: interface name. Defaults to I + type name")] string? interfaceName = null,
         CancellationToken ct = default)
