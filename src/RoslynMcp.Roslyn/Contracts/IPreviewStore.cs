@@ -122,8 +122,8 @@ public interface IPreviewStore
     /// so an apply reaches its in-result stale-token refusal. Later entries are unaffected.
     /// </summary>
     /// <remarks>
-    /// Called when the workspace version is lowered: version numbers are then reused, and an entry
-    /// captured from the undone content would otherwise be redeemable again.
+    /// Called before an undo rewrites files, and when the workspace version is lowered (version numbers are
+    /// then reused): an entry captured from the undone content would otherwise stay or become redeemable.
     /// </remarks>
     /// <param name="workspaceId">The workspace whose entries are revoked.</param>
     void RevokeAll(string workspaceId);

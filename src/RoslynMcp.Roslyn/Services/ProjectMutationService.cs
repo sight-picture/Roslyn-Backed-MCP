@@ -24,7 +24,9 @@ public sealed class ProjectMutationService : IProjectMutationService
         "Optimize",
         "DebugType",
         "NoWarn",
-        "TreatWarningsAsErrors"
+        "TreatWarningsAsErrors",
+        "Version",
+        "VersionPrefix"
     };
 
     private readonly IWorkspaceManager _workspace;
@@ -227,24 +229,31 @@ public sealed class ProjectMutationService : IProjectMutationService
         // or other imported targets — the XDocument-only check below cannot see those.
         var evaluated = await _msbuildEvaluation.EvaluatePropertyAsync(workspaceId, request.ProjectName, request.PropertyName, ct).ConfigureAwait(false);
 
+        var project = ResolveProject(workspaceId, request.ProjectName);
+
+        // A value the first PropertyGroup holds is refused as "already set" below; one that only a later
+        // group holds is an empty preview.
+        var current = await LoadProjectDocumentAsync(project, ct).ConfigureAwait(false);
+        var firstGroupValue = current.Root?.Elements("PropertyGroup").FirstOrDefault()?.Element(request.PropertyName)?.Value;
+        if (firstGroupValue != request.Value &&
+            FindLastDeclaration(current, request.PropertyName, groupCondition: null)?.Value == request.Value)
+        {
+            return EmptyPreview($"No changes — property '{request.PropertyName}' is already set to '{request.Value}'.") with
+            {
+                GuidanceMessage = "The project file's last unconditional declaration already holds this value, so there is " +
+                    "nothing to apply. Conditional declarations were not changed.",
+            };
+        }
+
         // Use a captured list so the mutator lambda can populate warnings; the list is passed to
         // PreviewProjectMutationAsync after the lambda executes (the overload reads it post-mutation).
         var warnings = new List<string>();
 
-        var preview = await PreviewProjectMutationAsync(workspaceId, request.ProjectName, document =>
+        var preview = await PreviewProjectMutationAsync(workspaceId, project, document =>
         {
-            var propertyGroup = document.Root?.Elements("PropertyGroup").FirstOrDefault();
-            if (propertyGroup is null)
-            {
-                // Create a new PropertyGroup if none exists (e.g., Directory.Build.props-based projects).
-                // Insert with line breaks so the project file does not become a single-line malformed document.
-                propertyGroup = new XElement("PropertyGroup");
-                OrchestrationMsBuildXml.InsertFirstElementChildWithFormatting(document, propertyGroup);
-            }
-
-            // Detect no-op: check if property already has the target value in the .csproj itself
-            var existingElement = propertyGroup.Element(request.PropertyName);
-            if (string.Equals(existingElement?.Value, request.Value, StringComparison.Ordinal))
+            // The last unconditional declaration is the one that takes effect without a condition.
+            var target = FindLastDeclaration(document, request.PropertyName, groupCondition: null);
+            if (string.Equals(target?.Value, request.Value, StringComparison.Ordinal))
             {
                 throw new PublicInvalidOperationException(
                     $"No changes needed — property '{request.PropertyName}' is already set to '{request.Value}'.");
@@ -254,28 +263,36 @@ public sealed class ProjectMutationService : IProjectMutationService
             // value and the property is NOT declared in this .csproj — i.e. it is inherited from
             // Directory.Build.props or another imported file. Applying the preview would create a
             // redundant entry, so surface a warning annotation for the caller to inspect.
-            if (existingElement is null
+            if (!document.Descendants("PropertyGroup").Elements(request.PropertyName).Any()
                 && !string.IsNullOrEmpty(evaluated.EvaluatedValue)
                 && string.Equals(evaluated.EvaluatedValue, request.Value, StringComparison.OrdinalIgnoreCase))
             {
                 warnings.Add($"Property '{request.PropertyName}' is already set to '{request.Value}' via the inherited MSBuild property graph (e.g. Directory.Build.props). Applying this preview will create a redundant entry in the .csproj.");
             }
 
+            if (target is not null)
+            {
+                target.Value = request.Value;
+                return;
+            }
+
+            var propertyGroup = document.Root?.Elements("PropertyGroup")
+                .FirstOrDefault(group => group.Attribute("Condition") is null);
+            if (propertyGroup is null)
+            {
+                // Insert with line breaks so the project file does not become a single-line malformed document.
+                propertyGroup = new XElement("PropertyGroup");
+                OrchestrationMsBuildXml.InsertFirstElementChildWithFormatting(document, propertyGroup);
+            }
+
             // project-mutation-preview-xml-formatting: SetElementValue inserts a new XElement with
             // no surrounding text nodes, which causes the serializer to emit
             // `<TargetFramework>...</TargetFramework><LangVersion>preview</LangVersion></PropertyGroup>`
-            // on a single line whenever the property is being added (not just updated). Route through
-            // AddChildElementPreservingIndentation so the new child gets proper child-indent trivia.
-            if (existingElement is not null)
-            {
-                existingElement.Value = request.Value;
-            }
-            else
-            {
-                OrchestrationMsBuildXml.AddChildElementPreservingIndentation(
-                    propertyGroup,
-                    new XElement(request.PropertyName, request.Value));
-            }
+            // on a single line. Route through AddChildElementPreservingIndentation so the new child
+            // gets proper child-indent trivia.
+            OrchestrationMsBuildXml.AddChildElementPreservingIndentation(
+                propertyGroup,
+                new XElement(request.PropertyName, request.Value));
         }, $"Set project property '{request.PropertyName}'", ct).ConfigureAwait(false);
 
         // Attach warnings collected by the mutator lambda (warnings.Count == 0 means no annotation).
@@ -475,6 +492,14 @@ public sealed class ProjectMutationService : IProjectMutationService
             ValidateAllowedProperty(request.PropertyName);
             ValidateSupportedCondition(request.Condition);
 
+            // A later declaration under the same condition would override an earlier one.
+            var existingElement = FindLastDeclaration(document, request.PropertyName, request.Condition);
+            if (existingElement is not null)
+            {
+                existingElement.Value = request.Value;
+                return;
+            }
+
             var propertyGroup = document.Root?.Elements("PropertyGroup")
                 .FirstOrDefault(candidate => string.Equals((string?)candidate.Attribute("Condition"), request.Condition, StringComparison.Ordinal))
                 ?? AddConditionalPropertyGroup(document, request.Condition);
@@ -482,17 +507,9 @@ public sealed class ProjectMutationService : IProjectMutationService
             // project-mutation-preview-xml-formatting: same trivia-collapse defect as
             // PreviewSetProjectPropertyAsync — see note there. SetElementValue produces collapsed
             // single-line PropertyGroup output for newly-inserted children.
-            var existingElement = propertyGroup.Element(request.PropertyName);
-            if (existingElement is not null)
-            {
-                existingElement.Value = request.Value;
-            }
-            else
-            {
-                OrchestrationMsBuildXml.AddChildElementPreservingIndentation(
-                    propertyGroup,
-                    new XElement(request.PropertyName, request.Value));
-            }
+            OrchestrationMsBuildXml.AddChildElementPreservingIndentation(
+                propertyGroup,
+                new XElement(request.PropertyName, request.Value));
         }, $"Set project property '{request.PropertyName}' when {request.Condition}", ct);
     }
 
@@ -820,6 +837,13 @@ public sealed class ProjectMutationService : IProjectMutationService
     {
         return (include ?? string.Empty).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
     }
+
+    // Skips elements with their own condition. A null groupCondition selects unconditional root groups.
+    private static XElement? FindLastDeclaration(XDocument document, string propertyName, string? groupCondition) =>
+        document.Root?.Elements("PropertyGroup")
+            .Where(group => string.Equals((string?)group.Attribute("Condition"), groupCondition, StringComparison.Ordinal))
+            .Elements(propertyName)
+            .LastOrDefault(element => element.Attribute("Condition") is null);
 
     private static void ValidateAllowedProperty(string propertyName)
     {

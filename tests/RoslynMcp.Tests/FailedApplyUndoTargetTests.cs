@@ -347,7 +347,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
                 ? throw new IOException("Diagnostic compensating reload failure")
                 : Services.WorkspaceManager.ReloadAsync(workspaceId, CancellationToken.None),
         };
-        using var recovery = new UndoService(NullLogger<UndoService>.Instance, manager);
+        using var recovery = new UndoService(NullLogger<UndoService>.Instance, manager, new PreviewStore());
         var files = new DiagnosticFileSystem("project") { ProjectPath = projectPath };
         var (service, token) = await CreateRefactoringAsync(manager, id, [cat], files,
             solution => solution.AddDocument(added, "WitnessAdded.cs", SourceText.From("class WitnessAdded {}"), filePath: addedPath), recovery);
