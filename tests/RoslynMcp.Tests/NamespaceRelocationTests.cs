@@ -714,10 +714,6 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
         "public unsafe void Run(Source s) { fixed (int* p = s) { } }", DisplayName = "fixed")]
     [DataRow(PlainSource, "extension(Source) { public static Source operator +(Source a, Source b) => a; }",
         "public Source Run(Source s) => s + s;", DisplayName = "extension operator")]
-    [DataRow("public class Bag<T> : System.Collections.IEnumerable { System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; }",
-        "public static void Add<T>(this Bag<T> bag, T item) { }",
-        "static void Take<T>(T item, Bag<T> bag) { } public void Run() => Take(new { A = 1 }, [new { A = 2 }]);",
-        DisplayName = "collection expression of anonymous objects")]
     public async Task Preview_Refuses_A_Destination_Extension_That_Would_Take_An_Unwritten_Call(
         string types, string extension, string use)
     {
@@ -729,6 +725,30 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
             otherFile: ("SampleLib", "namespace New\n{\n    using Old;\n\n    public static class Decoy { " + extension + " }\n}\n")));
 
         StringAssert.Contains(ex.Message, "could not preserve every binding in the moved declaration");
+    }
+
+    /// <summary>
+    /// A collection expression of anonymous objects calls an <c>Add</c> no written code can spell. Only an
+    /// instance <c>Add</c> that is certain to apply is accepted; an extension, or a generic instance method whose
+    /// constraint rejects the element, leaves the call unverifiable and the preview refuses.
+    /// </summary>
+    [TestMethod]
+    [DataRow("", DisplayName = "extension Add only")]
+    [DataRow("public void Add<U>(U item) where U : struct { } ", DisplayName = "inapplicable generic instance Add")]
+    public async Task Preview_Refuses_A_Collection_Add_It_Cannot_Verify(string instanceAdd)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        const string extension = "public static void Add<T>(this Bag<T> bag, T item) { }";
+        var source = "namespace Old\n{\n    public class Bag<T> : System.Collections.IEnumerable { " + instanceAdd +
+            "System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; }\n" +
+            "    public static class Ext { " + extension + " }\n" +
+            "    public class Selected { static void Take<T>(T item, Bag<T> bag) { } " +
+            "public void Run() => Take(new { A = 1 }, [new { A = 2 }]); }\n}\n";
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewRelocationAsync(workspace, source,
+            otherFile: ("SampleLib", "namespace New\n{\n    using Old;\n\n    public static class Decoy { " + extension + " }\n}\n")));
+
+        StringAssert.Contains(ex.Message, "cannot verify a compiler-chosen call");
     }
 
     /// <summary>

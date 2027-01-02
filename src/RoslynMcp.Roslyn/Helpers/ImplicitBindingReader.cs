@@ -174,7 +174,8 @@ internal static class ImplicitBindingReader
     // A collection expression of a type without a builder calls Add, which may be an extension. The semantic
     // model does not report that call. Where both sides can be written, each one is bound as written code at
     // the same position. Where a type has no written form (an anonymous type, a lambda's own delegate type)
-    // or the call binds nothing static (a dynamic element), the applicable Add methods are looked up instead.
+    // or the call binds nothing static (a dynamic element), only an instance Add that is certain to apply is
+    // accepted. Anything else is unreadable: which extension or constrained generic wins cannot be verified.
     private static string? Additions(
         SemanticModel model, CollectionExpressionSyntax collection, Func<IMethodSymbol, string> method,
         ref bool unreadable, CancellationToken ct)
@@ -202,10 +203,10 @@ internal static class ImplicitBindingReader
                 continue;
             }
 
-            var applicable = ApplicableAdds(model, collection.SpanStart, target, written, spread);
-            if (applicable.Length == 0)
+            var certain = CertainInstanceAdds(model, collection.SpanStart, target, written, spread);
+            if (certain.Length == 0)
                 return Fail(ref unreadable);
-            calls.Add(string.Join("|", applicable.Select(method).Order(StringComparer.Ordinal)));
+            calls.Add(string.Join("|", certain.Select(method).Order(StringComparer.Ordinal)));
         }
 
         return Join(calls);
@@ -221,23 +222,39 @@ internal static class ImplicitBindingReader
         _ => true,
     };
 
-    // An applicable instance method always beats an extension, so extensions count only without one.
-    private static IMethodSymbol[] ApplicableAdds(
+    // A certainly applicable instance method shuts every extension out, and the type declaring it does not
+    // change with the caller's namespace.
+    private static IMethodSymbol[] CertainInstanceAdds(
         SemanticModel model, int position, ITypeSymbol target, ExpressionSyntax? written, ITypeSymbol? spread)
     {
-        bool Accepts(IMethodSymbol add) =>
-            add.Parameters.Length > 0 && add.Parameters.Skip(1).All(extra => extra.IsOptional || extra.IsParams) &&
-            // A type argument left to inference is accepted: a wider set is compared on both sides alike.
-            (add.TypeArguments.Any(argument => argument.TypeKind == TypeKind.TypeParameter) ||
-                (written is not null
-                    ? model.ClassifyConversion(written, add.Parameters[0].Type).IsImplicit
-                    : model.Compilation.ClassifyCommonConversion(spread!, add.Parameters[0].Type).IsImplicit));
+        var element = spread ?? model.GetTypeInfo(written!).Type;
+        bool Certain(IMethodSymbol add)
+        {
+            if (add.IsStatic || add.ReducedFrom is not null || add.ContainingType?.IsExtension == true ||
+                add.Parameters is not [{ RefKind: RefKind.None or RefKind.In } first, .. var rest] ||
+                !rest.All(extra => extra.IsOptional || extra.IsParams))
+            {
+                return false;
+            }
 
-        var applicable = model.LookupSymbols(position, target, "Add", includeReducedExtensionMethods: true)
-            .OfType<IMethodSymbol>().Where(add => !add.IsStatic && Accepts(add)).ToArray();
-        var instance = applicable.Where(add => add.ReducedFrom is null && add.ContainingType?.IsExtension != true)
-            .ToArray();
-        return instance.Length > 0 ? instance : applicable;
+            if (!add.IsGenericMethod)
+            {
+                return written is not null
+                    ? model.ClassifyConversion(written, first.Type).IsImplicit
+                    : model.Compilation.ClassifyCommonConversion(spread!, first.Type).IsImplicit;
+            }
+
+            // Only `Add<T>(T)` with nothing to reject the inferred T.
+            return add.TypeParameters is [
+            {
+                HasReferenceTypeConstraint: false, HasValueTypeConstraint: false,
+                HasUnmanagedTypeConstraint: false, HasConstructorConstraint: false, ConstraintTypes.IsEmpty: true
+            } only] &&
+                SymbolEqualityComparer.Default.Equals(first.Type, only) &&
+                element is { IsRefLikeType: false, TypeKind: not TypeKind.Pointer };
+        }
+
+        return model.LookupSymbols(position, target, "Add").OfType<IMethodSymbol>().Where(Certain).ToArray();
     }
 
     private static bool CallsAdd(ITypeSymbol type)
