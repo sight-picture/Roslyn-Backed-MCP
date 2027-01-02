@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -263,7 +264,7 @@ internal sealed class ChangeSignatureImplicitUses
             foreach (var spread in root.DescendantNodes().OfType<SpreadElementSyntax>())
             {
                 var model = compilation.GetSemanticModel(tree);
-                var info = SpreadLoop(model, spread) ?? throw new PublicInvalidOperationException(
+                var info = ImplicitBindingReader.SpreadLoop(model, spread) ?? throw new PublicInvalidOperationException(
                     "A spread element cannot be checked for implicit calls to the edited member " +
                     $"({Path.GetFileName(tree.FilePath)}:{tree.GetLineSpan(spread.Span).StartLinePosition.Line + 1}). " +
                     "Rewrite it as an explicit loop first.");
@@ -273,20 +274,6 @@ internal sealed class ChangeSignatureImplicitUses
                 }
             }
         }
-    }
-
-    private static ForEachStatementInfo? SpreadLoop(SemanticModel model, SpreadElementSyntax spread)
-    {
-        var loop = SyntaxFactory.ForEachStatement(SyntaxFactory.IdentifierName("var"), "__signatureSpread",
-            spread.Expression.WithoutTrivia(), SyntaxFactory.Block()).NormalizeWhitespace();
-        if (model.TryGetSpeculativeSemanticModel(spread.Expression.SpanStart, loop, out var statement))
-            return statement.GetForEachStatementInfo(loop);
-        // A field or property initializer takes no statement, but it takes a lambda that does.
-        var clause = SyntaxFactory.EqualsValueClause(SyntaxFactory.ParenthesizedLambdaExpression(SyntaxFactory.Block(loop)));
-        if (spread.Ancestors().OfType<EqualsValueClauseSyntax>().FirstOrDefault() is { } initializer
-            && model.TryGetSpeculativeSemanticModel(initializer.SpanStart, clause, out var value))
-            return value.GetForEachStatementInfo(clause.DescendantNodes().OfType<ForEachStatementSyntax>().Single());
-        return null;
     }
 
     // The compiler reports no obsolete use from code that is itself obsolete or experimental.

@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using RoslynMcp.Core.Services;
+using RoslynMcp.Roslyn.Helpers;
 
 namespace RoslynMcp.Roslyn.Services;
 
@@ -120,9 +121,11 @@ internal sealed class ChangeSignatureRetainedBindings
                 return SymbolIdentity(model.GetSymbolInfo(name, ct).Symbol, methodIdentity);
             case AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } assignment
                 when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression):
-                return DeconstructionIdentity(model.GetDeconstructionInfo(assignment), methodIdentity);
+                return ImplicitBindingReader.DeconstructionIdentity(
+                    model.GetDeconstructionInfo(assignment), methodIdentity, DisplayType);
             case ForEachVariableStatementSyntax loop:
-                return DeconstructionIdentity(model.GetDeconstructionInfo(loop), methodIdentity);
+                return ImplicitBindingReader.DeconstructionIdentity(
+                    model.GetDeconstructionInfo(loop), methodIdentity, DisplayType);
             // Every pattern hangs off one of these three. `var (a, b)` has no operation of its own, so the
             // whole pattern is read from its root.
             case IsPatternExpressionSyntax:
@@ -155,28 +158,18 @@ internal sealed class ChangeSignatureRetainedBindings
             + symbol.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
     };
 
-    private static string? DeconstructionIdentity(DeconstructionInfo info, Func<IMethodSymbol, string> methodIdentity)
-    {
-        var method = info.Method is null ? null : DeconstructIdentity(info.Method, methodIdentity);
-        var nested = info.Nested.IsDefaultOrEmpty
-            ? [] : info.Nested.Select(child => DeconstructionIdentity(child, methodIdentity)).ToArray();
-        return method is null && nested.All(child => child is null) ? null : method + "[" + string.Join(";", nested) + "]";
-    }
+    private static string DisplayType(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
     private static string? PatternIdentity(IPatternOperation? pattern, Func<IMethodSymbol, string> methodIdentity)
     {
         var uses = pattern?.DescendantsAndSelf().Select(part => part switch
         {
-            IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol method } => DeconstructIdentity(method, methodIdentity),
+            IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol method } =>
+                ImplicitBindingReader.DeconstructIdentity(method, methodIdentity, DisplayType),
             IRecursivePatternOperation { DeconstructSymbol: ITypeSymbol } => "ituple",
             IListPatternOperation list => SymbolIdentity(list.LengthSymbol, methodIdentity),
             _ => null,
         }).ToArray();
         return uses is null || uses.All(use => use is null) ? null : string.Join(";", uses);
     }
-
-    // Deconstruction is positional: the same method with reordered out parameters assigns different values.
-    private static string DeconstructIdentity(IMethodSymbol method, Func<IMethodSymbol, string> methodIdentity) =>
-        methodIdentity(method) + "(" + string.Join(",", method.Parameters.Select(p =>
-            p.Name + ":" + p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))) + ")";
 }

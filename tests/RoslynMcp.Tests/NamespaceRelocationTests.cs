@@ -602,51 +602,187 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
     }
 
     /// <summary>
-    /// Regression (relocation-moved-declaration-sibling-import): a destination type named like the
-    /// sibling (<c>New.Keep</c> beside <c>Old.Keep</c>) silently captured the moved reference. The
-    /// preview succeeded and bound <c>New.Keep</c>. It must refuse with the binding-preservation message.
+    /// Regression (relocation-preserve-ambient-declaration-bindings): a destination type named like the
+    /// sibling (<c>New.Keep</c> beside <c>Old.Keep</c>) outranks <c>using Old;</c>, and no import restores
+    /// <c>Sub.Thing</c>. Each rebound type name is qualified with its original container, and the
+    /// previewed, applied and reloaded solution binds the original types.
     /// </summary>
     [TestMethod]
     [DataRow(true, DisplayName = "new file")]
     [DataRow(false, DisplayName = "same-file extraction")]
-    public async Task Preview_Refuses_A_Destination_Decoy_That_Would_Rebind_A_Sibling(bool relocate)
+    public async Task Preview_Qualifies_Ambient_Type_Names_That_A_Destination_Decoy_Would_Rebind(bool relocate)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        const string source =
-            "namespace Old\n{\n    public class Keep { }\n\n    public class Other { }\n\n    public class Selected { public Keep Field; }\n}\n";
+        const string source = """
+            namespace Old
+            {
+                public class Keep { public static int Count; }
 
-        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-            PreviewRelocationAsync(workspace, source,
-                otherFile: ("SampleLib", "namespace New\n{\n    public class Keep { }\n}\n"), relocate: relocate));
+                public class Other { public Keep Same; }
+
+                public class Selected
+                {
+                    public Keep Field;
+                    public Keep[] Many;
+                    public Keep? Maybe;
+                    public Sub.Thing Nested;
+
+                    public int Run()
+                    {
+                        var local = new Keep();
+                        return local is null ? 0 : Keep.Count;
+                    }
+                }
+
+                namespace Sub
+                {
+                    public class Thing { }
+                }
+            }
+            """;
+
+        var (modified, _, sourcePath, destinationPath, preview) = await PreviewRelocationAsync(workspace, source,
+            otherFile: ("SampleLib", "namespace New\n{\n    public class Keep { public static int Count; }\n}\n"), relocate: relocate);
+
+        var movedPath = relocate ? destinationPath : sourcePath;
+        async Task AssertOriginalBindingsAsync(Microsoft.CodeAnalysis.Solution solution)
+        {
+            var text = await ReadDocumentTextAsync(solution, movedPath);
+            StringAssert.Contains(text, "var local = new global::Old.Keep();", text);
+            var errors = await CompileErrorsInAsync(solution, sourcePath, destinationPath);
+            Assert.AreEqual(0, errors.Count, $"The solution must compile. Errors:\n{string.Join("\n", errors)}\n{text}");
+            var compilation = await solution.Projects.Single(p => p.Name == "SampleLib").GetCompilationAsync(CancellationToken.None);
+            Assert.IsNotNull(compilation);
+            var moved = compilation.GetTypeByMetadataName("New.Selected");
+            Assert.IsNotNull(moved, text);
+            var fields = moved.GetMembers().OfType<IFieldSymbol>().ToDictionary(field => field.Name);
+            AssertTypeBinding(fields["Field"].Type, compilation, "Old.Keep");
+            AssertTypeBinding(((IArrayTypeSymbol)fields["Many"].Type).ElementType, compilation, "Old.Keep");
+            AssertTypeBinding(fields["Maybe"].Type, compilation, "Old.Keep");
+            AssertTypeBinding(fields["Nested"].Type, compilation, "Old.Sub.Thing");
+            var tree = moved.DeclaringSyntaxReferences.Single().SyntaxTree;
+            var model = compilation.GetSemanticModel(tree);
+            var nodes = (await tree.GetRootAsync()).DescendantNodes().ToArray();
+            AssertTypeBinding(model.GetSymbolInfo(nodes.OfType<MemberAccessExpressionSyntax>()
+                .Single(access => access.Name.Identifier.ValueText == "Count")).Symbol!.ContainingType, compilation, "Old.Keep");
+            AssertTypeBinding(((IFieldSymbol)compilation.GetTypeByMetadataName("Old.Other")!.GetMembers("Same").Single()).Type,
+                compilation, "Old.Keep");
+        }
+
+        await AssertOriginalBindingsAsync(modified);
+        var applied = await RefactoringService.ApplyRefactoringAsync(preview.PreviewToken, "ambient_type_names", CancellationToken.None);
+        Assert.IsTrue(applied.Success, applied.Error);
+        await workspace.ReloadAsync();
+        await AssertOriginalBindingsAsync(WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId));
+    }
+
+    private const string PlainSource = "public class Source { }";
+    private const string AddableSource =
+        "public class Source : System.Collections.IEnumerable { public System.Collections.IEnumerator GetEnumerator() => null; }";
+    private const string EnumeratorExtension =
+        "public static System.Collections.Generic.IEnumerator<int> GetEnumerator(this Source s) => null;";
+    private const string DeconstructExtension =
+        "public static void Deconstruct(this Source s, out int a, out int b) { a = 1; b = 2; }";
+    private const string AddExtension = "public static void Add(this Source s, object value) { }";
+
+    /// <summary>
+    /// Regression (relocation-preserve-ambient-declaration-bindings): a destination extension member takes
+    /// over a call the compiler makes without a written name. Nothing fails to compile, so the preview
+    /// succeeded with the new binding. Each row is a separate compiler lookup; all must refuse.
+    /// </summary>
+    [TestMethod]
+    [DataRow(PlainSource, EnumeratorExtension,
+        "public void Run(Source s) { foreach (var x in s) { } }", DisplayName = "foreach")]
+    [DataRow(PlainSource, "public static System.Runtime.CompilerServices.TaskAwaiter GetAwaiter(this Source s) => default;",
+        "public async System.Threading.Tasks.Task Run(Source s) { await s; }", DisplayName = "await")]
+    [DataRow("public class Gate { } public class Source { public Gate DisposeAsync() => null; }",
+        "public static System.Runtime.CompilerServices.TaskAwaiter GetAwaiter(this Gate g) => default;",
+        "public async System.Threading.Tasks.Task Run(Source s) { await using (s) { } }", DisplayName = "await using")]
+    [DataRow(PlainSource, DeconstructExtension,
+        "public int Run(Source s) { var (a, b) = s; return a + b; }", DisplayName = "deconstruction")]
+    [DataRow(PlainSource, DeconstructExtension,
+        "public bool Run(Source s) => s is (1, _);", DisplayName = "positional pattern")]
+    [DataRow(PlainSource, "public static int Select(this Source s, System.Func<int, int> f) => 0;",
+        "public int Run(Source s) => from x in s select x + 1;", DisplayName = "query clause")]
+    [DataRow(AddableSource, AddExtension,
+        "public Source Run() => new Source { 1 };", DisplayName = "collection initializer")]
+    [DataRow(AddableSource, AddExtension,
+        "public Source Run() => [1];", DisplayName = "collection expression")]
+    [DataRow(PlainSource, EnumeratorExtension,
+        "public int[] Run(Source s) => [.. s];", DisplayName = "spread")]
+    [DataRow(PlainSource, "public static ref int GetPinnableReference(this Source s) => throw null;",
+        "public unsafe void Run(Source s) { fixed (int* p = s) { } }", DisplayName = "fixed")]
+    [DataRow(PlainSource, "extension(Source) { public static Source operator +(Source a, Source b) => a; }",
+        "public Source Run(Source s) => s + s;", DisplayName = "extension operator")]
+    public async Task Preview_Refuses_A_Destination_Extension_That_Would_Take_An_Unwritten_Call(
+        string types, string extension, string use)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+        var source = "namespace Old\n{\n    " + types + "\n    public static class Ext { " + extension +
+            " }\n    public class Selected { " + use + " }\n}\n";
+
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewRelocationAsync(workspace, source,
+            otherFile: ("SampleLib", "namespace New\n{\n    using Old;\n\n    public static class Decoy { " + extension + " }\n}\n")));
 
         StringAssert.Contains(ex.Message, "could not preserve every binding in the moved declaration");
     }
 
     /// <summary>
-    /// Regression (relocation-moved-declaration-sibling-import): <c>Sub.Thing</c> resolves through
-    /// <c>Old.Sub</c>, a nested namespace that a <c>using</c> cannot import. The previewed solution
-    /// cannot bind it, so the preview must refuse with the binding-preservation message.
+    /// A collection expression of anonymous objects calls an <c>Add</c> no written code can spell. Only an
+    /// instance <c>Add</c> that is certain to apply is accepted; an extension, or a generic instance method whose
+    /// constraint rejects the element, leaves the call unverifiable and the preview refuses.
     /// </summary>
     [TestMethod]
-    [DataRow(true, DisplayName = "new file")]
-    [DataRow(false, DisplayName = "same-file extraction")]
-    public async Task Preview_Refuses_A_Partially_Qualified_Reference_That_A_Using_Cannot_Restore(bool relocate)
+    [DataRow("", DisplayName = "extension Add only")]
+    [DataRow("public void Add<U>(U item) where U : struct { } ", DisplayName = "inapplicable generic instance Add")]
+    public async Task Preview_Refuses_A_Collection_Add_It_Cannot_Verify(string instanceAdd)
     {
         await using var workspace = CreateIsolatedWorkspaceCopy();
-        const string source =
-            "namespace Old\n{\n    public class Selected { public Sub.Thing Field; }\n\n    namespace Sub\n    {\n        public class Thing { }\n    }\n}\n";
+        const string extension = "public static void Add<T>(this Bag<T> bag, T item) { }";
+        var source = "namespace Old\n{\n    public class Bag<T> : System.Collections.IEnumerable { " + instanceAdd +
+            "System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; }\n" +
+            "    public static class Ext { " + extension + " }\n" +
+            "    public class Selected { static void Take<T>(T item, Bag<T> bag) { } " +
+            "public void Run() => Take(new { A = 1 }, [new { A = 2 }]); }\n}\n";
 
-        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() =>
-            PreviewRelocationAsync(workspace, source, relocate: relocate));
+        var ex = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => PreviewRelocationAsync(workspace, source,
+            otherFile: ("SampleLib", "namespace New\n{\n    using Old;\n\n    public static class Decoy { " + extension + " }\n}\n")));
 
-        StringAssert.Contains(ex.Message, "could not preserve every binding in the moved declaration");
+        StringAssert.Contains(ex.Message, "cannot verify a compiler-chosen call");
+    }
+
+    /// <summary>
+    /// Regression (relocation-preserve-ambient-declaration-bindings): a consumer reaches the moved extension
+    /// class only through <c>foreach</c>. The preview left it with <c>using Old;</c> alone, so it no longer
+    /// enumerated. An extension block nests the member one type deeper than the moved class.
+    /// </summary>
+    [TestMethod]
+    [DataRow("public static System.Collections.Generic.IEnumerator<int> GetEnumerator(this Source s) => null;",
+        DisplayName = "extension method")]
+    [DataRow("extension(Source s) { public System.Collections.Generic.IEnumerator<int> GetEnumerator() => null; }",
+        DisplayName = "extension block")]
+    public async Task Preview_Keeps_A_Consumer_Foreach_Bound_To_The_Moved_Extension_Class(string member)
+    {
+        await using var workspace = CreateIsolatedWorkspaceCopy();
+
+        var (modified, _, sourcePath, destinationPath, _) = await PreviewRelocationAsync(workspace,
+            "namespace Old\n{\n    public class Source { }\n    public static class Selected { " + member + " }\n}\n",
+            consumerSource: "using Old;\n\nnamespace Consumer\n{\n    public class Use\n    {\n" +
+                "        public void Run(Source s) { foreach (var x in s) { } }\n    }\n}\n");
+
+        var model = await RelocationModelAsync(modified, "Consumer.cs");
+        Assert.IsEmpty(await CompileErrorsInAsync(modified, sourcePath, destinationPath, model.SyntaxTree.FilePath));
+        var loop = (await model.SyntaxTree.GetRootAsync()).DescendantNodes().OfType<ForEachStatementSyntax>().Single();
+        var declaring = model.GetForEachStatementInfo(loop).GetEnumeratorMethod!.ContainingType;
+        AssertTypeBinding(declaring.IsExtension ? declaring.ContainingType : declaring, model.Compilation, "New.Selected");
     }
 
     /// <summary>
     /// Control (green before and after the fix): a moved declaration that uses no sibling must keep
     /// previewing with no added <c>using Old;</c>. Covers an anonymous type with a LINQ projection,
-    /// a tuple, a nested type, a local function and a type parameter. A false refusal here means the
-    /// binding check is too strict.
+    /// a tuple, a nested type, a local function and a type parameter. It also covers the unwritten calls of a query with
+    /// <c>let</c>, <c>await</c>, <c>foreach</c> and a deconstruction whose method names the moved type.
+    /// A false refusal here means the binding check is too strict.
     /// </summary>
     [TestMethod]
     public async Task Preview_Adds_No_Import_When_The_Moved_Declaration_Uses_No_Sibling()
@@ -675,6 +811,30 @@ public sealed class NamespaceRelocationTests : IsolatedWorkspaceTestBase
                         var items = new List<int> { 1, 2 };
                         var projected = items.Select(i => new { Value = i, Doubled = i * 2 }).ToList();
                         return projected[0].Doubled + projected[0].Value;
+                    }
+
+                    public void Deconstruct(out Selected<T> item, out int n) { item = this; n = 0; }
+
+                    public async System.Threading.Tasks.Task<int> Unwritten()
+                    {
+                        await System.Threading.Tasks.Task.Yield();
+                        var (item, n) = this;
+                        foreach (var x in new List<Selected<T>> { item }) { }
+                        var query = from i in new List<int> { n } let doubled = i * 2 select new { i, doubled };
+                        return query.Count();
+                    }
+
+                    // Collection expressions whose target or element type cannot be written.
+                    public static void Take<TItem>(TItem item, List<TItem> list) { }
+
+                    public void Unspeakable(dynamic loose)
+                    {
+                        Take(new { A = 1 }, [new { A = 2 }]);
+                        var items = new[] { new { B = new { C = 3 } } };
+                        Take(items[0], [.. items]);
+                        var lambda = (int x = 1) => x;
+                        Take(lambda, [lambda]);
+                        List<object> objects = [loose];
                     }
                 }
             }
