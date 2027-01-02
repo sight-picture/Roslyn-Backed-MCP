@@ -72,7 +72,10 @@ public sealed record CompositeSourceFingerprint(string FilePath, bool Exists, st
     /// <summary>
     /// Returns the file NAME (never the absolute path: public messages must not carry one) of the
     /// first target that no longer matches its fingerprint, or <see langword="null"/> when none drifted.
-    /// An Edit or Delete already in its final state is accepted for in-memory partial apply retries.
+    /// An Edit or Delete already in its final state is accepted for in-memory partial apply retries, only
+    /// in a composite without a Create. Creates are written first and a retry refuses an occupied destination,
+    /// so beside a pending Create that state was not left by this composite: an undo can restore a source to
+    /// exactly it, and the Create would then write the undone content back.
     /// A Create requires an unused physical path even if an existing entry has identical bytes.
     /// </summary>
     public static string? FindDrift(
@@ -97,7 +100,8 @@ public sealed record CompositeSourceFingerprint(string FilePath, bool Exists, st
                 return Path.GetFileName(fingerprint.FilePath);
             }
 
-            if (Of(fingerprint.FilePath, current) == fingerprint || IsAlreadyApplied(fingerprint.FilePath, current, mutations))
+            if (Of(fingerprint.FilePath, current) == fingerprint
+                || (creations.Count == 0 && IsAlreadyApplied(fingerprint.FilePath, current, mutations)))
             {
                 continue;
             }

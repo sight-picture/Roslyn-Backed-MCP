@@ -124,7 +124,7 @@ public sealed class WorkspaceVersionRestoreCacheTests
             var memId = preApply.Projects.First(p => p.Id == project.Id).Documents.Single(d => d.Name == "Mem.cs").Id;
             var applied = preApply.WithDocumentText(memId, SourceText.From("class Mem { int x; }\n"));
             var fake = new RefusingApplyWorkspaceManager(manager, applied);
-            using var undo = new UndoService(NullLogger<UndoService>.Instance, fake);
+            using var undo = new UndoService(NullLogger<UndoService>.Instance, fake, new PreviewStore());
             undo.CaptureBeforeApply(id, "in-memory edit", preApply, fileSnapshots: null);
 
             Assert.IsFalse(await undo.RevertAsync(id, CancellationToken.None));

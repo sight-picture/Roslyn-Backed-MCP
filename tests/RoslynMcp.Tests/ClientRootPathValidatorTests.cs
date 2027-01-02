@@ -575,7 +575,7 @@ public class ClientRootPathValidatorTests
             Assert.AreEqual("public class Program { }", File.ReadAllText(programPath));
             Assert.AreEqual(externalSource, File.ReadAllText(externalSourcePath));
 
-            using var undo = new UndoService(NullLogger<UndoService>.Instance, manager);
+            using var undo = new UndoService(NullLogger<UndoService>.Instance, manager, new PreviewStore());
             undo.CaptureBeforeApply(workspaceId, "alias rejection", preApplySolution: null,
             [
                 new FileSnapshotDto(programPath, "public class RestoredProgram { }"),
