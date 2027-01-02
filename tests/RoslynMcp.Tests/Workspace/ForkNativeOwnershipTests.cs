@@ -616,7 +616,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         var before = File.ReadAllBytes(project);
         var observer = Path.Combine(fixture.Evidence, "native-child.ps1");
         var observed = Path.Combine(fixture.Evidence, "child.pid");
-        File.WriteAllText(observer, "param([string]$OutputPath)\n[IO.File]::WriteAllText($OutputPath, [string]$PID)\nStart-Sleep -Seconds 30\n");
+        File.WriteAllText(observer, "param([string]$OutputPath)\n[IO.File]::WriteAllText($OutputPath + '.tmp', [string]$PID)\n[IO.File]::Move($OutputPath + '.tmp', $OutputPath)\nStart-Sleep -Seconds 30\n");
         var command = "pwsh -NoProfile -File \"" + observer + "\" -OutputPath \"" + observed + "\"";
         File.WriteAllText(fixture.PathInFork("Directory.Build.targets"), new XElement("Project",
             new XElement("Target", new XAttribute("Name", "CancellationProbe"),
@@ -626,10 +626,9 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         System.Diagnostics.Process? child = null;
         try
         {
-            // The child's WriteAllText creates the file before it writes the PID: wait for the content.
-            static bool Published(string path) => File.Exists(path) && new FileInfo(path).Length > 0;
-            while (!Published(observed) && !running.IsCompleted) await Task.Delay(10, timeout.Token);
-            Assert.IsTrue(Published(observed), "The native command must actually reach its owned child before cancellation.");
+            // The child renames the file into place, so it appears complete and closed.
+            while (!File.Exists(observed) && !running.IsCompleted) await Task.Delay(10, timeout.Token);
+            Assert.IsTrue(File.Exists(observed), "The native command must actually reach its owned child before cancellation.");
             child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(observed), System.Globalization.CultureInfo.InvariantCulture));
             Assert.IsFalse(child.HasExited);
             cancellation.Cancel();
