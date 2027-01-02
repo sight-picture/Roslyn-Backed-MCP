@@ -47,7 +47,7 @@ public static class OrchestrationTools
         IClassSplitOrchestrator classSplitOrchestrator,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file containing the type")] string filePath,
-        [Description("Type name to split")] string typeName,
+        [Description("Type name to split. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Member names to move into the new partial class file")] string[] memberNames,
         [Description("File name for the new partial class file, for example Dog.Behavior.cs")] string newFileName,
         CancellationToken ct = default)
@@ -66,7 +66,7 @@ public static class OrchestrationTools
         IExtractAndWireOrchestrator extractAndWireOrchestrator,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file containing the concrete type")] string filePath,
-        [Description("Name of the concrete type to extract from")] string typeName,
+        [Description("Name of the concrete type to extract from. " + ToolDispatch.QualifiedTypeNameDescription)] string typeName,
         [Description("Target project name or project file path for the interface")] string targetProjectName,
         [Description("Optional: explicit interface name. Defaults to I + type name")] string? interfaceName = null,
         [Description("Whether to rewrite matching DI registrations to use the extracted interface")] bool updateDiRegistrations = true,

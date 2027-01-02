@@ -282,7 +282,7 @@ public sealed class CrossProjectInterfaceBindingIntegrationTests : IsolatedWorks
             }
             """;
         await using var workspace = await LoadAsync(source, consumerSource: NestedConsumerSource + "\n");
-        var pending = await PreviewAsync(workspace, "dependency-inversion");
+        var pending = await PreviewAsync(workspace, "dependency-inversion", "SampleLib.Outer.EchoService");
 
         await AssertCompilesAsync(pending);
         var consumer = (await pending.Projects.Single(p => p.Name == "SampleApp").Documents.Single(d => d.Name == "EchoConsumer.cs").GetTextAsync()).ToString();
@@ -432,7 +432,7 @@ public sealed class CrossProjectInterfaceBindingIntegrationTests : IsolatedWorks
         }
     }
 
-    private async Task<Solution> PreviewAsync(IsolatedWorkspaceScope workspace, string route)
+    private async Task<Solution> PreviewAsync(IsolatedWorkspaceScope workspace, string route, string typeName = "EchoService")
     {
         var sourcePath = workspace.GetPath("SampleLib", "EchoService.cs");
         var before = WorkspaceManager.GetCurrentSolution(workspace.WorkspaceId);
@@ -440,12 +440,12 @@ public sealed class CrossProjectInterfaceBindingIntegrationTests : IsolatedWorks
         RefactoringPreviewDto preview = route switch
         {
             "cross-project" => await CrossProjectRefactoringService.PreviewExtractInterfaceAsync(
-                workspace.WorkspaceId, sourcePath, "EchoService", "IEchoService", "Contracts", CancellationToken.None),
+                workspace.WorkspaceId, sourcePath, typeName, "IEchoService", "Contracts", CancellationToken.None),
             "dependency-inversion" => await CrossProjectRefactoringService.PreviewDependencyInversionAsync(
-                workspace.WorkspaceId, sourcePath, "EchoService", "IEchoService", "Contracts", CancellationToken.None),
+                workspace.WorkspaceId, sourcePath, typeName, "IEchoService", "Contracts", CancellationToken.None),
             "extract-and-wire" => await new ExtractAndWireOrchestrator(WorkspaceManager, compositeStore,
                 CrossProjectRefactoringService, DiRegistrationService).PreviewExtractAndWireInterfaceAsync(
-                    workspace.WorkspaceId, sourcePath, "EchoService", "IEchoService", "Contracts", false, CancellationToken.None),
+                    workspace.WorkspaceId, sourcePath, typeName, "IEchoService", "Contracts", false, CancellationToken.None),
             _ => throw new ArgumentOutOfRangeException(nameof(route)),
         };
         var pending = route == "extract-and-wire"

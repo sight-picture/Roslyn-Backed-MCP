@@ -48,7 +48,7 @@ public static class SymbolRefactorTools
         ISymbolRefactorService symbolRefactorService,
         [Description("The workspace session identifier returned by workspace_load")] string workspaceId,
         [Description("Absolute path to the source file containing the type to split")] string sourceFilePath,
-        [Description("Name of the concrete type to split (e.g., 'Foo')")] string sourceType,
+        [Description("Name of the concrete type to split (e.g., 'Foo'). " + ToolDispatch.QualifiedTypeNameDescription)] string sourceType,
         [Description("Partition specs: each { typeName, memberNames[] } — every MemberName must exist on sourceType and each member must belong to exactly one partition.")] SplitServicePartition[] partitions,
         CancellationToken ct = default)
         => ToolDispatch.ReadByWorkspaceIdAsync(

@@ -170,13 +170,13 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
             // rewrite, document-add, and usage-replacement paths are all skipped — the
             // computed newSolution is byte-identical to the input solution.
             warnings.Add(
-                $"Type '{typeName}' already implements an interface named '{interfaceName}'. " +
+                $"Type '{typeSymbol.Name}' already implements an interface named '{interfaceName}'. " +
                 $"No file changes were produced. " +
                 $"If you intended to extract a cross-project interface contract, use extract_interface_cross_project_preview instead.");
         }
 
         var changes = await SolutionDiffHelper.ComputeChangesAsync(solution, newSolution, ct).ConfigureAwait(false);
-        var description = $"Extract interface '{interfaceName}' from '{typeName}' with {candidateMembers.Count} member(s)";
+        var description = $"Extract interface '{interfaceName}' from '{typeSymbol.Name}' with {candidateMembers.Count} member(s)";
         var token = _previewStore.Store(
             workspaceId,
             newSolution,
@@ -200,8 +200,8 @@ public sealed class InterfaceExtractionService : IInterfaceExtractionService
         var semanticModel = await sourceDocument.GetSemanticModelAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Semantic model could not be created.");
 
-        var typeDecl = sourceRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(t => string.Equals(t.Identifier.Text, typeName, StringComparison.Ordinal))
+        var typeDecl = TypeDeclarationSelector.SingleType(TypeDeclarationSelector.Matching(
+                sourceRoot.DescendantNodes().OfType<TypeDeclarationSyntax>(), typeName))
             ?? throw new InvalidOperationException($"Type '{typeName}' not found in {filePath}.");
 
         var typeSymbol = semanticModel.GetDeclaredSymbol(typeDecl, ct) as INamedTypeSymbol
