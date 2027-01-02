@@ -294,6 +294,11 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
     [DataRow("stale")]
     [DataRow("construction")]
     [DataRow("pre-cancel")]
+    [DataRow("peer-cancel")]
+    [DataRow("peer-deadline")]
+    [DataRow("peer-release")]
+    [DataRow("peer-deleted")]
+    [DataRow("peer-unopenable")]
     public async Task AdmissionExecution_OwnershipWaitAndConstruction_ReleaseReferencesWithoutResurrection(string mode)
     {
         using var fixture = new NativeFixture(false);
@@ -318,6 +323,43 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             {
                 clock.Advance(TimeSpan.FromMilliseconds(100));
                 await Assert.ThrowsExactlyAsync<TimeoutException>(() => pending);
+            }
+        }
+        else if (mode == "peer-unopenable")
+        {
+            var holdPath = Path.Combine(fixture.Fork, ForkAdmissionMaterial.DirectoryName, "ownership.lock");
+            File.Delete(holdPath);
+            Directory.CreateDirectory(holdPath);
+            await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => ForkAdmissionExecution.CreateAsync(config, null, TimeProvider.System, NullLogger.Instance, CancellationToken.None).AsTask());
+        }
+        else if (mode.StartsWith("peer-", StringComparison.Ordinal))
+        {
+            using var peer = PeerHold(fixture.Fork, "ownership.lock", exclusive: true);
+            using var cancellation = new CancellationTokenSource();
+            var clock = new FakeTimeProvider();
+            var deadline = mode == "peer-deadline" ? clock.GetUtcNow().AddMilliseconds(100) : (DateTimeOffset?)null;
+            var pending = ForkAdmissionExecution.CreateAsync(config, deadline, clock, NullLogger.Instance, cancellation.Token).AsTask();
+            Assert.IsFalse(pending.IsCompleted, "A peer host's exclusive hold must delay admission.");
+            if (mode == "peer-cancel")
+            {
+                cancellation.Cancel();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
+            }
+            else if (mode == "peer-deadline")
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(100));
+                await Assert.ThrowsExactlyAsync<TimeoutException>(() => pending);
+            }
+            else if (mode == "peer-deleted")
+            {
+                File.Delete(Path.Combine(fixture.Fork, ForkAdmissionMaterial.DirectoryName, "config.json"));
+                await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => pending.WaitAsync(TimeSpan.FromSeconds(30)));
+            }
+            else
+            {
+                peer.Dispose();
+                using var execution = await pending.WaitAsync(TimeSpan.FromSeconds(30));
+                execution.Complete();
             }
         }
         else if (mode == "pre-cancel")
@@ -574,7 +616,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         var before = File.ReadAllBytes(project);
         var observer = Path.Combine(fixture.Evidence, "native-child.ps1");
         var observed = Path.Combine(fixture.Evidence, "child.pid");
-        File.WriteAllText(observer, "param([string]$OutputPath)\n[IO.File]::WriteAllText($OutputPath, [string]$PID)\nStart-Sleep -Seconds 30\n");
+        File.WriteAllText(observer, "param([string]$OutputPath)\n[IO.File]::WriteAllText($OutputPath + '.tmp', [string]$PID)\n[IO.File]::Move($OutputPath + '.tmp', $OutputPath)\nStart-Sleep -Seconds 30\n");
         var command = "pwsh -NoProfile -File \"" + observer + "\" -OutputPath \"" + observed + "\"";
         File.WriteAllText(fixture.PathInFork("Directory.Build.targets"), new XElement("Project",
             new XElement("Target", new XAttribute("Name", "CancellationProbe"),
@@ -584,10 +626,9 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
         System.Diagnostics.Process? child = null;
         try
         {
-            // The child's WriteAllText creates the file before it writes the PID: wait for the content.
-            static bool Published(string path) => File.Exists(path) && new FileInfo(path).Length > 0;
-            while (!Published(observed) && !running.IsCompleted) await Task.Delay(10, timeout.Token);
-            Assert.IsTrue(Published(observed), "The native command must actually reach its owned child before cancellation.");
+            // The child renames the file into place, so it appears complete and closed.
+            while (!File.Exists(observed) && !running.IsCompleted) await Task.Delay(10, timeout.Token);
+            Assert.IsTrue(File.Exists(observed), "The native command must actually reach its owned child before cancellation.");
             child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(observed), System.Globalization.CultureInfo.InvariantCulture));
             Assert.IsFalse(child.HasExited);
             cancellation.Cancel();
@@ -848,7 +889,7 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             File.SetAttributes(file, File.GetAttributes(file) | FileAttributes.ReadOnly);
             WorkspaceForkGraphReplayTests.CreateLink(Path.Combine(deep, "linked"), fixture.Fork);
         }
-        WorkspaceForkApplyService.DeleteDirectoryIfExists(owned, CancellationToken.None);
+        WorkspaceForkApplyService.DeleteDirectoryIfExists(owned, CancellationToken.None, []);
         Assert.IsFalse(Directory.Exists(owned));
         Assert.AreEqual("Independent target bytes", File.ReadAllText(target));
         Assert.AreEqual(attributes, File.GetAttributes(target));
@@ -894,6 +935,175 @@ public sealed class ForkNativeOwnershipTests : ForkNativeAdmissionTestBase
             WorkspaceManager.Close(loaded.WorkspaceId);
         }
     }
+
+    [TestMethod]
+    public void ExpiredForkSweep_PeerAdmissionHold_RetainsWholeForkWithoutReserving()
+    {
+        using var fixture = new NativeFixture(false);
+        var pool = Path.Combine(fixture.Root, "forks");
+        var (fork, config) = InstallExpiredFork(fixture, pool);
+        var reservations = 0;
+        var logger = new ListLogger<WorkspaceForkApplyService>();
+        using (PeerHold(fork, "ownership.lock", exclusive: false))
+        {
+            WorkspaceForkApplyService.SweepExpiredForks(pool, 1, DateTimeOffset.UtcNow,
+                _ => { reservations++; return new MemoryStream(); }, logger);
+        }
+
+        Assert.IsTrue(File.Exists(Path.Combine(fork, "payload.txt")));
+        Assert.AreEqual(config, ForkAdmissionMaterial.ReadOwnedAtDirectory(fork));
+        Assert.AreEqual(0, reservations, "A sweep that deletes nothing must never reserve.");
+        StringAssert.Contains(logger.Entries.Single().Message, "active or uncertain");
+    }
+
+    [TestMethod]
+    public void ExpiredForkSweep_Deleting_ExcludesPeerAdmissionAndRetention()
+    {
+        using var fixture = new NativeFixture(false);
+        var pool = Path.Combine(fixture.Root, "forks");
+        var (fork, _) = InstallExpiredFork(fixture, pool);
+        var refused = new List<string>();
+
+        WorkspaceForkApplyService.SweepExpiredForks(pool, 1, DateTimeOffset.UtcNow, _ =>
+        {
+            foreach (var name in new[] { "ownership.lock", "source.lock" })
+            {
+                try { PeerHold(fork, name, exclusive: false).Dispose(); }
+                catch (IOException) { refused.Add(name); }
+            }
+            return new MemoryStream();
+        });
+
+        CollectionAssert.AreEqual(new[] { "ownership.lock", "source.lock" }, refused);
+        Assert.IsFalse(Directory.Exists(fork), "The deleter's own holds must not block its delete.");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ForkCleanup_WithoutConfiguration_DeletesOnlyUnheldPartialFork(bool held)
+    {
+        using var fixture = new NativeFixture(false);
+        Directory.CreateDirectory(fixture.PathInFork(ForkAdmissionMaterial.DirectoryName));
+        var payload = fixture.PathInFork("zzz.txt");
+        File.WriteAllText(payload, "payload");
+        await using var service = new WorkspaceForkApplyService(WorkspaceManager, WorkspaceExecutionGate, new PreviewStore(),
+            null!, null!, DotnetCommandRunner, Helpers.ForkStorageFixtureBoundary.ValidateAsync, NullLogger<WorkspaceForkApplyService>.Instance, WorkspaceManager.RunWithRetainedForkSourceAsync, WorkspaceManager.TryReserveForkStorageDeletion);
+        var cleanup = typeof(WorkspaceForkApplyService).GetMethod("CleanupFork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var warnings = new List<string>();
+
+        using (held ? PeerHold(fixture.Fork, "ownership.lock", exclusive: false) : null)
+            cleanup.Invoke(service, [null, fixture.Fork, warnings, CancellationToken.None]);
+
+        Assert.AreEqual(held, File.Exists(payload));
+        Assert.AreEqual(held ? 1 : 0, warnings.Count, string.Join(" ", warnings));
+        if (held) StringAssert.Contains(warnings.Single(), "active or uncertain");
+    }
+
+    [TestMethod]
+    public async Task ExpiredForkSweep_NestedSourceRetained_SurvivesPeerHostSweep()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var fixture = NativeFixture.CreateNestedLegacy();
+        var pool = Path.Combine(fixture.Source, ".roslynmcp", "forks");
+        var outer = Path.Combine(pool, "20000101T000000000Z-outer");
+        var inner = Path.Combine(outer, ".roslynmcp", "forks", "20000101T000000000Z-inner");
+        var outerProject = Path.Combine(outer, "Entry.csproj");
+        var project = Path.Combine(inner, "Entry.csproj");
+        fixture.WriteProject(outerProject, string.Empty);
+        ForkAdmissionMaterial.Install(fixture.Source, outer, [outerProject], timeout.Token);
+        fixture.WriteProject(project, string.Empty);
+        var restored = await DotnetCommandRunner.RunAsync(inner, project, ["restore", project, "-nr:false", "--nologo"], timeout.Token);
+        Assert.IsTrue(restored.Succeeded, restored.Describe());
+        ForkAdmissionMaterial.Install(outer, inner, [project], timeout.Token);
+        var loaded = await WorkspaceManager.LoadAsync(project, timeout.Token);
+        var logger = new ListLogger<WorkspaceForkApplyService>();
+        try
+        {
+            await WorkspaceManager.RunWithRetainedForkSourceAsync(loaded.WorkspaceId, _ =>
+            {
+                // A peer host's manager never saw this retention, so it grants the reservation.
+                WorkspaceForkApplyService.SweepExpiredForks(pool, 1, DateTimeOffset.UtcNow, _ => new MemoryStream(), logger);
+                return Task.FromResult<RoslynMcp.Core.Models.WorkspaceForkApplyResultDto>(null!);
+            }, timeout.Token);
+
+            Assert.IsTrue(File.Exists(project));
+            Assert.IsTrue(File.Exists(outerProject));
+            StringAssert.Contains(logger.Entries.Single().Message, "retains a source");
+        }
+        finally { WorkspaceManager.Close(loaded.WorkspaceId); }
+    }
+
+    [TestMethod]
+    public async Task RetainedForkSource_PeerDeleter_WaitsWhileRegisteredThenRefusesRemovedSource()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var fixture = new NativeFixture(false);
+        var project = fixture.PathInFork("Entry.csproj");
+        fixture.WriteProject(project, string.Empty);
+        await fixture.RestoreAsync(project, DotnetCommandRunner, timeout.Token);
+        ForkAdmissionMaterial.Install(fixture.Source, fixture.Fork, [project], timeout.Token);
+        var loaded = await WorkspaceManager.LoadAsync(project, timeout.Token);
+        try
+        {
+            using var peer = PeerHold(fixture.Fork, "source.lock", exclusive: true);
+            var invoked = false;
+            var pending = WorkspaceManager.RunWithRetainedForkSourceAsync(loaded.WorkspaceId, _ =>
+            {
+                invoked = true;
+                return Task.FromResult<RoslynMcp.Core.Models.WorkspaceForkApplyResultDto>(null!);
+            }, timeout.Token);
+            Assert.IsFalse(pending.IsCompleted, "A peer host's exclusive hold must delay source retention.");
+            Assert.IsNull(WorkspaceManager.TryReserveForkStorageDeletion(fixture.Fork), "The source must be registered before it waits.");
+            File.Delete(project);
+            peer.Dispose();
+
+            var refusal = await Assert.ThrowsExactlyAsync<PublicInvalidOperationException>(() => pending);
+            StringAssert.Contains(refusal.Message, "source backing file");
+            Assert.IsFalse(invoked);
+        }
+        finally { WorkspaceManager.Close(loaded.WorkspaceId); }
+    }
+
+    [TestMethod]
+    public void ForkDelete_ReleasesHoldsAfterOwnershipEvidenceAndBeforeTheLastHoldFile()
+    {
+        using var fixture = new NativeFixture(false);
+        var pool = Path.Combine(fixture.Root, "forks");
+        var (fork, config) = InstallExpiredFork(fixture, pool);
+        var lockFile = Path.Combine(fork, ForkAdmissionMaterial.DirectoryName, "ownership.lock");
+        File.WriteAllText(lockFile, string.Empty);
+        var observed = new List<(bool Configuration, bool Guard, bool HoldFile)>();
+        using var probe = new ReleaseProbe(() => observed.Add((
+            File.Exists(Path.Combine(fork, ForkAdmissionMaterial.DirectoryName, "config.json")),
+            File.Exists(config.GuardTargetsPath),
+            File.Exists(lockFile))));
+
+        WorkspaceForkApplyService.DeleteDirectoryIfExists(fork, CancellationToken.None, [probe]);
+
+        CollectionAssert.AreEqual(new[] { (false, false, true) }, observed);
+        Assert.IsFalse(Directory.Exists(fork));
+    }
+
+    private sealed class ReleaseProbe(Action released) : IDisposable
+    {
+        private Action? _released = released;
+        public void Dispose() => Interlocked.Exchange(ref _released, null)?.Invoke();
+    }
+
+    private static (string Fork, ForkAdmissionMaterial.Configuration Config) InstallExpiredFork(NativeFixture fixture, string pool)
+    {
+        var fork = Path.Combine(pool, "20000101T000000000Z-peer");
+        var project = Path.Combine(fork, "Entry.csproj");
+        fixture.WriteProject(project, string.Empty);
+        File.WriteAllText(Path.Combine(fork, "payload.txt"), "payload");
+        return (fork, ForkAdmissionMaterial.Install(fixture.Source, fork, [project], CancellationToken.None));
+    }
+
+    // A peer host, modelled by the only thing this process can observe of it: an open hold file.
+    private static FileStream PeerHold(string fork, string name, bool exclusive) => new(
+        Path.Combine(fork, ForkAdmissionMaterial.DirectoryName, name), FileMode.OpenOrCreate, FileAccess.Read,
+        !exclusive ? FileShare.Read : OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None);
 
     [TestMethod]
     [DataRow(258)]

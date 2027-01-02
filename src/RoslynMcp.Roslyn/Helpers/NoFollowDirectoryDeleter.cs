@@ -127,15 +127,19 @@ internal static class NoFollowDirectoryDeleter
     /// In every directory, the names that are or contain one of them are visited after all other
     /// siblings, in list order. None of them is deleted once any failure has been recorded.
     /// </param>
-    internal static void DeleteKeepingUntilLast(string path, IReadOnlyList<string> keepUntilLast, CancellationToken ct)
+    /// <param name="beforeMutate">
+    /// Invoked with an entry's path after it is classified and immediately before it is deleted.
+    /// </param>
+    internal static void DeleteKeepingUntilLast(
+        string path, IReadOnlyList<string> keepUntilLast, CancellationToken ct, Action<string>? beforeMutate)
     {
         if (OperatingSystem.IsWindows())
         {
-            DeleteWindows(path, new DeletionLedger(keepUntilLast), ct, null, null, null);
+            DeleteWindows(path, new DeletionLedger(keepUntilLast), ct, null, null, beforeMutate);
         }
         else
         {
-            DeletePortable(path, keepUntilLast, ct, null, null, null);
+            DeletePortable(path, keepUntilLast, ct, null, null, beforeMutate);
         }
     }
 

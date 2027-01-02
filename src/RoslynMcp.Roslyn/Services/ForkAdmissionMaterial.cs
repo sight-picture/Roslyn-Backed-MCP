@@ -17,16 +17,88 @@ internal static class ForkAdmissionMaterial
     private const string TaskDirectoryName = "tasks";
     internal const string ConfigurationFileName = "config.json";
     private const string GuardTargetsFileName = "guard.targets";
+    // Cross-process twins of the in-process exclusions: admission against deletion, and
+    // logical source retention against deletion. Admission and retention hold them shared,
+    // a deleter holds them exclusively.
+    internal const string OwnershipHoldFileName = "ownership.lock";
+    internal const string SourceHoldFileName = "source.lock";
+    private const string UnverifiedMaterialMessage =
+        "The retained fork admission material could not be verified. Recreate the fork before retrying.";
 
     /// <summary>
-    /// Fork-relative files <see cref="Read"/> requires, in the order a fork delete removes them.
+    /// Fork-relative files a fork delete removes last: those <see cref="Read"/> requires, then
+    /// the hold files the deleter holds.
     /// </summary>
     internal static IReadOnlyList<string> OwnershipEvidence { get; } =
     [
         Path.Combine(DirectoryName, TaskDirectoryName, Path.GetFileName(typeof(ForkAdmissionMaterial).Assembly.Location)),
         Path.Combine(DirectoryName, ConfigurationFileName),
         Path.Combine(DirectoryName, GuardTargetsFileName),
+        Path.Combine(DirectoryName, SourceHoldFileName),
+        Path.Combine(DirectoryName, OwnershipHoldFileName),
     ];
+
+    /// <summary>
+    /// Waits for a shared hold that excludes deleters in every host. Returns
+    /// <see cref="Stream.Null"/> once there is no owned material left to hold.
+    /// </summary>
+    internal static async ValueTask<IDisposable> AcquireSharedHoldAsync(string forkRoot, string holdFileName, CancellationToken ct)
+    {
+        var material = Path.Combine(forkRoot, DirectoryName);
+        var configuration = Path.Combine(material, ConfigurationFileName);
+        var holdPath = Path.Combine(material, holdFileName);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            // A deleter removes the configuration before it releases its hold.
+            if (!File.Exists(configuration)) return Stream.Null;
+            try
+            {
+                return new FileStream(holdPath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+            {
+                return Stream.Null;
+            }
+            catch (IOException ex) when (IsHeldElsewhere(ex))
+            {
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new PublicInvalidOperationException(UnverifiedMaterialMessage, ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes an exclusive hold without waiting, or returns null while any host holds the file.
+    /// Not keyed on the configuration: an unheld partial fork stays deletable.
+    /// </summary>
+    internal static IDisposable? TryHoldExclusive(string forkRoot, string holdFileName)
+    {
+        var material = Path.Combine(forkRoot, DirectoryName);
+        if (!Directory.Exists(material)) return Stream.Null;
+        try
+        {
+            // Windows delete sharing lets the holder's own walk unlink the file.
+            return new FileStream(Path.Combine(material, holdFileName), FileMode.OpenOrCreate, FileAccess.Read,
+                OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return Stream.Null;
+        }
+        catch (IOException ex) when (IsHeldElsewhere(ex))
+        {
+            return null;
+        }
+    }
+
+    // Unix reports a contended flock as the raw EWOULDBLOCK errno: 11 on Linux, 35 on the BSDs.
+    private static bool IsHeldElsewhere(IOException exception) => OperatingSystem.IsWindows()
+        ? AtomicFileWriter.IsSharingViolation(exception)
+        : exception.HResult == (OperatingSystem.IsLinux() ? 11 : 35);
 
     internal static Configuration Install(string sourceRoot, string forkRoot, IEnumerable<string> inventory, CancellationToken ct)
     {
@@ -35,6 +107,9 @@ internal static class ForkAdmissionMaterial
         var material = Path.Combine(fork, DirectoryName);
         var taskDirectory = Path.Combine(material, TaskDirectoryName);
         Directory.CreateDirectory(taskDirectory);
+        // Present from birth, so taking a hold writes nothing: a refused request must not change a fork.
+        File.WriteAllBytes(Path.Combine(material, OwnershipHoldFileName), []);
+        File.WriteAllBytes(Path.Combine(material, SourceHoldFileName), []);
         var assembly = typeof(ForkAdmissionMaterial).Assembly;
         var assemblyDirectory = Path.GetDirectoryName(assembly.Location)
             ?? throw InvalidOperationErrors.Internal("The installed fork admission assembly has no directory.");
@@ -126,8 +201,7 @@ internal static class ForkAdmissionMaterial
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not PublicInvalidOperationException)
         {
-            throw new PublicInvalidOperationException(
-                "The retained fork admission material could not be verified. Recreate the fork before retrying.", ex);
+            throw new PublicInvalidOperationException(UnverifiedMaterialMessage, ex);
         }
     }
 
@@ -211,14 +285,25 @@ internal sealed class ForkAdmissionExecution : IWorkspaceAdmissionLifetime
         var ancestry = ForkAdmissionMaterial.FindContainingOwned(configuration.ForkRoot);
         if (ancestry.LastOrDefault() != configuration)
             throw new PublicInvalidOperationException("The retained fork admission material changed. Recreate the fork before retrying.");
-        IReadOnlyList<IDisposable> ownership;
+        IReadOnlyList<IDisposable> ownership = [];
         try
         {
             ownership = await WorkspaceForkApplyService.AcquireForkApplyLocksAsync(ancestry.Select(owner => owner.ForkRoot), waiting?.Token ?? ct).ConfigureAwait(false);
+            // Only the outermost owner: every deletion target is one, and Windows refuses to
+            // rename a directory above an open file.
+            var hold = await ForkAdmissionMaterial.AcquireSharedHoldAsync(
+                ancestry[0].ForkRoot, ForkAdmissionMaterial.OwnershipHoldFileName, waiting?.Token ?? ct).ConfigureAwait(false);
+            ownership = [.. ownership, hold];
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadlineTimer?.IsCancellationRequested == true)
         {
+            WorkspaceForkApplyService.ReleaseForkApplyLocks(ownership);
             throw new TimeoutException("Native fork admission exceeded its owning invocation deadline while waiting for fork ownership.", ex);
+        }
+        catch
+        {
+            WorkspaceForkApplyService.ReleaseForkApplyLocks(ownership);
+            throw;
         }
         string? root = null;
         ForkAdmissionExecution? execution = null;

@@ -506,18 +506,20 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
                 if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
                     !FileSystemPath.Comparer.Equals(physicalDirectory, PhysicalPathResolver.Resolve(directory)) ||
                     ForkAdmissionMaterial.ReadOwnedAtDirectory(physicalDirectory) is null) continue;
-                if (HasPendingAdmissionExecutions(physicalDirectory, logger))
+                using var admissionHold = ForkAdmissionMaterial.TryHoldExclusive(physicalDirectory, ForkAdmissionMaterial.OwnershipHoldFileName);
+                if (admissionHold is null || HasPendingAdmissionExecutions(physicalDirectory, logger))
                 {
                     logger?.LogWarning("Retained expired fork admission material while native execution or cleanup is active or uncertain.");
                     continue;
                 }
-                using var deletion = reserveStorageDeletion(physicalDirectory);
-                if (deletion is null)
+                using var sourceHold = ForkAdmissionMaterial.TryHoldExclusive(physicalDirectory, ForkAdmissionMaterial.SourceHoldFileName);
+                using var deletion = sourceHold is null ? null : reserveStorageDeletion(physicalDirectory);
+                if (sourceHold is null || deletion is null)
                 {
                     logger?.LogWarning("Retained expired fork because an active fork operation retains a source inside it.");
                     continue;
                 }
-                DeleteDirectoryIfExists(physicalDirectory, CancellationToken.None);
+                DeleteDirectoryIfExists(physicalDirectory, CancellationToken.None, [sourceHold, admissionHold]);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PublicInvalidOperationException)
             {
@@ -1075,20 +1077,25 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         CancellationToken ct)
     {
         IDisposable? ownership = null;
+        IDisposable? admissionHold = null;
+        IDisposable? sourceHold = null;
         IDisposable? deletion = null;
         try
         {
             try
             {
                 ownership = TryAcquireForkApplyLock(forkPath);
-                if (ownership is null || HasPendingAdmissionExecutions(forkPath, _logger))
+                admissionHold = ownership is null ? null
+                    : ForkAdmissionMaterial.TryHoldExclusive(forkPath, ForkAdmissionMaterial.OwnershipHoldFileName);
+                if (admissionHold is null || HasPendingAdmissionExecutions(forkPath, _logger))
                 {
                     cleanupWarnings.Add("Fork admission material was retained because native execution or cleanup is active or uncertain.");
                     _logger.LogWarning("Retained fork admission material while native execution or cleanup is active or uncertain.");
                     return;
                 }
-                deletion = _reserveStorageDeletion(forkPath);
-                if (deletion is null)
+                sourceHold = ForkAdmissionMaterial.TryHoldExclusive(forkPath, ForkAdmissionMaterial.SourceHoldFileName);
+                deletion = sourceHold is null ? null : _reserveStorageDeletion(forkPath);
+                if (sourceHold is null || deletion is null)
                 {
                     cleanupWarnings.Add("Fork material was retained because an active fork operation retains a source inside it.");
                     _logger.LogWarning("Retained fork material because an active fork operation retains a source inside it.");
@@ -1118,7 +1125,7 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
 
             try
             {
-                DeleteDirectoryIfExists(forkPath, ct);
+                DeleteDirectoryIfExists(forkPath, ct, [sourceHold, admissionHold]);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1129,11 +1136,14 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         finally
         {
             deletion?.Dispose();
+            sourceHold?.Dispose();
+            admissionHold?.Dispose();
             ownership?.Dispose();
         }
     }
 
-    internal static void DeleteDirectoryIfExists(string path, CancellationToken ct)
+    /// <param name="holds">The caller's exclusive holds on the fork, released inside the walk.</param>
+    internal static void DeleteDirectoryIfExists(string path, CancellationToken ct, IReadOnlyList<IDisposable> holds)
     {
         if (!Directory.Exists(path))
         {
@@ -1141,8 +1151,15 @@ internal sealed class WorkspaceForkApplyService : IWorkspaceForkApplyService, IA
         }
 
         // Expiry only retries a fork it still recognizes as owned, so the admission evidence
-        // outlives every other entry of a partial delete.
-        NoFollowDirectoryDeleter.DeleteKeepingUntilLast(path, ForkAdmissionMaterial.OwnershipEvidence, ct);
+        // outlives every other entry of a partial delete. The holds go once that evidence is
+        // gone and before the last hold file is unlinked: without POSIX delete semantics an
+        // open file keeps its directory non-empty.
+        var lastHold = Path.Combine(path, ForkAdmissionMaterial.DirectoryName, ForkAdmissionMaterial.OwnershipHoldFileName);
+        NoFollowDirectoryDeleter.DeleteKeepingUntilLast(path, ForkAdmissionMaterial.OwnershipEvidence, ct, entry =>
+        {
+            if (!FileSystemPath.Comparer.Equals(entry, lastHold)) return;
+            foreach (var hold in holds) hold.Dispose();
+        });
     }
 
     private sealed record ForkValidationState(

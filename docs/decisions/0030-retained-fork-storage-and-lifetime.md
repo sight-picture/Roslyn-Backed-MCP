@@ -1,6 +1,6 @@
 # ADR 0030: Retained fork storage and physical lifetime ownership
 
-Status: Accepted, 2026-10-24. Breaking experimental placement correction: generated paths and storage authorization change; wire and public service signatures are unchanged.
+Status: Accepted, 2026-10-24. Breaking experimental placement correction: generated paths and storage authorization change; wire and public service signatures are unchanged. Partially superseded by [ADR 0060](0060-fork-ownership-across-processes.md): fork ownership now holds across server processes.
 
 ## Context
 
