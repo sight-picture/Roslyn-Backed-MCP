@@ -40,9 +40,10 @@ public static class ChangeSignatureTools
         [Description("Parameter name. For op='add': the new parameter's name. For op='remove': the existing parameter to drop (or use position). For op='rename': the current name.")] string? name = null,
         [Description("op='rename' only: the new parameter name.")] string? newName = null,
         [Description("op='add' only: the parameter type (e.g. 'string', 'IReadOnlyList<int>', 'CancellationToken').")] string? parameterType = null,
-        [Description("op='add' only: the default value spliced into every existing callsite (e.g. 'null', 'default', '\"\"', '0').")] string? defaultValue = null,
+        [Description("op='add' only: compile-time constant written as the new parameter's default (makes it optional) and passed at every existing callsite unless callsiteExpression is given. With neither, callsites pass 'default'.")] string? defaultValue = null,
         [Description("Optional position (0-based) of the parameter. For op='add': insertion index (defaults to trailing). For op='remove': index to drop.")] int? position = null,
         [Description("op='reorder' only: comma-separated permutation of parameter names or 0-based indices (e.g. 'b,a,c' or '1,0,2'). Must list every parameter exactly once.")] string? newOrder = null,
+        [Description("op='add' only: C# expression passed at every existing callsite instead of defaultValue (e.g. 'Directory.CreateDirectory'); adds no declaration default and must compile at each callsite.")] string? callsiteExpression = null,
         CancellationToken ct = default)
     {
         return ToolDispatch.ReadByWorkspaceIdAsync(
@@ -52,7 +53,7 @@ public static class ChangeSignatureTools
             {
                 var locator = new SymbolLocator(filePath, line, column, symbolHandle, metadataName);
                 locator.Validate();
-                var request = new ChangeSignatureRequest(op, name, newName, parameterType, defaultValue, position, newOrder);
+                var request = new ChangeSignatureRequest(op, name, newName, parameterType, defaultValue, position, newOrder, callsiteExpression);
                 return await changeSignatureService
                     .PreviewChangeSignatureAsync(workspaceId, locator, request, c)
                     .ConfigureAwait(false);
