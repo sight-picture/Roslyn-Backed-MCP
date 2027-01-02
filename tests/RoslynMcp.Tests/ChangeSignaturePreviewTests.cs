@@ -1,9 +1,13 @@
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Protocol;
 using RoslynMcp.Core.Models;
 using RoslynMcp.Core.Services;
 using RoslynMcp.Roslyn.Contracts;
 using RoslynMcp.Roslyn.Services;
+using RoslynMcp.Tests.Helpers;
 
 namespace RoslynMcp.Tests;
 
@@ -1059,5 +1063,73 @@ public sealed class ChangeSignaturePreviewTests : ChangeSignatureTestBase
         var text = (await testDocument.GetTextAsync()).ToString();
         StringAssert.Contains(text, "        Assert.AreEqual(2, count);");
         StringAssert.Contains(text, "service.CountAnimals(animals, false)");
+    }
+
+    // A caller expression must reach the callsites without making the new parameter optional.
+    [TestMethod]
+    public async Task ChangeSignaturePreview_AddRequiredParameter_PassesCallsiteExpressionOverTheWire()
+    {
+        await using var workspace = CreateSingleProjectWorkspace();
+        var path = workspace.GetPath("SampleLib", "CallsiteProbe.cs");
+        await File.WriteAllTextAsync(path,
+            "namespace SampleLib;\npublic static class CallsiteProbe\n{\n"
+            + "    public static string Build(string root, int depth, string name) => root;\n"
+            + "    public static string First() => Build(\"a\", 1, \"b\");\n"
+            + "    public static string Second() => Build(\"c\", 2, \"d\");\n}\n");
+        await using var harness = await ProductionParityMcpHarness.CreateAsync(
+            "change-signature-callsite-expression", "2026-07-28",
+            services => services.AddSingleton(new SecurityOptions { SanctionedRoots = [workspace.RootPath] }));
+        async Task<JsonObject> Call(string tool, Dictionary<string, object?> arguments)
+        {
+            var response = await harness.Client.CallToolAsync(tool, arguments, cancellationToken: CancellationToken.None);
+            var text = string.Concat(response.Content.OfType<TextContentBlock>().Select(c => c.Text));
+            Assert.IsFalse(response.IsError == true, tool + ": " + text);
+            return JsonNode.Parse(text)!.AsObject();
+        }
+
+        var id = (await Call("workspace_load",
+            new() { ["path"] = workspace.SolutionPath, ["autoRestore"] = false }))["workspaceId"]!.GetValue<string>();
+        var preview = await Call("change_signature_preview", new()
+        {
+            ["workspaceId"] = id,
+            ["filePath"] = path,
+            ["line"] = 4,
+            ["column"] = 26,
+            ["op"] = "add",
+            ["name"] = "factory",
+            ["parameterType"] = "Func<string, DirectoryInfo>",
+            ["position"] = 2,
+            ["callsiteExpression"] = "Directory.CreateDirectory",
+        });
+        await Call("preview_multi_file_edit_apply", new() { ["previewToken"] = preview["previewToken"]!.GetValue<string>() });
+
+        var applied = await File.ReadAllTextAsync(path);
+        StringAssert.Contains(applied, "Build(string root, int depth, Func<string, DirectoryInfo> factory, string name)", applied);
+        StringAssert.Contains(applied, "Build(\"a\", 1, Directory.CreateDirectory, \"b\")", applied);
+        StringAssert.Contains(applied, "Build(\"c\", 2, Directory.CreateDirectory, \"d\")", applied);
+        var validation = await Call("compile_check", new() { ["workspaceId"] = id });
+        Assert.AreEqual(0, validation["errorCount"]!.GetValue<int>(), validation.ToJsonString());
+
+        // With both inputs, defaultValue is the declaration default and callsiteExpression wins at the callers.
+        var both = await Call("change_signature_preview", new()
+        {
+            ["workspaceId"] = id,
+            ["filePath"] = path,
+            ["line"] = 4,
+            ["column"] = 26,
+            ["op"] = "add",
+            ["name"] = "limit",
+            ["parameterType"] = "int",
+            ["defaultValue"] = "0",
+            ["callsiteExpression"] = "int.MaxValue",
+        });
+        await Call("preview_multi_file_edit_apply", new() { ["previewToken"] = both["previewToken"]!.GetValue<string>() });
+
+        applied = await File.ReadAllTextAsync(path);
+        StringAssert.Contains(applied, "string name, int limit = 0)", applied);
+        StringAssert.Contains(applied, "Build(\"a\", 1, Directory.CreateDirectory, \"b\", int.MaxValue)", applied);
+        StringAssert.Contains(applied, "Build(\"c\", 2, Directory.CreateDirectory, \"d\", int.MaxValue)", applied);
+        validation = await Call("compile_check", new() { ["workspaceId"] = id });
+        Assert.AreEqual(0, validation["errorCount"]!.GetValue<int>(), validation.ToJsonString());
     }
 }
