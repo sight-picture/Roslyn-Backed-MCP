@@ -63,21 +63,29 @@ public sealed class ReleaseEvidenceContractTests
                 "missing version edit: .claude-plugin/plugin.json"),
             new("fragment README deleted", work => File.Delete(Path.Combine(work, "changelog.d", "README.md")), "D changelog.d/README.md"),
             new(
-                "valid bump with SECURITY.md supported-line retarget",
+                "valid bump retargeting both SECURITY.md version rows",
+                work => File.WriteAllText(
+                    Path.Combine(work, "SECURITY.md"),
+                    File.ReadAllText(Path.Combine(work, "SECURITY.md")).Replace("1.0.x", "1.1.x", StringComparison.Ordinal)
+                        .Replace("< 1.0", "< 1.1", StringComparison.Ordinal)),
+                null),
+            new(
+                "SECURITY.md unsupported floor left behind",
                 work => File.WriteAllText(
                     Path.Combine(work, "SECURITY.md"),
                     File.ReadAllText(Path.Combine(work, "SECURITY.md")).Replace("1.0.x", "1.1.x", StringComparison.Ordinal)),
-                null),
+                "edits SECURITY.md beyond its supported-versions rows"),
             new(
-                "SECURITY.md edited beyond its supported-versions line",
+                "SECURITY.md edited beyond its supported-versions rows",
                 work =>
                 {
                     File.WriteAllText(
                         Path.Combine(work, "SECURITY.md"),
                         File.ReadAllText(Path.Combine(work, "SECURITY.md")).Replace("1.0.x", "1.1.x", StringComparison.Ordinal)
+                            .Replace("< 1.0", "< 1.1", StringComparison.Ordinal)
                             .Replace("Reporting", "Disclosure", StringComparison.Ordinal));
                 },
-                "edits SECURITY.md beyond its supported-versions line"),
+                "edits SECURITY.md beyond its supported-versions rows"),
         };
 
         foreach (var testCase in cases)
