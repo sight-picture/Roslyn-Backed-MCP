@@ -151,16 +151,19 @@ internal static class TypeExtractionNamespace
     /// <summary>
     /// The declaration of the loaded type in another setting's tree of the same text. A switched header keeps
     /// the closing brace of the shared body, and switched braces keep the name. An alternate whole declaration
-    /// keeps neither: it is the same name and arity written where the loaded setting reads disabled text.
+    /// keeps neither: it is the same name and arity in the same namespace, written where the loaded setting
+    /// reads disabled text.
     /// </summary>
     private static TypeDeclarationSyntax? Counterpart(
         CompilationUnitSyntax root, CompilationUnitSyntax loadedRoot, TypeDeclarationSyntax typeDecl)
     {
         var types = root.DescendantNodes().OfType<TypeDeclarationSyntax>().ToArray();
+        var identity = Scopes(typeDecl, loadedRoot)[0];
         return types.FirstOrDefault(type => type.CloseBraceToken.SpanStart == typeDecl.CloseBraceToken.SpanStart
                 || type.Identifier.SpanStart == typeDecl.Identifier.SpanStart)
             ?? types.FirstOrDefault(type => type.Identifier.ValueText == typeDecl.Identifier.ValueText
                 && type.Arity == typeDecl.Arity
+                && Scopes(type, root)[0] == identity
                 && loadedRoot.FindTrivia(type.Identifier.SpanStart).IsKind(SyntaxKind.DisabledTextTrivia));
     }
 

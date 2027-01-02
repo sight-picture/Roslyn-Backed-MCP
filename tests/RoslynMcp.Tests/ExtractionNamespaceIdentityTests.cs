@@ -76,14 +76,17 @@ public sealed class ExtractionNamespaceIdentityTests : TypeExtractionTestBase
     }
 
     [TestMethod]
-    public async Task GuardedSourceType_NewFileKeepsGuard()
+    [DataRow("namespace SampleLib;\n#if !" + Symbol + "\npublic class Src\n{\n" + StaticMove + "}\n#endif\n", "SampleLib")]
+    // A same-named type in another namespace is not the guarded type's alternate declaration.
+    [DataRow("namespace A\n{\n#if !" + Symbol + "\n    public class Src\n    {\n    " + StaticMove + "    }\n#endif\n}\n" +
+        "namespace B\n{\n#if " + Symbol + "\n    public class Src { }\n#endif\n}\n", "A")]
+    public async Task GuardedSourceType_NewFileKeepsGuard(string source, string expectedNamespace)
     {
-        var preview = await PreviewAsync(
-            "namespace SampleLib;\n#if !" + Symbol + "\npublic class Src\n{\n    private static int Move() => 1;\n}\n#endif\n",
-            "Src");
+        var preview = await PreviewAsync(source, "Src");
 
         var loaded = await CompileAsync(preview, defined: false);
-        Assert.HasCount(1, loaded.GetSymbolsWithName("Worker", SymbolFilter.Type).ToList());
+        var worker = (INamedTypeSymbol)loaded.GetSymbolsWithName("Worker", SymbolFilter.Type).Single();
+        Assert.AreEqual(expectedNamespace, worker.ContainingNamespace.ToDisplayString());
         var excluded = await CompileAsync(preview, defined: true);
         Assert.HasCount(0, excluded.GetSymbolsWithName("Worker", SymbolFilter.Type).ToList());
     }
