@@ -14,7 +14,7 @@ internal static class TypeDeclarationSelector
 {
     private const string GlobalPrefix = "global::";
 
-    private const string AmbiguousMessage =
+    internal const string AmbiguousMessage =
         "The type name matches more than one declaration in the source document. Pass the name with its namespace " +
         "and containing types, add `N to a segment to choose its type-parameter count (`0 for none), or start it " +
         "with global:: for a global-namespace type.";
@@ -39,11 +39,15 @@ internal static class TypeDeclarationSelector
         if (matches.Count == 0)
             return null;
 
-        var identity = GetQualifiedTypeNames(matches[0]).Identity;
-        return matches.All(match => string.Equals(GetQualifiedTypeNames(match).Identity, identity, StringComparison.Ordinal))
-            ? matches[0]
-            : throw new PublicInvalidOperationException(AmbiguousMessage);
+        return NamesSeveralTypes(matches)
+            ? throw new PublicInvalidOperationException(AmbiguousMessage)
+            : matches[0];
     }
+
+    /// <summary>Whether the matches are more than parts of one type.</summary>
+    internal static bool NamesSeveralTypes<T>(IReadOnlyList<T> matches)
+        where T : MemberDeclarationSyntax =>
+        matches.Select(match => GetQualifiedTypeNames(match).Identity).Distinct(StringComparer.Ordinal).Skip(1).Any();
 
     /// <summary>
     /// The namespace-and-containing-type qualified name of a type-like declaration: <c>Identity</c> carries
