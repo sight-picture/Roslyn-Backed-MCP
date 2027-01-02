@@ -141,12 +141,142 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
         else
         {
-            Assert.IsFalse((await apply()).Success);
+            // The workspace apply already wrote the new text, so the failed second write changes nothing.
+            Assert.IsTrue((await apply()).Success);
         }
         StringAssert.Contains(await Services.WorkspaceManager.GetSourceTextAsync(id, cat, CancellationToken.None),
             "// surviving B");
-        RequireFailedEntry(id, "apply_text_edit", "Failed text edit to Cat.cs", cat);
+        RequireEntry(id, "apply_text_edit", persistThrows ? "Failed text edit to Cat.cs" : "Apply text edit to Cat.cs", cat);
         await RequireRecoveryAsync(id, prior, cat, original, "Apply text edit");
+    }
+
+    [TestMethod]
+    public async Task SoleBatchLegThatLandedBeforePersistFailed_IsReportedAsApplied()
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
+        var cat = fixture.GetPath("SampleLib", "Cat.cs");
+        var original = await File.ReadAllBytesAsync(cat);
+        var target = FindDocumentId(id, cat);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
+        manager.Apply = (workspace, modified) =>
+        {
+            Assert.IsTrue(Services.WorkspaceManager.TryApplyChanges(workspace, modified));
+            manager.NextSolutionRead = solution => solution.RemoveDocument(target);
+            return true;
+        };
+        var edit = CreateEdit(manager, Services.CompileCheckService);
+
+        var result = await edit.ApplyMultiFileTextEditsAsync(id, [new(cat, [Insert("// landed\n")])],
+            "apply_multi_file_edit", CancellationToken.None);
+
+        Assert.IsTrue(result.Success);
+        Assert.AreEqual(1, result.FilesModified);
+        Assert.AreEqual(1, result.Files.Single().EditsApplied);
+        RequireEntry(id, "apply_multi_file_edit", "Apply text edits to 1 file(s)", cat);
+        await RequireRecoveryAsync(id, prior, cat, original, "Apply edits to 1 file(s)");
+    }
+
+    [TestMethod]
+    [DataRow("restored")]
+    [DataRow("restore-false")]
+    [DataRow("restore-throws")]
+    [DataRow("restore-throws-unexpected")]
+    public async Task PersistFailureWithPreImageOnDisk_ClaimsUndoOnlyWhenWorkspaceIsNotRestored(string outcome)
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
+        var cat = fixture.GetPath("SampleLib", "Cat.cs");
+        var original = await File.ReadAllBytesAsync(cat);
+        var originalText = await GetWorkspaceTextAsync(id, cat);
+        var target = FindDocumentId(id, cat);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
+        var issued = 0;
+        manager.Apply = (workspace, modified) =>
+        {
+            if (++issued == 1)
+            {
+                return ApplyThenRevertDisk(manager, workspace, modified, target, cat, original);
+            }
+            return outcome switch
+            {
+                "restored" => Services.WorkspaceManager.TryApplyChanges(workspace, modified),
+                "restore-false" => false,
+                "restore-throws" => throw new UnauthorizedAccessException("Diagnostic restore refusal"),
+                _ => throw new ArgumentException("Diagnostic unexpected restore failure"),
+            };
+        };
+        var edit = CreateEdit(manager, Services.CompileCheckService);
+        var apply = () => edit.ApplyTextEditsAsync(id, cat, [Insert("// B\n")], "apply_text_edit", CancellationToken.None);
+
+        if (outcome == "restore-throws-unexpected")
+        {
+            await Assert.ThrowsExactlyAsync<ArgumentException>(apply);
+        }
+        else
+        {
+            Assert.IsFalse((await apply()).Success);
+        }
+
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(cat));
+        Assert.HasCount(1, Services.ChangeTracker.GetChanges(id), "Only the prior apply may be listed.");
+        if (outcome == "restored")
+        {
+            Assert.AreEqual(originalText, await GetWorkspaceTextAsync(id, cat));
+            var undo = await ObserveUndoAsync(id, prior);
+            Assert.IsTrue(undo.Reverted);
+            CollectionAssert.AreEqual(prior.Original, await File.ReadAllBytesAsync(prior.Path));
+        }
+        else
+        {
+            StringAssert.Contains(await GetWorkspaceTextAsync(id, cat), "// B");
+            var undo = await ObserveUndoAsync(id, prior);
+            Assert.IsTrue(undo.Reverted);
+            Assert.AreEqual("Apply text edit to Cat.cs", undo.Description);
+            Assert.AreEqual(originalText, await GetWorkspaceTextAsync(id, cat));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("restored")]
+    [DataRow("restore-false")]
+    public async Task BatchPersistFailureWithPreImageOnDisk_ListsOnlyTheWrittenFile(string outcome)
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        var later = fixture.GetPath("SampleLib", "UndoWitnessLater.cs");
+        await File.WriteAllTextAsync(later, "namespace SampleLib; public class UndoWitnessLater { }\n");
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        var prior = await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
+        var cat = fixture.GetPath("SampleLib", "Cat.cs");
+        var original = await File.ReadAllBytesAsync(cat);
+        var laterBefore = await File.ReadAllBytesAsync(later);
+        var laterTarget = FindDocumentId(id, later);
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
+        var issued = 0;
+        manager.Apply = (workspace, modified) => ++issued switch
+        {
+            1 => Services.WorkspaceManager.TryApplyChanges(workspace, modified),
+            2 => ApplyThenRevertDisk(manager, workspace, modified, laterTarget, later, laterBefore),
+            _ => outcome == "restored" && Services.WorkspaceManager.TryApplyChanges(workspace, modified),
+        };
+        var edit = CreateEdit(manager, Services.CompileCheckService);
+
+        var result = await edit.ApplyMultiFileTextEditsAsync(id,
+            [new(cat, [Insert("// batch B\n")]), new(later, [Insert("// later B\n")])],
+            "apply_multi_file_edit", CancellationToken.None);
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual(1, result.FilesModified);
+        CollectionAssert.AreEqual(new[] { 1, 0 }, result.Files.Select(file => file.EditsApplied).ToArray());
+        CollectionAssert.AreEqual(laterBefore, await File.ReadAllBytesAsync(later));
+        RequireEntry(id, "apply_multi_file_edit", "Apply text edits to 1 file(s)", cat);
+        await RequireRecoveryAsync(id, prior, cat, original,
+            outcome == "restored" ? "Apply edits to 1 file(s)" : "Apply edits to 2 file(s)");
     }
 
     [TestMethod]
@@ -237,9 +367,9 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         CollectionAssert.AreEqual(laterBefore, await File.ReadAllBytesAsync(later));
         if (outcome != "mixed")
         {
-            RequireFailedEntry(id, "apply_multi_file_edit", "Failed text edits to 1 file(s)", cat);
+            RequireEntry(id, "apply_multi_file_edit", "Failed text edits to 1 file(s)", cat);
         }
-        await RequireRecoveryAsync(id, prior, cat, original, "Apply edits to 2 file(s)");
+        await RequireRecoveryAsync(id, prior, cat, original, "Apply edits to 1 file(s)");
     }
 
     [TestMethod]
@@ -315,7 +445,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
         StringAssert.Contains(await File.ReadAllTextAsync(project), "<!-- B -->");
         Assert.IsNull(previews.Retrieve(token), "A token whose content was written must be spent.");
-        RequireFailedEntry(id, "apply_project_mutation", "Failed project mutation: SampleLib.csproj", project);
+        RequireEntry(id, "apply_project_mutation", "Failed project mutation: SampleLib.csproj", project);
         await RequireRecoveryAsync(id, prior, project, original, "Project mutation");
     }
 
@@ -599,7 +729,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         CollectionAssert.AreEqual(originals[files.RejectedPath], await File.ReadAllBytesAsync(files.RejectedPath));
         if (outcome == "owned")
         {
-            RequireFailedEntry(id, "rename_apply", "Failed apply: Refactoring B", files.FirstPath);
+            RequireEntry(id, "rename_apply", "Failed apply: Refactoring B", files.FirstPath);
         }
         else if (outcome is "foreign" or "cancel")
         {
@@ -691,7 +821,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
     }
 
-    private void RequireFailedEntry(string id, string toolName, string description, string file)
+    private void RequireEntry(string id, string toolName, string description, string file)
     {
         var changes = Services.ChangeTracker.GetChanges(id);
         Assert.HasCount(2, changes);
@@ -699,6 +829,20 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         Assert.AreEqual(toolName, entry.ToolName);
         Assert.AreEqual(description, entry.Description);
         CollectionAssert.AreEqual(new[] { file }, entry.AffectedFiles.ToArray());
+    }
+
+    private DocumentId FindDocumentId(string id, string path) =>
+        Services.WorkspaceManager.GetCurrentSolution(id).Projects.SelectMany(project => project.Documents)
+            .Single(candidate => candidate.FilePath == path).Id;
+
+    /// <summary>A real workspace apply whose disk write is undone, followed by a failed persist.</summary>
+    private bool ApplyThenRevertDisk(FaultingWorkspaceManager manager, string workspaceId, Solution modified,
+        DocumentId target, string path, byte[] original)
+    {
+        Assert.IsTrue(Services.WorkspaceManager.TryApplyChanges(workspaceId, modified));
+        File.WriteAllBytes(path, original);
+        manager.NextSolutionRead = solution => solution.RemoveDocument(target);
+        return true;
     }
 
     private async Task<string> GetWorkspaceTextAsync(string id, string path)
