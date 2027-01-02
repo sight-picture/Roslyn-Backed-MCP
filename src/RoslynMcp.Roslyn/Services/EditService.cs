@@ -131,6 +131,9 @@ public sealed class EditService : IEditService
         {
             if ((workspaceApplied || coreResult?.Success == true) && preparedUndo is not null)
                 capture = _undoService!.Publish(preparedUndo, preparedUndo.FileSnapshots, UndoRecoveryMode.Full);
+            // Without a workspace apply a differing file is someone else's write, not this edit's.
+            if (coreResult?.Success != true && workspaceApplied && UndoService.DiffersFromPreImage(fileSnapshots[0]))
+                _changeTracker?.RecordChange(workspaceId, $"Failed text edit to {Path.GetFileName(filePath)}", [filePath], toolName, capture);
         }
 
         if (coreResult.Success)
@@ -212,7 +215,7 @@ public sealed class EditService : IEditService
             workspaceId, $"Apply edits to {fileEdits.Count} file(s)", initialSolution, fileSnapshots);
         var ownedSnapshots = new List<FileSnapshotDto>();
         var batchCapture = UndoCaptureId.None;
-        List<TextEditResultDto> results;
+        List<TextEditResultDto>? results = null;
         try
         {
             results = await ApplyBatchFilesAsync(
@@ -222,10 +225,11 @@ public sealed class EditService : IEditService
         {
             if (ownedSnapshots.Count > 0 && preparedUndo is not null)
                 batchCapture = _undoService!.Publish(preparedUndo, ownedSnapshots, UndoRecoveryMode.Full);
+            // A batch with no successful result, returned or thrown, records only the owned files that still differ.
+            if (results?.Any(result => result.Success) != true)
+                RecordFailedBatch(workspaceId, ownedSnapshots, toolName, batchCapture);
         }
 
-        // A normally completed batch with persisted edits promotes one undo entry.
-        // An uncommitted residual stays pending without a ledger entry.
         if (results.Any(result => result.Success))
         {
             var batchAffectedFiles = ownedSnapshots.Select(snapshot => snapshot.FilePath).ToList();
@@ -256,6 +260,20 @@ public sealed class EditService : IEditService
             results.Count(result => result.Success),
             summaries,
             verification);
+    }
+
+    private void RecordFailedBatch(
+        string workspaceId,
+        IReadOnlyList<FileSnapshotDto> ownedSnapshots,
+        string toolName,
+        UndoCaptureId capture)
+    {
+        var changed = ownedSnapshots.Where(UndoService.DiffersFromPreImage).Select(snapshot => snapshot.FilePath).ToList();
+        if (changed.Count > 0)
+        {
+            _changeTracker?.RecordChange(workspaceId, $"Failed text edits to {changed.Count} file(s)",
+                changed, toolName, capture);
+        }
     }
 
     private static async Task<List<(Document Document, SourceText SourceText, FileEditsDto FileEdit)>> ResolveBatchSnapshotsAsync(

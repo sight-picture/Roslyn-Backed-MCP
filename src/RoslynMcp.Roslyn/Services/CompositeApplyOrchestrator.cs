@@ -38,9 +38,10 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
     internal CompositeApplyOrchestrator(
         IWorkspaceManager workspace,
         ICompositePreviewStore compositePreviewStore,
+        IChangeTracker changeTracker,
         IUndoService undoService,
         Func<string, CancellationToken, Task> beforeCreatePublish)
-        : this(workspace, compositePreviewStore, undoService: undoService)
+        : this(workspace, compositePreviewStore, changeTracker, undoService: undoService)
     {
         _beforeCreatePublish = beforeCreatePublish;
     }
@@ -84,6 +85,9 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         var loadedProjectFiles = WorkspaceProjectLoss.LoadedProjectFiles(_workspace.GetStatus(workspaceId));
         var appliedFiles = new List<string>();
         var publishingCreates = false;
+        IReadOnlyList<FileSnapshotDto> snapshots = [];
+        var capture = UndoCaptureId.None;
+        var completed = false;
         try
         {
             // Validate the complete set before capturing undo or writing any file. Imported
@@ -112,14 +116,14 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
                 }
             }
 
-            var snapshots = await BuildUndoSnapshotsAsync(mutations, ct).ConfigureAwait(false);
+            snapshots = await BuildUndoSnapshotsAsync(mutations, ct).ConfigureAwait(false);
             var preparedUndo = _undoService?.Prepare(
                 workspaceId,
                 $"Composite operation ({snapshots.Count} files)",
                 preApplySolution: null,
                 snapshots);
-            // Publish undo only once every Create has landed. An incomplete create phase
-            // leaves any outputs for explicit inspection and preserves the previous undo target.
+            // Publish undo only once every Create has landed. An incomplete create phase publishes
+            // no undo, so the previous target stays; its outputs are left on disk and listed in the ledger.
             publishingCreates = true;
             foreach (var mutation in mutations.Where(mutation => mutation.Mode == CompositeFileMutationMode.Create))
             {
@@ -128,7 +132,6 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
             }
 
             publishingCreates = false;
-            var capture = UndoCaptureId.None;
             try
             {
                 foreach (var mutation in mutations.Where(mutation => mutation.Mode != CompositeFileMutationMode.Create))
@@ -142,17 +145,49 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
                 capture = PublishWrittenUndoSnapshots(preparedUndo, appliedFiles);
             }
 
-            return await CompleteApplyAsync(
+            var result = await CompleteApplyAsync(
                 previewToken,
                 workspaceId,
                 appliedFiles,
                 capture,
                 loadedProjectFiles,
                 ct).ConfigureAwait(false);
+            completed = true;
+            return result;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return ProjectFailure(ex, previewToken, appliedFiles, mutations.Count, publishingCreates);
+        }
+        finally
+        {
+            // A canceled caller may never see a result, so the ledger carries what was left changed.
+            if (!completed)
+            {
+                RecordFailedApply(workspaceId, snapshots, appliedFiles, capture);
+            }
+        }
+    }
+
+    private void RecordFailedApply(
+        string workspaceId,
+        IReadOnlyList<FileSnapshotDto> snapshots,
+        IReadOnlyCollection<string> appliedFiles,
+        UndoCaptureId capture)
+    {
+        var written = appliedFiles.Select(Path.GetFullPath).ToHashSet(FileSystemPath.Comparer);
+        var changed = snapshots
+            .Where(snapshot => written.Contains(snapshot.FilePath) && UndoService.DiffersFromPreImage(snapshot))
+            .Select(snapshot => snapshot.FilePath)
+            .ToList();
+        if (changed.Count > 0)
+        {
+            _changeTracker?.RecordChange(
+                workspaceId,
+                $"Failed composite operation ({changed.Count} files)",
+                changed,
+                "apply_composite",
+                capture);
         }
     }
 
@@ -164,7 +199,7 @@ public sealed class CompositeApplyOrchestrator : ICompositeApplyOrchestrator
         IReadOnlyList<CompositeFileMutation> mutations,
         CancellationToken ct)
     {
-        if (_undoService is null)
+        if (_undoService is null && _changeTracker is null)
         {
             return [];
         }
