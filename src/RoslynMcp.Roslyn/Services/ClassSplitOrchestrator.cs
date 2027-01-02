@@ -42,10 +42,10 @@ public sealed class ClassSplitOrchestrator : IClassSplitOrchestrator
             ?? throw new InvalidOperationException($"Document not found: {filePath}");
         var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
             ?? throw new InvalidOperationException("Source document must be a C# compilation unit.");
-        var typeDeclaration = root.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, typeName, StringComparison.Ordinal))
+        var typeDeclaration = TypeDeclarationSelector.SingleType(TypeDeclarationSelector.Matching(
+                root.DescendantNodes().OfType<TypeDeclarationSyntax>(), typeName))
             ?? throw new InvalidOperationException($"Type '{typeName}' was not found in '{filePath}'.");
-        var description = $"Split class '{typeName}' into partial file '{newFileName}'";
+        var description = $"Split class '{typeDeclaration.Identifier.ValueText}' into partial file '{newFileName}'";
         var containingTypes = typeDeclaration.Ancestors().OfType<TypeDeclarationSyntax>().ToArray();
         if (typeDeclaration.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()
             .Any(type => type.Modifiers.Any(SyntaxKind.FileKeyword)))

@@ -219,7 +219,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
             context.Document, context.TypeDeclaration, partitions, allocation,
             edits.Select(edit => edit.Mutation).ToArray(), ct).ConfigureAwait(false);
 
-        var description = $"Split service '{sourceType}' into {partitions.Count} partition(s) with forwarding facade";
+        var description = $"Split service '{context.TypeDeclaration.Identifier.ValueText}' into {partitions.Count} partition(s) with forwarding facade";
         // Refuses, before a token exists, a diff that cannot show every write.
         var changes = CompositeSolutionMutationPlanner.RenderReview(edits, ct);
 
@@ -321,8 +321,8 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
                 "Document not found in the workspace: check sourceFilePath, or call workspace_reload if the file is new.");
         var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false) as CompilationUnitSyntax
             ?? throw new PublicInvalidOperationException("Source document must be a C# compilation unit.");
-        var typeDeclaration = root.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(candidate => string.Equals(candidate.Identifier.ValueText, sourceType, StringComparison.Ordinal))
+        var typeDeclaration = TypeDeclarationSelector.SingleType(TypeDeclarationSelector.Matching(
+                root.DescendantNodes().OfType<TypeDeclarationSyntax>(), sourceType))
             ?? throw new PublicInvalidOperationException("The type named by sourceType was not found in the source file.");
 
         // Validate every requested member exists and is a method (facade forwarding supports
@@ -469,7 +469,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         CancellationToken ct)
     {
         var originalContent = (await context.Document.GetTextAsync(ct).ConfigureAwait(false)).ToString();
-        var facadeRoot = BuildFacadeRoot(context, sourceType, partitions, allocation);
+        var facadeRoot = BuildFacadeRoot(context, partitions, allocation);
 
         var formattedDocument = await AnnotatedFormatting.FormatAsync(
             context.Document.WithSyntaxRoot(facadeRoot), originalContent, ct).ConfigureAwait(false);
@@ -673,7 +673,6 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
     /// </summary>
     private static CompilationUnitSyntax BuildFacadeRoot(
         SplitServiceContext context,
-        string sourceType,
         IReadOnlyList<SplitServicePartition> partitions,
         SplitServiceAllocation allocation)
     {
@@ -692,7 +691,7 @@ public sealed class SymbolRefactorService : ISymbolRefactorService
         // A struct with field initializers must declare a constructor (CS8983).
         if (!hasSourceConstructor && originalDeclaration.IsKind(SyntaxKind.StructDeclaration))
         {
-            facadeMembers.Add(SyntaxFactory.ConstructorDeclaration(sourceType)
+            facadeMembers.Add(SyntaxFactory.ConstructorDeclaration(originalDeclaration.Identifier.WithoutTrivia())
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
                 .WithBody(SyntaxFactory.Block())
                 .WithAdditionalAnnotations(Formatter.Annotation));

@@ -275,36 +275,11 @@ internal sealed class SingleTestScaffolder
             return null;
         }
 
-        var names = GetQualifiedTypeNames(declaration);
+        var names = TypeDeclarationSelector.GetQualifiedTypeNames(declaration);
         return qualifiedTypeName is null || string.Equals(names.Display, qualifiedTypeName, StringComparison.Ordinal)
             ? names
             : null;
     }
-
-    private static (string Identity, string Display) GetQualifiedTypeNames(TypeDeclarationSyntax declaration)
-    {
-        var namespaceSegments = declaration.Ancestors()
-            .OfType<BaseNamespaceDeclarationSyntax>()
-            .Reverse()
-            .Select(static namespaceDeclaration => NamespaceNameIdentity.Of(namespaceDeclaration.Name))
-            .ToArray();
-        var containingTypes = declaration.Ancestors()
-            .OfType<TypeDeclarationSyntax>()
-            .Reverse()
-            .ToArray();
-        var display = string.Join('.', namespaceSegments
-            .Concat(containingTypes.Select(static containingType => containingType.Identifier.ValueText))
-            .Append(declaration.Identifier.ValueText));
-        var identity = string.Join('.', namespaceSegments
-            .Concat(containingTypes.Select(GetMetadataTypeName))
-            .Append(GetMetadataTypeName(declaration)));
-        return (identity, display);
-    }
-
-    private static string GetMetadataTypeName(TypeDeclarationSyntax declaration) =>
-        declaration.TypeParameterList is { Parameters.Count: > 0 } typeParameters
-            ? $"{declaration.Identifier.ValueText}`{typeParameters.Parameters.Count}"
-            : declaration.Identifier.ValueText;
 
     private static string GeneratedTestFileName(string simpleTypeName) => $"{simpleTypeName}GeneratedTests.cs";
 

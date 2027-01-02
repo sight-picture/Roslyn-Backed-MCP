@@ -1001,7 +1001,8 @@ public sealed class CompositeApplyOrchestratorTests
     {
         const string workspaceId = "ws-1";
         var workspace = new RecordingWorkspaceManager();
-        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore());
+        using var changeTracker = new ChangeTracker(workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore(), changeTracker);
         var written = Path.Combine(_tempDir, "written.cs");
         var unreached = Path.Combine(_tempDir, "unreached.cs");
         var blocker = Path.Combine(_tempDir, "blocker");
@@ -1013,10 +1014,13 @@ public sealed class CompositeApplyOrchestratorTests
             [new(written, "written-applied", CompositeFileMutationMode.Edit),
              new(Path.Combine(blocker, "nested.cs"), "never written", CompositeFileMutationMode.Edit),
              new(unreached, "unreached-applied", CompositeFileMutationMode.Edit)]);
-        var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService: undoService);
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store, changeTracker, undoService: undoService);
 
         var result = await orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, CancellationToken.None);
         Assert.IsFalse(result.Success);
+        var entry = changeTracker.GetChanges(workspaceId).Single();
+        Assert.AreEqual("Failed composite operation (1 files)", entry.Description);
+        CollectionAssert.AreEqual(new[] { written }, entry.AffectedFiles.ToArray());
         await File.WriteAllTextAsync(unreached, "edited externally");
 
         Assert.IsTrue(await undoService.RevertAsync(workspaceId));
@@ -1043,7 +1047,8 @@ public sealed class CompositeApplyOrchestratorTests
             [new(source, "modified", CompositeFileMutationMode.Edit),
              new(firstCreate, "generated", CompositeFileMutationMode.Create),
              new(blocked, "unpublished", CompositeFileMutationMode.Create)]);
-        var orchestrator = new CompositeApplyOrchestrator(workspace, store, undoService,
+        using var changeTracker = new ChangeTracker(workspace);
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store, changeTracker, undoService,
             (path, ct) => path == blocked
                 ? File.WriteAllTextAsync(blocked, "competitor", ct)
                 : Task.CompletedTask);
@@ -1061,6 +1066,74 @@ public sealed class CompositeApplyOrchestratorTests
         Assert.AreEqual("prior-original", await File.ReadAllTextAsync(priorPath));
         Assert.AreEqual("independent replacement", await File.ReadAllTextAsync(firstCreate));
         Assert.AreEqual("competitor", await File.ReadAllTextAsync(blocked));
+    }
+
+    [TestMethod]
+    [DataRow("second-publication")]
+    [DataRow("reload")]
+    public async Task ApplyComposite_Canceled_LedgersOnlyPublishedOutputs(string cancellationPoint)
+    {
+        const string workspaceId = "ws-1";
+        var duringPublication = cancellationPoint == "second-publication";
+        var workspace = new RecordingWorkspaceManager(duringPublication ? null : new OperationCanceledException());
+        using var changeTracker = new ChangeTracker(workspace);
+        using var undoService = new UndoService(NullLogger<UndoService>.Instance, workspace, new PreviewStore(), changeTracker);
+        var priorPath = Path.Combine(_tempDir, "prior.cs");
+        await File.WriteAllTextAsync(priorPath, "prior-applied");
+        undoService.PublishApplied(workspaceId, "prior apply", preApplySolution: null,
+            [new FileSnapshotDto(priorPath, "prior-original")]);
+        var source = Path.Combine(_tempDir, "source.cs");
+        var first = Path.Combine(_tempDir, "first.cs");
+        var second = Path.Combine(_tempDir, "second.cs");
+        await File.WriteAllTextAsync(source, "original");
+        var store = new CompositePreviewStore();
+        List<CompositeFileMutation> mutations =
+            [new(source, "modified", CompositeFileMutationMode.Edit),
+             new(first, "generated", CompositeFileMutationMode.Create)];
+        if (duringPublication)
+        {
+            mutations.Add(new(second, "unpublished", CompositeFileMutationMode.Create));
+        }
+
+        var token = store.Store(workspaceId, 1, "canceled", mutations);
+        using var cancellation = new CancellationTokenSource();
+        var orchestrator = new CompositeApplyOrchestrator(workspace, store, changeTracker, undoService,
+            async (path, ct) =>
+            {
+                if (path != second)
+                {
+                    return;
+                }
+
+                await File.WriteAllTextAsync(second, "foreign", CancellationToken.None);
+                await cancellation.CancelAsync();
+                ct.ThrowIfCancellationRequested();
+            });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            orchestrator.ApplyCompositeAsync(token, CompositeAdmission.AdmitAll, cancellation.Token));
+
+        var entry = changeTracker.GetChanges(workspaceId).Single();
+        var published = duringPublication ? new[] { first } : new[] { first, source };
+        Assert.AreEqual("apply_composite", entry.ToolName);
+        Assert.AreEqual($"Failed composite operation ({published.Length} files)", entry.Description);
+        CollectionAssert.AreEquivalent(published, entry.AffectedFiles.ToArray());
+        if (duringPublication)
+        {
+            // A create-phase entry carries no undo: only the previous apply stays revertible.
+            var bySequence = await undoService.RevertBySequenceAsync(workspaceId, entry.SequenceNumber, CancellationToken.None);
+            Assert.IsFalse(bySequence.Reverted);
+            Assert.IsTrue(File.Exists(first));
+            Assert.IsTrue(await undoService.RevertAsync(workspaceId));
+            Assert.AreEqual("prior-original", await File.ReadAllTextAsync(priorPath));
+            Assert.AreEqual("generated", await File.ReadAllTextAsync(first));
+            Assert.AreEqual("foreign", await File.ReadAllTextAsync(second));
+        }
+        else
+        {
+            // The double's reload keeps failing, so only the undo target is asserted.
+            Assert.AreEqual("Composite operation (2 files)", undoService.GetLastOperation(workspaceId)?.Description);
+        }
     }
 
     [TestMethod]

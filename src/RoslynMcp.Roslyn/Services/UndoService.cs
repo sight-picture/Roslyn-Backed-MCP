@@ -787,6 +787,10 @@ public sealed class UndoService : IUndoService, IDisposable
         return diskOk;
     }
 
+    /// <summary>An unreadable file counts as differing: the apply wrote it and nothing shows it was restored.</summary>
+    internal static bool DiffersFromPreImage(FileSnapshotDto file) =>
+        FileMutationSnapshot.TryRead(file.FilePath) is not { } current || !current.SameAs(PreImageOf(file));
+
     /// <summary>The state a file snapshot restores: absent, the captured bytes, or the captured text as UTF-8 without BOM.</summary>
     private static FileMutationSnapshot PreImageOf(FileSnapshotDto file) =>
         file.OriginalText is null
