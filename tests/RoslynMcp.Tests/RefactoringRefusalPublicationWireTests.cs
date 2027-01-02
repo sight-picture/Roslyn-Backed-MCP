@@ -84,6 +84,10 @@ public sealed class RefactoringRefusalPublicationWireTests : IsolatedWorkspaceTe
         Signature("newOrder", "entry 2", new() { ["op"] = "reorder", ["newOrder"] = "a," + Sentinel });
         Signature("newOrder", "more than once", new() { ["op"] = "reorder", ["newOrder"] = "a,a" });
         Signature("newOrder", "identity permutation", new() { ["op"] = "reorder", ["newOrder"] = "a,b" });
+        Signature("callsiteExpression", "applies only to op='add'",
+            new() { ["op"] = "remove", ["position"] = 0, ["callsiteExpression"] = Sentinel });
+        Signature("callsiteExpression", "must be a single C# expression",
+            new() { ["op"] = "add", ["name"] = "extra", ["parameterType"] = "int", ["callsiteExpression"] = Sentinel + " +" });
         Signature("metadataName", "parenthesized", new()
         {
             ["op"] = "remove",

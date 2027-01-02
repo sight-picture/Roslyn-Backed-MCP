@@ -57,8 +57,9 @@ internal static class ChangeSignatureAddRemovePreviewBuilder
         internal SeparatedSyntaxList<ArgumentSyntax> Add(
             SeparatedSyntaxList<ArgumentSyntax> arguments, int position, string name, string value)
         {
-            // Positional insertion is safe only with a complete, unexpanded, in-order prefix.
-            // Otherwise name every original argument; the new constant/default is evaluated last.
+            // Positional insertion is safe only with a complete, unexpanded, in-order prefix, and evaluates the
+            // new argument at its parameter position. Otherwise every original argument is named and the new
+            // one is appended, so it is evaluated last.
             if (_operations.All(o => !o.IsImplicit) && _bindings.All(b => !b.Expanded)
                 && arguments.All(a => a.NameColon is null)
                 && arguments.Count == _method.Parameters.Length
