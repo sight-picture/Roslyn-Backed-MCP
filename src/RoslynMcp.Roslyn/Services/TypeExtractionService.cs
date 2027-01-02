@@ -280,8 +280,8 @@ public sealed class TypeExtractionService : ITypeExtractionService
                     "Drop them from memberNames or remove that dependency, then preview again.");
         }
 
-        // Last, so it decides only between the emitted file, a replacement and a refusal: every input that
-        // throws or refuses above still does so unchanged.
+        // After the refusals above, so it decides only between the emitted file, a replacement and a layout
+        // refusal: every input that throws or refuses above still does so unchanged.
         var (reconciled, layoutRefusal) = await TypeExtractionNamespace.ReconcileAsync(
             solution, newSolution, newDoc.Id, sourceRoot, typeDecl, newFileRoot, newTypeName, ct).ConfigureAwait(false);
         if (reconciled is null)
