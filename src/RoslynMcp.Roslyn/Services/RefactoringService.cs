@@ -470,7 +470,7 @@ public sealed class RefactoringService : IRefactoringService
             finally
             {
                 if (preparedUndo is not null && recovery is not null)
-                    PublishRefactoringRecovery(preparedUndo, recovery);
+                    PublishRefactoringRecovery(preparedUndo, recovery, toolName);
             }
         }
 
@@ -494,12 +494,14 @@ public sealed class RefactoringService : IRefactoringService
     }
 
     private void PublishRefactoringRecovery(
-        PreparedUndoCapture prepared, DocumentSetPersistenceService.RollbackRecovery recovery)
+        PreparedUndoCapture prepared, DocumentSetPersistenceService.RollbackRecovery recovery, string toolName)
     {
         if (recovery.OwnedSnapshots.Count > 0)
         {
-            _undoService!.Publish(prepared, recovery.OwnedSnapshots, recovery.ForeignPathsPreserved
+            var capture = _undoService!.Publish(prepared, recovery.OwnedSnapshots, recovery.ForeignPathsPreserved
                 ? UndoRecoveryMode.OwnedFilesWithForeignChanges : UndoRecoveryMode.OwnedFiles);
+            _changeTracker?.RecordChange(prepared.WorkspaceId, $"Failed apply: {prepared.Description}",
+                recovery.OwnedSnapshots.Select(snapshot => snapshot.FilePath).ToList(), toolName, capture);
         }
         else if (recovery.RequiresReload)
         {

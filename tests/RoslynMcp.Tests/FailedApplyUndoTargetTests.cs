@@ -145,7 +145,45 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
         StringAssert.Contains(await Services.WorkspaceManager.GetSourceTextAsync(id, cat, CancellationToken.None),
             "// surviving B");
+        RequireFailedEntry(id, "apply_text_edit", "Failed text edit to Cat.cs", cat);
         await RequireRecoveryAsync(id, prior, cat, original, "Apply text edit");
+    }
+
+    [TestMethod]
+    [DataRow("unwritten")]
+    [DataRow("foreign")]
+    public async Task FailedEditThatWroteNothing_ClaimsNoFile(string outcome)
+    {
+        await using var fixture = CreateSingleProjectWorkspace();
+        await fixture.LoadAsync();
+        var id = fixture.WorkspaceId;
+        await ApplyPriorAsync(id, fixture.GetPath("SampleLib", "Dog.cs"));
+        var cat = fixture.GetPath("SampleLib", "Cat.cs");
+        var manager = new FaultingWorkspaceManager(Services.WorkspaceManager);
+        manager.Apply = (_, _) =>
+        {
+            if (outcome == "foreign")
+            {
+                File.AppendAllText(cat, "// someone else\n");
+                return false;
+            }
+
+            manager.NextSolutionRead = _ => throw new OperationCanceledException("Diagnostic cancellation before the write");
+            return true;
+        };
+        var edit = CreateEdit(manager, Services.CompileCheckService);
+        var apply = () => edit.ApplyTextEditsAsync(id, cat, [Insert("// B\n")], "apply_text_edit", CancellationToken.None);
+
+        if (outcome == "foreign")
+        {
+            Assert.IsFalse((await apply()).Success);
+        }
+        else
+        {
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(apply);
+        }
+
+        Assert.HasCount(1, Services.ChangeTracker.GetChanges(id), "Only the prior apply may be listed.");
     }
 
     [TestMethod]
@@ -197,6 +235,10 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
         CollectionAssert.AreNotEqual(original, await File.ReadAllBytesAsync(cat));
         CollectionAssert.AreEqual(laterBefore, await File.ReadAllBytesAsync(later));
+        if (outcome != "mixed")
+        {
+            RequireFailedEntry(id, "apply_multi_file_edit", "Failed text edits to 1 file(s)", cat);
+        }
         await RequireRecoveryAsync(id, prior, cat, original, "Apply edits to 2 file(s)");
     }
 
@@ -273,6 +315,7 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         }
         StringAssert.Contains(await File.ReadAllTextAsync(project), "<!-- B -->");
         Assert.IsNull(previews.Retrieve(token), "A token whose content was written must be spent.");
+        RequireFailedEntry(id, "apply_project_mutation", "Failed project mutation: SampleLib.csproj", project);
         await RequireRecoveryAsync(id, prior, project, original, "Project mutation");
     }
 
@@ -554,6 +597,15 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
         Assert.IsNotNull(files.FirstPath);
         Assert.IsNotNull(files.RejectedPath);
         CollectionAssert.AreEqual(originals[files.RejectedPath], await File.ReadAllBytesAsync(files.RejectedPath));
+        if (outcome == "owned")
+        {
+            RequireFailedEntry(id, "rename_apply", "Failed apply: Refactoring B", files.FirstPath);
+        }
+        else if (outcome is "foreign" or "cancel")
+        {
+            Assert.HasCount(1, Services.ChangeTracker.GetChanges(id), "Only the prior apply may be listed.");
+        }
+
         if (outcome is "owned" or "prefix")
         {
             var survivingText = await File.ReadAllTextAsync(files.FirstPath);
@@ -637,6 +689,16 @@ public sealed class FailedApplyUndoTargetTests : OwnedRefactoringTestBase
             CollectionAssert.AreEqual(originals[files.FirstPath], await File.ReadAllBytesAsync(files.FirstPath));
             await RequirePriorUndoAsync(id, prior);
         }
+    }
+
+    private void RequireFailedEntry(string id, string toolName, string description, string file)
+    {
+        var changes = Services.ChangeTracker.GetChanges(id);
+        Assert.HasCount(2, changes);
+        var entry = changes[^1];
+        Assert.AreEqual(toolName, entry.ToolName);
+        Assert.AreEqual(description, entry.Description);
+        CollectionAssert.AreEqual(new[] { file }, entry.AffectedFiles.ToArray());
     }
 
     private async Task<string> GetWorkspaceTextAsync(string id, string path)

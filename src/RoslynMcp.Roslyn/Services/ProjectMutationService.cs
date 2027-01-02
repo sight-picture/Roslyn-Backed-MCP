@@ -733,7 +733,18 @@ public sealed class ProjectMutationService : IProjectMutationService
                 : _undoService!.Publish(preparedUndo, preparedUndo.FileSnapshots, UndoRecoveryMode.Full);
             // Spent once written: a reload failure must not leave a token that reads our own write as drift.
             _previewStore.Invalidate(previewToken);
-            var status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
+            WorkspaceStatusDto? status = null;
+            try
+            {
+                status = await _workspace.ReloadAsync(workspaceId, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                // The file is already written: a failed or canceled reload must still list it.
+                if (status is null && UndoService.DiffersFromPreImage(preApplySnapshot))
+                    _changeTracker?.RecordChange(workspaceId, $"Failed project mutation: {Path.GetFileName(projectFilePath)}", [projectFilePath], "apply_project_mutation", capture);
+            }
+
             _changeTracker?.RecordChange(workspaceId, $"Project mutation: {Path.GetFileName(projectFilePath)}", [projectFilePath], "apply_project_mutation", capture);
             if (WorkspaceProjectLoss.FindLostProject(status, loadedProjectFiles) is { } lostProject)
             {
